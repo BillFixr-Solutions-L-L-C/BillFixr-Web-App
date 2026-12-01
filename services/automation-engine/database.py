@@ -233,6 +233,21 @@ def init_db():
     )
     """))
 
+    # Self-growing reply-verified provider contact directory.
+    # Populated automatically whenever a real hospital replies on a negotiation
+    # thread, so future customers at that provider get an instant proven address.
+    cursor.execute(_ddl("""
+    CREATE TABLE IF NOT EXISTS verified_provider_contacts (
+        provider_key TEXT PRIMARY KEY,
+        provider_name TEXT NOT NULL,
+        billing_email TEXT NOT NULL,
+        npi TEXT,
+        state TEXT,
+        source TEXT NOT NULL DEFAULT 'reply_verified',
+        verified_at TEXT NOT NULL
+    )
+    """))
+
     conn.commit()
 
     # Dynamic migrations for email threading and autopilot
@@ -839,6 +854,57 @@ class NegotiationRepository:
             return True
         finally:
             conn.close()
+
+    @staticmethod
+    def record_verified_provider_contact(
+        provider_name: str,
+        billing_email: str,
+        npi: Optional[str] = None,
+        state: Optional[str] = None,
+        source: str = "reply_verified",
+    ) -> None:
+        """Upserts a reply-verified hospital billing email into the DB directory."""
+        name = (provider_name or "").strip()
+        addr = (billing_email or "").strip().lower()
+        if not name or "@" not in addr or addr.endswith(".example"):
+            return
+        key = " ".join(re.sub(r"[^a-z0-9]+", " ", name.lower()).split())
+        if not key:
+            return
+        now = datetime.now(timezone.utc).isoformat()
+        conn = get_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            INSERT INTO verified_provider_contacts (provider_key, provider_name, billing_email, npi, state, source, verified_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(provider_key) DO UPDATE SET
+                billing_email = excluded.billing_email,
+                npi = COALESCE(excluded.npi, verified_provider_contacts.npi),
+                state = COALESCE(excluded.state, verified_provider_contacts.state),
+                source = excluded.source,
+                verified_at = excluded.verified_at
+            """,
+            (key, name, addr, (npi or "").strip() or None, (state or "").strip().upper() or None, source, now),
+        )
+        conn.commit()
+        conn.close()
+
+    @staticmethod
+    def find_verified_provider_contact(provider_name: str) -> Optional[Dict[str, Any]]:
+        """Looks up a reply-verified provider email by normalized provider name."""
+        key = " ".join(re.sub(r"[^a-z0-9]+", " ", (provider_name or "").lower()).split())
+        if not key:
+            return None
+        conn = get_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT provider_name, billing_email, npi, state, source, verified_at FROM verified_provider_contacts WHERE provider_key = ?",
+            (key,),
+        )
+        row = cursor.fetchone()
+        conn.close()
+        return dict(row) if row else None
 
     @staticmethod
     def list_unmatched_replies() -> List[Dict[str, Any]]:

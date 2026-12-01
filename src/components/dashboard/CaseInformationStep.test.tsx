@@ -234,12 +234,14 @@ describe("CaseInformationStep", () => {
     expect(screen.queryByText(/filled in the billing phone/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/doesn't publish a billing email/i)).not.toBeInTheDocument();
 
-    // The lookup's workings stay off the screen, as they always did.
+    // Raw NPI log workings stay off the screen, while matching campuses are
+    // offered for one-click disambiguation.
     expect(screen.queryByText(/NPI registry record/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/Not the right one/i)).not.toBeInTheDocument();
-    expect(screen.queryByText(/Matthew Walker Smyrna/)).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /billing page/i })).not.toBeInTheDocument();
-    expect(screen.queryByText(/Clinic or Health Center/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Matthew Walker Smyrna/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Use this location/i }));
+    expect(screen.getByLabelText(/^Hospital Name/)).toHaveValue("Matthew Walker Smyrna");
+    expect(screen.getByLabelText(/^Billing Phone Number/)).toHaveValue("615-220-5995");
   });
 
   it("leaves a phone box that was already filled alone", async () => {

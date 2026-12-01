@@ -1,0 +1,110 @@
+{
+  "version": "2026-12-01",
+  "cases": [
+    {
+      "id": "golden-01-itemized-er-duplicate-and-unbundled",
+      "description": "Itemized ER bill with Level 5 upcode risk, duplicate CT, and unbundled supply 99070",
+      "bill": {
+        "provider_name": "Metro General Hospital",
+        "provider_address": "100 Main St, Nashville, TN 37208",
+        "patient_name": "Alex Morgan",
+        "account_number": "MG-1001",
+        "date_of_service": "2026-06-10",
+        "is_itemized": true,
+        "total_billed": 6450.0,
+        "insurance_paid": 2000.0,
+        "patient_due": 4450.0,
+        "notes": "Minor ankle sprain in emergency room",
+        "line_items": [
+          {"line_id": "L1", "date": "2026-06-10", "cpt_code": "99285", "description": "Emergency Dept Visit Level 5", "quantity": 1, "charge_amount": 3200.0},
+          {"line_id": "L2", "date": "2026-06-10", "cpt_code": "70450", "description": "CT Head/Brain w/o Contrast", "quantity": 1, "charge_amount": 1500.0},
+          {"line_id": "L3", "date": "2026-06-10", "cpt_code": "70450", "description": "CT Head/Brain w/o Contrast", "quantity": 1, "charge_amount": 1500.0},
+          {"line_id": "L4", "date": "2026-06-10", "cpt_code": "99070", "description": "IV Start Kit & Supplies", "quantity": 1, "charge_amount": 250.0}
+        ]
+      },
+      "expected_math_passed": true,
+      "expected_issue_types": ["duplicate_charge", "unbundling", "upcoding_risk"]
+    },
+    {
+      "id": "golden-02-summary-bill-no-codes",
+      "description": "Departmental summary statement without itemized CPT codes",
+      "bill": {
+        "provider_name": "Summit Regional Medical Center",
+        "patient_name": "Jordan Lee",
+        "account_number": "SR-2002",
+        "date_of_service": "2026-07-01",
+        "is_itemized": false,
+        "total_billed": 3400.0,
+        "insurance_paid": 0.0,
+        "patient_due": 3400.0,
+        "notes": "Summary statement only",
+        "line_items": []
+      },
+      "expected_math_passed": true,
+      "expected_issue_types": ["summary_bill_restriction"]
+    },
+    {
+      "id": "golden-03-fqhc-clinic-preventive",
+      "description": "FQHC clinic bill with ACA preventive visit and lab tests",
+      "bill": {
+        "provider_name": "Matthew Walker Comprehensive Health Center",
+        "provider_address": "1035 14th Ave N, Nashville, TN 37208",
+        "patient_name": "Casey Rivera",
+        "account_number": "MW-3003",
+        "date_of_service": "2026-01-12",
+        "is_itemized": true,
+        "total_billed": 402.0,
+        "insurance_paid": 100.0,
+        "patient_due": 302.0,
+        "notes": "Annual preventive wellness visit",
+        "line_items": [
+          {"line_id": "L1", "date": "2026-01-12", "cpt_code": "99396", "description": "PREV VISIT, EST, AGE 40-64", "quantity": 1, "charge_amount": 306.0},
+          {"line_id": "L2", "date": "2026-01-12", "cpt_code": "83036", "description": "GLYCATED HEMOGLOBIN TEST", "quantity": 1, "charge_amount": 76.0},
+          {"line_id": "L3", "date": "2026-01-12", "cpt_code": "81003", "description": "URINALYSIS, AUTO", "quantity": 1, "charge_amount": 20.0}
+        ]
+      },
+      "expected_math_passed": true,
+      "expected_issue_types": ["fqhc_sliding_fee_audit", "aca_preventive_protection"]
+    },
+    {
+      "id": "golden-04-nsa-out-of-network-emergency",
+      "description": "Out-of-network emergency physician balance billing",
+      "bill": {
+        "provider_name": "Apex Emergency Physicians",
+        "patient_name": "Taylor Brooks",
+        "account_number": "AE-4004",
+        "date_of_service": "2026-08-05",
+        "is_itemized": true,
+        "total_billed": 1950.0,
+        "insurance_paid": 450.0,
+        "patient_due": 1500.0,
+        "notes": "Out-of-network emergency physician at in-network facility",
+        "line_items": [
+          {"line_id": "L1", "date": "2026-08-05", "cpt_code": "99284", "description": "Emergency Dept Visit Level 4", "quantity": 1, "charge_amount": 1950.0}
+        ]
+      },
+      "expected_math_passed": true,
+      "expected_issue_types": ["no_surprises_act"]
+    },
+    {
+      "id": "golden-05-math-mismatch-detection",
+      "description": "Truncated extraction where line items sum to far less than total_billed",
+      "bill": {
+        "provider_name": "Big City Medical Center",
+        "patient_name": "Sam Patel",
+        "account_number": "BC-5005",
+        "date_of_service": "2026-05-20",
+        "is_itemized": true,
+        "total_billed": 12500.0,
+        "insurance_paid": 8000.0,
+        "patient_due": 4500.0,
+        "notes": "15-page UB-04 inpatient stay",
+        "line_items": [
+          {"line_id": "L1", "date": "2026-05-20", "cpt_code": "99223", "description": "Initial Hospital Care", "quantity": 1, "charge_amount": 900.0}
+        ]
+      },
+      "expected_math_passed": false,
+      "expected_issue_types": []
+    }
+  ]
+}

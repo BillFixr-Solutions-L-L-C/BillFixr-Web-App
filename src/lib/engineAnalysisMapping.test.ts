@@ -184,6 +184,53 @@ describe("mapBillAnalysisFromEngine", () => {
     const analysis = mapBillAnalysisFromEngine(BILL, AUDIT);
     expect(analysis.amountBreakdown[1]).toMatchObject({ label: "Insurance paid", current: "$8,000.00" });
   });
+
+  it("matches flagged line items by line_id even without a CPT code and preserves extracted fields", () => {
+    const billWithExtras = {
+      ...BILL,
+      notes: "Outpatient encounter with lab work",
+      line_items: [
+        { line_id: "L1", date: "2026-07-14", cpt_code: "", revenue_code: "0270", category: "Supplies", description: "IV Start Kit", quantity: 2, charge_amount: 180 },
+        { line_id: "L2", date: "2026-07-14", cpt_code: "82962", description: "Glucose Blood Test", quantity: 1, charge_amount: 35 },
+      ],
+    };
+    const auditByLine = {
+      ...AUDIT,
+      issues: [
+        {
+          id: "ISSUE-UNBUNDLE-DESC-0",
+          type: "unbundling",
+          severity: "high" as const,
+          confidence: "needs_review" as const,
+          line_id: "L1",
+          cpt_code: "N/A",
+          title: "Possible Unbundled Kit/Tray: IV Start Kit",
+          description: "Routine supplies are bundled.",
+          disputed_amount: 180,
+          recommendation: "Ask why it is billed separately.",
+          statute: "CMS NCCI",
+        },
+      ],
+    };
+    const analysis = mapBillAnalysisFromEngine(billWithExtras, auditByLine);
+    expect(analysis.extractedNotes).toBe("Outpatient encounter with lab work");
+    expect(analysis.lineItems).toHaveLength(2);
+    expect(analysis.lineItems[0]).toMatchObject({
+      lineId: "L1",
+      revenueCode: "0270",
+      category: "Supplies",
+      quantity: 2,
+      flagged: true,
+      severity: "high",
+      status: "Possible Unbundled Kit/Tray: IV Start Kit",
+    });
+    expect(analysis.lineItems[1]).toMatchObject({
+      lineId: "L2",
+      cptCode: "82962",
+      flagged: false,
+      status: null,
+    });
+  });
 });
 
 describe("mapCaseFieldsFromEngine", () => {

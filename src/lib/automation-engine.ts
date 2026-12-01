@@ -45,6 +45,7 @@ const DEFAULT_TIMEOUT_MS = Number(process.env.AUTOMATION_ENGINE_TIMEOUT_MS ?? 60
 // fire before the platform's so the customer gets "this took too long,
 // try again" rather than a dead request.
 const EXTRACT_TIMEOUT_MS = Number(process.env.AUTOMATION_ENGINE_EXTRACT_TIMEOUT_MS ?? 240_000);
+const CONTACT_TIMEOUT_MS = Number(process.env.AUTOMATION_ENGINE_CONTACT_TIMEOUT_MS ?? 90_000);
 
 // How long to wait for the engine to say it is awake.
 //
@@ -236,7 +237,10 @@ export async function findProviderContact(provider: {
 }): Promise<AutomationProviderContact> {
   const response = await automationEngineFetch(
     "/api/providers/contact",
-    jsonRequest("POST", { provider_name: provider.name, address: provider.address ?? null }),
+    {
+      ...jsonRequest("POST", { provider_name: provider.name, address: provider.address ?? null }),
+      timeoutMs: CONTACT_TIMEOUT_MS,
+    },
   );
   return readJson(response, "provider contact lookup");
 }
@@ -256,6 +260,24 @@ export async function auditBill(
     jsonRequest("POST", { bill_data: billData, user_context: userContext ?? null }),
   );
   return readJson(response, "audit");
+}
+
+// POST /api/generate-letter — builds the formal dispute letter from the audit
+// findings so the customer can read, edit, download, or send it before Proceed.
+export async function generateLetter(
+  auditResult: AutomationAuditResult,
+  settlementOffer: number,
+  strategy = "fair_market",
+): Promise<{ letter_markdown: string; model_used?: string }> {
+  const response = await automationEngineFetch(
+    "/api/generate-letter",
+    jsonRequest("POST", {
+      audit_result: auditResult,
+      settlement_offer: settlementOffer,
+      strategy,
+    }),
+  );
+  return readJson(response, "letter generation");
 }
 
 // POST /api/negotiations/start — call this only after the commitment fee has been paid. The engine

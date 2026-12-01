@@ -10,7 +10,7 @@ import {
   mapCaseFieldsFromEngine,
 } from "@/lib/engineAnalysisMapping";
 import { isEngineExtraction, storedBillData } from "@/lib/engineBillData";
-import { auditBill, extractBill } from "@/lib/automation-engine";
+import { auditBill, extractBill, generateLetter } from "@/lib/automation-engine";
 import { guessContentType } from "@/lib/contentType";
 import type { AiCaseProcessingResponse } from "@/types/ai";
 import { MAX_RESCANS, canRescan, remaining, used } from "@/lib/rescan";
@@ -263,9 +263,21 @@ export async function POST(request: Request) {
       console.error("Engine audit failed for case", caseId, err);
       return NextResponse.json({ error: "We couldn't audit this bill.", stage: "engine_audit" }, { status: 502 });
     }
+    let draftLetter: string | null = null;
+    try {
+      const generated = await generateLetter(
+        audit,
+        audit.settlement_options?.aggressive_offer ?? audit.settlement_options?.fair_market_offer ?? 0,
+      );
+      draftLetter = generated?.letter_markdown?.trim() || null;
+    } catch (err) {
+      // A letter preview failure must not fail the scan itself: the engine
+      // still builds the first letter deterministically when Proceed runs.
+      console.error("Engine letter draft failed for case", caseId, err);
+    }
     billAnalysis = mapBillAnalysisFromEngine(engineBillData, audit);
-    ({ errorsDetected, savingsFound, appealLetterText, aiSummaryText } = mapCaseFieldsFromEngine(audit, null));
-    adminAnalysis = mapAdminCaseAnalysisFromEngine(engineBillData, audit, null);
+    ({ errorsDetected, savingsFound, appealLetterText, aiSummaryText } = mapCaseFieldsFromEngine(audit, draftLetter));
+    adminAnalysis = mapAdminCaseAnalysisFromEngine(engineBillData, audit, draftLetter);
   } else {
     const extraction = result?.processed_documents?.[0]?.extraction;
     if (!extraction) {
@@ -342,6 +354,7 @@ export async function POST(request: Request) {
     ok: true,
     errorsDetected,
     savingsFound,
+    lineItems: billAnalysis.lineItems,
     rescansRemaining: remaining({ rescan_count: used(caseRow) + (force ? 1 : 0) }),
   });
 }

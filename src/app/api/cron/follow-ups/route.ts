@@ -18,7 +18,7 @@ export async function GET(request: Request) {
 
   const { data: dueFollowUps, error } = await supabase
     .from("follow_ups")
-    .select("id, cadence_day, cases(id, bills(filename), profiles!cases_user_id_fkey(name, email, communication_language))")
+    .select("id, cadence_day, cases(id, status, bills(filename), profiles!cases_user_id_fkey(name, email, communication_language))")
     .eq("sent", false)
     .lte("scheduled_at", new Date().toISOString());
 
@@ -29,14 +29,24 @@ export async function GET(request: Request) {
   type DueFollowUp = {
     id: string;
     cases: {
+      status?: string | null;
       bills: { filename: string } | null;
       profiles: { name: string; email: string; communication_language: string | null } | null;
     } | null;
   };
 
+  // Only send "still waiting on your provider" nudges for cases that are
+  // actually still awaiting a response. A case that already received a reply,
+  // settled, or closed should retire its stale follow-up rows silently.
+  const WAITING_STATUSES = new Set(["letter_sent", "awaiting_response"]);
+
   let sentCount = 0;
   for (const followUp of (dueFollowUps ?? []) as unknown as DueFollowUp[]) {
     const caseRow = followUp.cases;
+    if (caseRow?.status && !WAITING_STATUSES.has(caseRow.status)) {
+      await supabase.from("follow_ups").update({ sent: true }).eq("id", followUp.id);
+      continue;
+    }
     const profile = caseRow?.profiles;
     const filename = caseRow?.bills?.filename ?? "your bill";
 

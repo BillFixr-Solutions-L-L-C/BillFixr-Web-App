@@ -366,6 +366,28 @@
         "https://www.houstonmethodist.org/for-patients/patient-resources/patient-faqs/"
       ],
       "notes": "No billing email is published. Billing customer service is also 832-667-5900. After discharge, the Centralized Business Office is 844-755-1418."
+    },
+    {
+      "name": "Matthew Walker Comprehensive Health Center",
+      "keywords": [
+        "matthew walker",
+        "matthew walker comprehensive health center",
+        "mwchc"
+      ],
+      "states": [
+        "TN",
+        "Tennessee"
+      ],
+      "billing_email": "info@mwchc.org",
+      "support_email": "support@mwchc.org",
+      "phone": "615-327-9400",
+      "billing_url": "https://mwchc.org/contact/",
+      "verification_status": "listed",
+      "sources": [
+        "https://mwchc.org/contact/",
+        "https://mwchc.org/"
+      ],
+      "notes": "Matthew Walker Comprehensive Health Center (FQHC) operates clinics in Nashville (615-327-9400), Clarksville (931-920-5000), and Smyrna (615-984-4290). info@mwchc.org and support@mwchc.org are the published general/support mailboxes; confirm billing routing by phone if needed."
     }
   ]
 }

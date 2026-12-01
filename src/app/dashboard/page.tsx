@@ -325,9 +325,20 @@ export default function DashboardHome() {
   // What the analysis actually found, straight from the route's response.
   // Null until it has answered, so the cards can say "—" rather than a
   // number nobody computed.
-  const [analysis, setAnalysis] = useState<{ errorsDetected: number | null; savingsFound: number | null } | null>(
-    null,
-  );
+  const [analysis, setAnalysis] = useState<{
+    errorsDetected: number | null;
+    savingsFound: number | null;
+    lineItems?: {
+      lineId?: string;
+      date: string;
+      cptCode?: string;
+      description: string;
+      billed: string;
+      status: string | null;
+      flagged?: boolean;
+      severity?: string | null;
+    }[];
+  } | null>(null);
 
   // useCallback because it now reads the lifetime stats, which is itself
   // memoised — that makes runScan a reactive value, so the effect below
@@ -358,6 +369,7 @@ export default function DashboardHome() {
     setAnalysis({
       errorsDetected: numberOrNull(analysisBody?.errorsDetected),
       savingsFound: numberOrNull(analysisBody?.savingsFound),
+      lineItems: Array.isArray(analysisBody?.lineItems) ? analysisBody.lineItems : undefined,
     });
     // The scan has just written this case's figures, so the tiles above
     // are now a scan out of date.
@@ -496,6 +508,67 @@ export default function DashboardHome() {
                 </tbody>
               </table>
             </TableScroller>
+
+            {analysis?.lineItems && analysis.lineItems.length > 0 && (
+              <div className="mt-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-sm font-semibold text-primary-700">{t("analysis.lineItems")}</p>
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="rounded-full bg-primary-50 px-3 py-1 font-medium text-primary-700">
+                      {analysis.lineItems.length} {analysis.lineItems.length === 1 ? "Item" : "Items"} Extracted
+                    </span>
+                    <span className="rounded-full bg-danger-bg px-3 py-1 font-medium text-danger">
+                      {analysis.lineItems.filter((item) => item.flagged || Boolean(item.status)).length} Flagged
+                    </span>
+                  </div>
+                </div>
+                <TableScroller className="mt-3">
+                  <table className="w-full min-w-[640px] text-left text-sm">
+                    <thead>
+                      <tr className="bg-primary-50 text-xs font-semibold uppercase tracking-wide text-primary-700">
+                        <th className="px-4 py-2.5">Date</th>
+                        <th className="px-4 py-2.5">Code</th>
+                        <th className="px-4 py-2.5">{t("analysis.description")}</th>
+                        <th className="px-4 py-2.5">{t("analysis.billedAmount")}</th>
+                        <th className="px-4 py-2.5">{t("table.status")}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {analysis.lineItems.map((item, idx) => {
+                        const isFlagged = Boolean(item.flagged || item.status);
+                        return (
+                          <tr
+                            key={item.lineId ?? idx}
+                            data-flagged={isFlagged ? "true" : "false"}
+                            className={`border-t border-gray-100 ${
+                              isFlagged ? "bg-red-50/80 border-l-4 border-l-danger" : ""
+                            }`}
+                          >
+                            <td className="px-4 py-2.5 whitespace-nowrap text-gray-600">{item.date}</td>
+                            <td className="px-4 py-2.5 whitespace-nowrap font-mono text-xs text-gray-700">
+                              {item.cptCode || "—"}
+                            </td>
+                            <td className={`px-4 py-2.5 ${isFlagged ? "font-semibold text-gray-900" : "text-gray-800"}`}>
+                              {item.description}
+                            </td>
+                            <td className="px-4 py-2.5 whitespace-nowrap text-gray-800">{item.billed}</td>
+                            <td className="px-4 py-2.5">
+                              {item.status ? (
+                                <span className="inline-block rounded-full bg-danger-bg px-2.5 py-0.5 text-xs font-medium text-danger">
+                                  {item.status}
+                                </span>
+                              ) : (
+                                <span className="text-xs text-primary-600">OK</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </TableScroller>
+              </div>
+            )}
 
             <div className="mt-5 flex flex-wrap items-center justify-between gap-4 rounded-xl bg-primary-50 px-5 py-4">
               {/* Says what has actually happened. Until 2026-11-18 this

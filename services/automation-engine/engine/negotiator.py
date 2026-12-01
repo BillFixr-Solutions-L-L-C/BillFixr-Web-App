@@ -15,6 +15,7 @@ from engine.env import load_service_env
 
 from database import NegotiationRepository
 from engine.config import ADVOCATE_EMAIL
+from engine.negotiation_policy import evaluate_negotiation_policy
 from engine.payments import completion_fee, savings_amount
 from engine.revised_bill import check_revised_bill, read_pdf, save_pdf
 from engine.audit_engine import CITATIONS, HOLD_FOR_REVIEW as AUTOPILOT_HOLD_FOR_REVIEW, findings_for_letter
@@ -22,7 +23,8 @@ from engine.audit_engine import CITATIONS, HOLD_FOR_REVIEW as AUTOPILOT_HOLD_FOR
 load_service_env()
 
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
-REASONING_MODEL = "deepseek/deepseek-chat"
+REASONING_MODEL = os.getenv("NEGOTIATOR_MODEL", "deepseek/deepseek-chat")
+FALLBACK_REASONING_MODEL = os.getenv("NEGOTIATOR_FALLBACK_MODEL", "google/gemini-2.5-flash")
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 
 INBOUND_ANALYSIS_SYSTEM_PROMPT = """You are an expert Healthcare Financial Advocate and Inbound Hospital Communications Negotiator.
@@ -30,31 +32,31 @@ Your job is to read and analyze an inbound correspondence from a hospital or cli
 
 Analyze the message carefully and extract:
 1. Decision Category: Select exactly ONE from:
-   - "OFFER_ACCEPTED" (Hospital agreed to patient's settlement offer)
-   - "COUNTER_OFFER" (Hospital offered a partial discount or specific revised dollar amount)
+   - "OFFER_ACCEPTED" (Hospital explicitly agreed to accept the patient's settlement offer; NEVER use this if the hospital is demanding "payment in full" of the original balance or rejecting the dispute)
+   - "COUNTER_OFFER" (Hospital offered a partial discount or a specific reduced dollar amount lower than the original balance)
    - "CHARITY_CARE_DOCS_REQUESTED" (Hospital requests income proof, W-2, tax return, or financial assistance form)
    - "ITEMIZED_BILL_PROVIDED" (Hospital sent or agreed to provide itemized UB-04 / CPT statement)
-   - "DISPUTE_REJECTED" (Hospital rejects dispute and demands full balance)
+   - "DISPUTE_REJECTED" (Hospital rejects the dispute, asserts no billing error, or demands the full/original balance)
    - "HIPAA_AUTH_REQUESTED" (Hospital requires signed patient authorization form before proceeding)
-   - "GENERAL_INQUIRY" (Hospital acknowledged dispute or requested clarification)
+   - "GENERAL_INQUIRY" (Hospital acknowledged receipt or requested clarification without a decision)
 
 2. Extracted Dollar Figures:
    - revised_demanded_balance: New balance demanded by hospital (float or null if unchanged)
-   - hospital_counter_amount: Discounted settlement figure offered by hospital (float or null)
+   - hospital_counter_amount: Discounted settlement figure offered by hospital (float or null; null if they did not reduce the balance)
 
 3. Deal Evaluation:
-   - is_great_deal: true if the hospital accepted or offered a substantial reduction (≥40-50% discount from original charge or close to patient's settlement target); otherwise false.
+   - is_great_deal: true ONLY if the hospital accepted our offer OR offered a genuine reduction with real savings (≥40% discount from the patient's original balance or close to the patient's settlement target). NEVER set true if savings are $0 or negative.
    - deal_rating: "excellent", "fair", or "poor"
 
 4. Sentiment: "cooperative", "neutral", or "adversarial"
 
-5. Executive Summary: 1-2 concise sentences explaining the hospital's response to the patient.
+5. Executive Summary: 1-2 plain, accurate sentences explaining the hospital's response to the patient without jargon.
 
 6. Recommended Action: Concrete guidance on the best next strategic move for the patient.
 
-7. Suggested Next Counter Offer: Suggested next dollar figure to offer (float).
+7. Suggested Next Counter Offer: Suggested next dollar figure to offer (float; never higher than the hospital's demanded balance).
 
-8. Pre-drafted Rebuttal / Reply Letter: A complete, formal, professional reply letter in Markdown.
+8. Pre-drafted Rebuttal / Reply Letter: A complete, formal, professional reply letter in Markdown using the exact patient, provider, and account details provided—never use bracket placeholders like [Date] or [Your Name], and never invent statutory citations.
 
 Respond ONLY with a valid JSON object matching this structure:
 {
@@ -408,7 +410,7 @@ async def process_revised_bill(
     check = None
     if pdf_bytes:
         settled = float(neg.get("settled_amount") or neg.get("current_offer") or 0.0)
-        check = check_revised_bill(f"{email_text}\n{pdf_text}", settled)
+        check = check_revised_bill(f"{email_text}\n{pdf_text}", settled, expected_account=neg.get("account_number"))
         if not check["passed"]:
             NegotiationRepository.update_fields(neg["id"], revised_bill_check_json=json.dumps(check))
             request_bill_correction(neg, check)
@@ -425,9 +427,11 @@ def receive_revised_bill(
     from datetime import datetime, timezone
 
     settled = float(neg.get("settled_amount") or neg.get("current_offer") or 0.0)
-    total_billed = float(neg.get("total_billed") or settled)
-    fee = completion_fee(total_billed, settled, neg.get("completion_fee_rate"))
-    savings = savings_amount(total_billed, settled)
+    # Compute savings and completion fee against what the patient actually owed
+    # (original_balance_due), falling back to total_billed only when absent.
+    baseline_due = float(neg.get("original_balance_due") or neg.get("total_billed") or settled)
+    fee = completion_fee(baseline_due, settled, neg.get("completion_fee_rate"))
+    savings = savings_amount(baseline_due, settled)
     now = datetime.now(timezone.utc).isoformat()
     stored = {"revised_bill_pdf_path": pdf_path, "revised_bill_check_json": json.dumps(check) if check else None}
 
@@ -488,9 +492,11 @@ class NegotiationService:
         tracking_code = neg["tracking_code"]
         auto_pilot_enabled = bool(neg.get("auto_pilot_enabled", 1))
 
-        # Update last_message_id on negotiation if inbound_message_id provided
+        # Update last_message_id on negotiation (and in-memory copy so auto-rebuttals
+        # and auto-settlements thread directly onto the hospital's reply).
         if inbound_message_id:
             NegotiationRepository.update_threading(negotiation_id, last_message_id=inbound_message_id)
+            neg["last_message_id"] = inbound_message_id
 
         prompt = f"""
 Hospital / Provider: {provider_name}
@@ -510,34 +516,38 @@ Analyze this hospital response according to the JSON schema.
 
         analysis_data = {}
         if self.api_key:
-            try:
-                headers = {
-                    "Authorization": f"Bearer {self.api_key}",
-                    "Content-Type": "application/json",
-                    "HTTP-Referer": "https://billfixr.com",
-                    "X-Title": "BillFixr AI Negotiator"
-                }
-                payload = {
-                    "model": REASONING_MODEL,
-                    "messages": [
-                        {"role": "system", "content": INBOUND_ANALYSIS_SYSTEM_PROMPT},
-                        {"role": "user", "content": prompt}
-                    ],
-                    "temperature": 0.2,
-                    "max_tokens": 2500
-                }
+            headers = {
+                "Authorization": f"Bearer {self.api_key}",
+                "Content-Type": "application/json",
+                "HTTP-Referer": "https://billfixr.com",
+                "X-Title": "BillFixr AI Negotiator"
+            }
+            for model_name in (REASONING_MODEL, FALLBACK_REASONING_MODEL):
+                try:
+                    payload = {
+                        "model": model_name,
+                        "messages": [
+                            {"role": "system", "content": INBOUND_ANALYSIS_SYSTEM_PROMPT},
+                            {"role": "user", "content": prompt}
+                        ],
+                        "temperature": 0.2,
+                        "max_tokens": 2500
+                    }
 
-                async with httpx.AsyncClient(timeout=45.0) as client:
-                    resp = await client.post(OPENROUTER_URL, headers=headers, json=payload)
-                    if resp.status_code == 200:
-                        raw = resp.json()["choices"][0]["message"]["content"].strip()
-                        if "```json" in raw:
-                            raw = raw.split("```json")[1].split("```")[0].strip()
-                        elif "```" in raw:
-                            raw = raw.split("```")[1].split("```")[0].strip()
-                        analysis_data = json.loads(raw)
-            except Exception as e:
-                print(f"Warning: Remote response analysis failed ({e}), using heuristic engine.")
+                    async with httpx.AsyncClient(timeout=45.0) as client:
+                        resp = await client.post(OPENROUTER_URL, headers=headers, json=payload)
+                        if resp.status_code == 200:
+                            raw = (resp.json()["choices"][0]["message"]["content"] or "").strip()
+                            if "```json" in raw:
+                                raw = raw.split("```json")[1].split("```")[0].strip()
+                            elif "```" in raw:
+                                raw = raw.split("```")[1].split("```")[0].strip()
+                            candidate = json.loads(raw)
+                            if isinstance(candidate, dict) and "category" in candidate:
+                                analysis_data = candidate
+                                break
+                except Exception as e:
+                    print(f"Warning: Remote response analysis failed on {model_name} ({e}), trying fallback.")
 
         # Heuristic fallback if API analysis is empty
         if not analysis_data or "category" not in analysis_data:
@@ -615,7 +625,34 @@ Analyze this hospital response according to the JSON schema.
                 send_dispute_rebuttal(neg)
                 analysis_data["auto_pilot_executed"] = True
 
-        # Evaluate Deal Quality for Auto-Pilot
+        # Record reply-verified hospital email in the self-growing DB directory
+        # ONLY if it is a department/role mailbox (never a bounce, noreply, or
+        # individual staff address) so future customers get a proven billing email.
+        if sender_email and "@" in sender_email:
+            from email.utils import parseaddr
+            from engine.contact_search import is_role_address
+
+            clean_sender = parseaddr(sender_email)[1].strip().lower()
+            local_part = clean_sender.split("@", 1)[0] if "@" in clean_sender else ""
+            is_system_bounce = any(
+                bad in local_part for bad in ("mailer-daemon", "postmaster", "noreply", "no-reply", "donotreply", "bounce")
+            )
+            if (
+                clean_sender
+                and not clean_sender.endswith(".example")
+                and not is_system_bounce
+                and is_role_address(clean_sender)
+            ):
+                try:
+                    NegotiationRepository.record_verified_provider_contact(
+                        provider_name=provider_name,
+                        billing_email=clean_sender,
+                        source="reply_verified",
+                    )
+                except Exception:
+                    pass
+
+        # Evaluate Deal Quality & Multi-Round Policy Guardrails for Auto-Pilot
         counter_val = analysis_data.get("hospital_counter_amount") or analysis_data.get("revised_demanded_balance")
         if counter_val is not None:
             try:
@@ -623,38 +660,37 @@ Analyze this hospital response according to the JSON schema.
             except (ValueError, TypeError):
                 counter_val = None
 
-        is_great_deal = False
-        accepted_figure = current_offer
+        policy = evaluate_negotiation_policy(
+            neg=neg,
+            category=cat,
+            counter_val=counter_val,
+            orig_balance=orig_balance,
+            current_offer=current_offer,
+            is_great_deal_hint=analysis_data.get("is_great_deal") is True,
+        )
+        analysis_data["policy"] = policy
 
-        if cat == "OFFER_ACCEPTED":
-            is_great_deal = True
-            accepted_figure = current_offer
+        is_great_deal = policy["action"] in ("ACCEPT", "HOLD_FOR_HUMAN_APPROVAL")
+        accepted_figure = float(policy["accepted_amount"]) if policy.get("accepted_amount") is not None else current_offer
+        if cat == "COUNTER_OFFER" and counter_val is not None and orig_balance > 0:
+            analysis_data["savings_percentage"] = round(((orig_balance - counter_val) / orig_balance) * 100, 1)
+            analysis_data["dollar_savings"] = round(orig_balance - counter_val, 2)
+        if is_great_deal:
             analysis_data["is_great_deal"] = True
             analysis_data["deal_rating"] = "excellent"
-        elif cat == "COUNTER_OFFER" and counter_val is not None and orig_balance > 0:
-            savings_pct = round(((orig_balance - counter_val) / orig_balance) * 100, 1)
-            dollar_savings = round(orig_balance - counter_val, 2)
-            analysis_data["savings_percentage"] = savings_pct
-            analysis_data["dollar_savings"] = dollar_savings
+        elif policy["action"] in ("COUNTER_MIDPOINT", "ESCALATE_SUPERVISORY"):
+            analysis_data["suggested_next_offer"] = policy["suggested_next_offer"]
 
-            # Criteria for Auto-Pilot Great Deal:
-            # 1. Discount >= 40% (e.g. 51.4% reduction from $360 to $175)
-            # 2. Or counter amount is <= 1.5x patient initial offer
-            # 3. Or DeepSeek explicitly flagged is_great_deal == True
-            if savings_pct >= 40.0 or counter_val <= (current_offer * 1.5) or analysis_data.get("is_great_deal") is True:
-                is_great_deal = True
-                accepted_figure = counter_val
-                analysis_data["is_great_deal"] = True
-                analysis_data["deal_rating"] = "excellent"
-
-        # AUTONOMOUS AUTO-PILOT SETTLEMENT
+        # AUTONOMOUS AUTO-PILOT SETTLEMENT (with review-hold & human-approval-threshold guardrails)
         if auto_pilot_enabled and is_great_deal and neg.get("status") not in STOP_FOLLOW_UP_STATUSES:
-            if autopilot_blocked(neg):
+            if autopilot_blocked(neg) or policy["action"] == "HOLD_FOR_HUMAN_APPROVAL":
                 analysis_data["held_for_review"] = True
-                analysis_data["held_for_review_reason"] = review_blockers(neg)
+                analysis_data["held_for_review_reason"] = (
+                    review_blockers(neg) if autopilot_blocked(neg) else [policy["reason"]]
+                )
                 analysis_data["pending_settlement_amount"] = accepted_figure
                 hold_for_review(negotiation_id, neg, pending_settlement=accepted_figure)
-                print(f"[AUTO-PILOT HOLD] {tracking_code}: offer ${accepted_figure:,.2f} held until findings are reviewed.")
+                print(f"[AUTO-PILOT HOLD] {tracking_code}: offer ${accepted_figure:,.2f} held for approval.")
             else:
                 print(f"[AUTO-PILOT] {tracking_code}: accepting ${accepted_figure:,.2f} and requesting a revised bill.")
                 settle_and_request_revised_bill(neg, accepted_figure)
@@ -691,9 +727,41 @@ Analyze this hospital response according to the JSON schema.
             except ValueError:
                 pass
         
+        is_explicit_rejection = any(
+            w in t
+            for w in [
+                "remains due",
+                "no billing error",
+                "no error",
+                "coded in accordance",
+                "compliant",
+                "unable to accept the requested reduction",
+                "demand payment in full",
+                "full balance remains due",
+                "balance is due in full",
+                "dispute is denied",
+                "claim is denied",
+            ]
+        )
         is_rejected_or_counter = any(w in t for w in ["cannot accept", "unable to accept", "reject", "instead offer", "counter", "settlement of", "we can offer", "reduce the bill", "discount of"])
-        is_accepted = (any(w in t for w in ["accept your", "we accept", "agreed", "settle for your offer", "offer has been accepted", "payment in full"]) 
-                       and not any(neg in t for neg in ["cannot", "unable", "not accept"]))
+        is_accepted = (
+            not is_explicit_rejection
+            and any(
+                w in t
+                for w in [
+                    "accept your",
+                    "we accept",
+                    "we have accepted",
+                    "settle for your offer",
+                    "offer has been accepted",
+                    "accepted your settlement",
+                    "agreed to your",
+                    "agree to settle",
+                    "settlement is approved",
+                ]
+            )
+            and not any(neg in t for neg in ["cannot", "unable", "not accept", "decline", "reject"])
+        )
 
         if is_accepted:
             cat = "OFFER_ACCEPTED"
@@ -713,7 +781,7 @@ Analyze this hospital response according to the JSON schema.
             next_offer = 0.00
             is_great = False
             deal_rating = "fair"
-        elif any(w in t for w in ["remains due", "no billing error", "no error", "coded in accordance", "compliant", "unable to accept the requested reduction"]):
+        elif is_explicit_rejection:
             # The hospital upholds its charges and offers no new figure.
             cat = "DISPUTE_REJECTED"
             summary = "Hospital rejected the dispute and demands the full balance."

@@ -79,14 +79,32 @@ AUTOPILOT_CHECK_SECONDS = int(os.getenv("AUTOPILOT_CHECK_SECONDS", "60"))
 # Time between autopilot follow-ups. 72 hours by default; shorten it for demo recordings.
 CADENCE_SECONDS = int(os.getenv("CADENCE_SECONDS", str(72 * 3600)))
 
+def _parse_utc(ts: str) -> Optional[datetime]:
+    """Parse an ISO timestamp into a timezone-aware UTC datetime, or None."""
+    if not ts:
+        return None
+    try:
+        dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
+
 def _cadence_due(neg: dict) -> bool:
-    """True when the last outbound message is older than CADENCE_SECONDS and follow-ups remain."""
+    """True when the latest outbound message is older than CADENCE_SECONDS and follow-ups remain."""
     if (neg.get("cadence_step") or 0) >= 3:
         return False
-    outbound = [m for m in neg.get("messages", []) if m.get("direction") == "OUTBOUND"]
-    if not outbound:
+    outbound_times = [
+        dt
+        for m in neg.get("messages", [])
+        if m.get("direction") == "OUTBOUND"
+        and (dt := _parse_utc(m.get("created_at") or "")) is not None
+    ]
+    if not outbound_times:
         return False
-    last_sent = datetime.fromisoformat(outbound[-1]["created_at"])
+    last_sent = max(outbound_times)
     return (datetime.now(timezone.utc) - last_sent).total_seconds() >= CADENCE_SECONDS
 
 # Automated Background Gmail Inbox Poller (Every 30 seconds)
@@ -166,6 +184,7 @@ PARAGRAPH_BREAK = "\n\n"
 class AuditRequest(BaseModel):
     bill_data: Dict[str, Any]
     user_context: Optional[Dict[str, Any]] = None
+    eob_data: Optional[Dict[str, Any]] = None
 
 class LetterRequest(BaseModel):
     audit_result: Dict[str, Any]
@@ -292,7 +311,7 @@ async def extract_bill(
 @app.post("/api/audit")
 async def run_audit(payload: AuditRequest):
     try:
-        result = bill_auditor.audit_bill(payload.bill_data, payload.user_context)
+        result = bill_auditor.audit_bill(payload.bill_data, payload.user_context, eob_data=payload.eob_data)
         return result
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -679,9 +698,11 @@ We kindly request written response within 72 business hours.
 Sincerely,
 BillFixr Patient Advocacy
 """
-        receipt = email_dispatcher.dispatch_dispute_packet(
-            recipient_email=_hospital_billing_email(neg.get("hospital_email")),
-            support_email=neg.get("support_email") or neg.get("hospital_email") or "",
+        target_hosp_email = _hospital_billing_email(neg.get("hospital_email"))
+        receipt = await asyncio.to_thread(
+            email_dispatcher.dispatch_dispute_packet,
+            recipient_email=target_hosp_email,
+            support_email=neg.get("support_email") or target_hosp_email,
             subject=subj,
             letter_markdown=body,
             tracking_code=neg["tracking_code"],
@@ -697,7 +718,7 @@ BillFixr Patient Advocacy
             negotiation_id=negotiation_id,
             direction="OUTBOUND",
             sender="BillFixr Auto-Cadence Agent",
-            recipient=neg["provider_name"],
+            recipient=target_hosp_email,
             subject=subj,
             content_markdown=body,
             analysis={"event": f"FOLLOW_UP_{current_step}_SENT", "step": current_step, "hours_elapsed": current_step * 72},
@@ -843,7 +864,8 @@ async def dispatch_counter_offer(negotiation_id: str, payload: CounterOfferReque
 
         target_support_email = neg.get("support_email") or target_hosp_email
 
-        receipt = email_dispatcher.dispatch_dispute_packet(
+        receipt = await asyncio.to_thread(
+            email_dispatcher.dispatch_dispute_packet,
             recipient_email=target_hosp_email,
             support_email=target_support_email,
             subject=subject,
@@ -861,7 +883,7 @@ async def dispatch_counter_offer(negotiation_id: str, payload: CounterOfferReque
             negotiation_id=negotiation_id,
             direction="OUTBOUND",
             sender=neg["patient_name"],
-            recipient=neg["provider_name"],
+            recipient=target_hosp_email,
             subject=subject,
             content_markdown=payload.counter_letter_text,
             analysis={"type": "PATIENT_COUNTER_OFFER", "new_offer": payload.revised_offer},
@@ -879,6 +901,8 @@ async def dispatch_counter_offer(negotiation_id: str, payload: CounterOfferReque
         )
 
         return NegotiationRepository.get_negotiation(negotiation_id)
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -901,10 +925,17 @@ async def accept_hospital_settlement(negotiation_id: str, payload: AcceptSettlem
         if not neg:
             raise HTTPException(status_code=404, detail="Negotiation session not found.")
 
-        amount = payload.accepted_amount or neg.get("current_demanded_balance") or 175.00
-        receipt = settle_and_request_revised_bill(neg, amount)
+        if payload.accepted_amount is not None:
+            amount = float(payload.accepted_amount)
+        elif neg.get("current_demanded_balance") is not None:
+            amount = float(neg["current_demanded_balance"])
+        else:
+            amount = 175.00
+        receipt = await asyncio.to_thread(settle_and_request_revised_bill, neg, amount)
         updated = NegotiationRepository.get_negotiation(negotiation_id)
         return {"status": "success", "receipt": receipt, "negotiation": updated}
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -927,7 +958,7 @@ async def approve_review_hold(negotiation_id: str):
     if not neg:
         raise HTTPException(status_code=404, detail="Negotiation not found.")
     try:
-        receipt = approve_held_settlement(neg)
+        receipt = await asyncio.to_thread(approve_held_settlement, neg)
     except ValueError as err:
         raise HTTPException(status_code=409, detail=str(err))
     return {
@@ -970,6 +1001,8 @@ async def inbound_email_webhook(request: Request):
 
         subject = data.get("subject", data.get("Subject", ""))
         text = data.get("text", data.get("body", data.get("stripped-text", "")))
+        if not (text or "").strip() and data.get("html"):
+            text = inbound_poller._html_to_text(str(data.get("html") or ""))
         from_email = data.get("from", data.get("From", "billing@hospital.example"))
 
         # Look for tracking code pattern
@@ -977,18 +1010,27 @@ async def inbound_email_webhook(request: Request):
         if not match:
             return {"status": "unmatched", "reason": "No BillFixr tracking code found in message header or body."}
 
-        tracking_code = match.group(0)
+        tracking_code = match.group(0).upper()
         neg = NegotiationRepository.get_negotiation(tracking_code)
         if not neg:
             return {"status": "not_found", "tracking_code": tracking_code}
 
-        inbound_mid = data.get("message_id", data.get("Message-ID", ""))
-        inbound_irt = data.get("in_reply_to", data.get("In-Reply-To", ""))
-        inbound_refs = data.get("references", data.get("References", ""))
+        inbound_mid = (data.get("message_id", data.get("Message-ID", "")) or "").strip()
+        inbound_irt = (data.get("in_reply_to", data.get("In-Reply-To", "")) or "").strip()
+        inbound_refs = (data.get("references", data.get("References", "")) or "").strip()
+
+        clean_text = inbound_poller._clean_body(text or "") or "Response received without plain text body."
+        already_recorded = any(
+            (inbound_mid and m.get("message_id_header") == inbound_mid)
+            or (m.get("direction") == "INBOUND" and (m.get("content_markdown") or "").strip() == clean_text)
+            for m in neg.get("messages", [])
+        )
+        if already_recorded:
+            return {"status": "deduped", "tracking_code": tracking_code}
 
         result = await negotiation_service.analyze_hospital_response(
             negotiation_id=neg["id"],
-            hospital_message_text=text or "Response received without plain text body.",
+            hospital_message_text=clean_text,
             sender_email=from_email,
             subject=subject,
             inbound_message_id=inbound_mid,
@@ -998,6 +1040,71 @@ async def inbound_email_webhook(request: Request):
         return {"status": "processed", "tracking_code": tracking_code, "category": result["analysis"]["category"]}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+class FallbackDispatchRequest(BaseModel):
+    channel: str  # "efax" or "certified_mail"
+    fax_number: Optional[str] = None
+    mailing_address: Optional[str] = None
+    letter_markdown: Optional[str] = None
+
+
+@app.post("/api/negotiations/{negotiation_id}/dispatch-fallback")
+async def dispatch_fallback_channel(negotiation_id: str, payload: FallbackDispatchRequest):
+    """Dispatches the dispute letter via e-Fax (Phaxio) or Certified Postal Mail (Lob)
+    when a hospital publishes no billing email."""
+    from engine.multi_channel import multi_channel_dispatcher
+
+    neg = NegotiationRepository.get_negotiation(negotiation_id)
+    if not neg:
+        raise HTTPException(status_code=404, detail="Negotiation session not found.")
+
+    letter_md = (payload.letter_markdown or "").strip()
+    if not letter_md:
+        outbound = [m for m in neg.get("messages", []) if m.get("direction") == "OUTBOUND" and m.get("content_markdown")]
+        letter_md = outbound[0]["content_markdown"] if outbound else ""
+    if not letter_md:
+        raise HTTPException(status_code=400, detail="No dispute letter is available to dispatch.")
+
+    channel = (payload.channel or "").strip().lower()
+    try:
+        if channel == "efax":
+            receipt = await asyncio.to_thread(
+                multi_channel_dispatcher.send_efax,
+                fax_number=payload.fax_number or "",
+                letter_markdown=letter_md,
+                tracking_code=neg["tracking_code"],
+                provider_name=neg["provider_name"],
+            )
+        elif channel == "certified_mail":
+            receipt = await asyncio.to_thread(
+                multi_channel_dispatcher.send_certified_mail,
+                recipient_name=neg["provider_name"],
+                mailing_address=payload.mailing_address or "",
+                letter_markdown=letter_md,
+                tracking_code=neg["tracking_code"],
+            )
+        else:
+            raise HTTPException(status_code=400, detail="channel must be 'efax' or 'certified_mail'.")
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err))
+    except HTTPException:
+        raise
+    except Exception as err:
+        raise HTTPException(status_code=502, detail=str(err))
+
+    NegotiationRepository.add_message(
+        negotiation_id=negotiation_id,
+        direction="OUTBOUND",
+        sender="BillFixr Multi-Channel Dispatcher",
+        recipient=receipt.get("to") or neg["provider_name"],
+        subject=f"Dispute Dispatched via {channel.replace('_', ' ').title()} [{neg['tracking_code']}]",
+        content_markdown=letter_md,
+        analysis={"event": f"FALLBACK_{channel.upper()}_SENT", "receipt": receipt},
+        proposed_action={"recommendation": f"Awaiting hospital reply after {channel} delivery."},
+        status="SENT",
+    )
+    return {"status": "success", "receipt": receipt, "negotiation": NegotiationRepository.get_negotiation(negotiation_id)}
+
 
 @app.get("/api/fees")
 async def get_fees():
@@ -1019,6 +1126,10 @@ async def pay_completion_fee(negotiation_id: str, payload: Optional[PaymentConfi
     neg = NegotiationRepository.get_negotiation(negotiation_id)
     if not neg:
         raise HTTPException(status_code=404, detail="Negotiation session not found.")
+    # Idempotent: a Stripe webhook retry after the bill was already unlocked
+    # must succeed rather than failing with 400 and looping retries.
+    if neg.get("completion_paid"):
+        return {"status": "paid", "negotiation": neg}
     if neg.get("status") != "AWAITING_COMPLETION_FEE":
         raise HTTPException(status_code=400, detail="No completion fee is due right now.")
     NegotiationRepository.update_fields(

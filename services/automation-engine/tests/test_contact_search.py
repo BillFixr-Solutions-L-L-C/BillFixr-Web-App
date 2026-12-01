@@ -233,6 +233,7 @@ def test_a_failed_search_degrades_to_no_email(monkeypatch):
 
 def test_it_does_nothing_without_a_key(monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "")
+    monkeypatch.setattr(contact_search, "load_service_env", lambda *_a, **_k: None)
 
     def never(_payload, _key):
         raise AssertionError("must not call OpenRouter without a key")
@@ -240,6 +241,35 @@ def test_it_does_nothing_without_a_key(monkeypatch):
     monkeypatch.setattr(contact_search, "_chat", never)
 
     assert contact_search.search_emails("Matthew Walker", "Smyrna, TN") == {}
+
+
+def test_annotation_citations_supply_missing_source_url_and_html_entities_confirm(monkeypatch):
+    def fake_chat(_payload, _key):
+        return {
+            "choices": [
+                {
+                    "message": {
+                        "content": '{"billing": {"email": "billing@oakridge.org", "source_url": null}}',
+                        "annotations": [
+                            {"type": "url_citation", "url_citation": {"url": "https://oakridge.org/billing"}}
+                        ],
+                    }
+                }
+            ]
+        }
+
+    monkeypatch.setattr(contact_search, "_chat", fake_chat)
+    monkeypatch.setattr(contact_search, "_is_public_url", lambda _url: True)
+    monkeypatch.setattr(
+        contact_search,
+        "_fetch_page",
+        lambda _url: "<html>Email us at billing&#64;oakridge.org</html>",
+    )
+
+    found = contact_search.search_emails("Oakridge Hospital", "Oak Ridge, TN")
+    assert found["billing"].email == "billing@oakridge.org"
+    assert found["billing"].source_url == "https://oakridge.org/billing"
+    assert found["billing"].confirmed is True
 
 
 def test_it_does_nothing_when_switched_off(monkeypatch):

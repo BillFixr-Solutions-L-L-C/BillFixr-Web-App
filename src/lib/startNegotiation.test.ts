@@ -139,7 +139,7 @@ describe("startNegotiationForCase", () => {
       patient_due: 4500,
       is_itemized: true,
       line_items: [
-        { description: "ER visit", cpt_code: "99284", date: "2026-06-18", quantity: 1, charge_amount: 500 },
+        { line_id: "L1", description: "ER visit", cpt_code: "99284", date: "2026-06-18", quantity: 1, charge_amount: 500 },
       ],
     });
     expect(startNegotiation).toHaveBeenCalledWith(

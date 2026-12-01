@@ -19,7 +19,7 @@ export default async function DocumentAnalysisPage({ params }: { params: Promise
   } = await supabase.auth.getUser();
 
   const COLUMNS =
-    "id, user_id, filename, storage_url, status, provider_name, service_date, statement_date, analysis_result";
+    "id, user_id, filename, storage_url, status, provider_name, provider_email, service_date, statement_date, analysis_result";
 
   let { data: bill } = await supabase.from("bills").select(COLUMNS).eq("id", id).eq("user_id", user!.id).single();
 
@@ -136,7 +136,7 @@ export default async function DocumentAnalysisPage({ params }: { params: Promise
     ? {
         caseId: caseRow.id,
         text: caseRow.appeal_letter_text,
-        providerEmail: caseRow.provider_email,
+        providerEmail: caseRow.provider_email ?? bill.provider_email ?? null,
         sentAt: caseRow.letter_sent_at,
         watermark: inProgress ? "BillFixr" : null,
       }

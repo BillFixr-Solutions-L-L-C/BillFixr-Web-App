@@ -102,6 +102,17 @@ def _found(email, url, domain):
     return EmailFind(email=email, source_url=url, page_domain=domain)
 
 
+def test_matthew_walker_returns_curated_contacts(monkeypatch):
+    monkeypatch.setattr("engine.nppes.resolve", lambda *_a, **_k: [])
+    res = ProviderContactFinder().find_contact(
+        "Matthew Walker Comprehensive Health Center", "1035 14th Ave N, Nashville, TN 37208"
+    )
+    assert res.provider_name == "Matthew Walker Comprehensive Health Center"
+    assert res.billing_email == "info@mwchc.org"
+    assert res.support_email == "support@mwchc.org"
+    assert res.phone == "615-327-9400"
+
+
 def test_a_hospital_nobody_curated_can_still_come_back_with_an_email(monkeypatch):
     # The registry has no email field for anyone, so before the search this
     # was the end of the road for every hospital outside the directory --
@@ -110,13 +121,13 @@ def test_a_hospital_nobody_curated_can_still_come_back_with_an_email(monkeypatch
         "engine.nppes.resolve",
         lambda *_a, **_k: [],
     )
-    _searching(monkeypatch, {"billing": _found("billing@mwchc.org", "https://mwchc.org/billing", "mwchc.org")})
+    _searching(monkeypatch, {"billing": _found("billing@oakridgehealth.org", "https://oakridgehealth.org/billing", "oakridgehealth.org")})
 
-    res = ProviderContactFinder().find_contact("Matthew Walker Comprehensive Health Center", "Smyrna, TN")
+    res = ProviderContactFinder().find_contact("Oakridge Community Health Center", "Oak Ridge, TN")
 
-    assert res.billing_email == "billing@mwchc.org"
-    assert res.email_source_url == "https://mwchc.org/billing"
-    assert "mwchc.org" in res.notes
+    assert res.billing_email == "billing@oakridgehealth.org"
+    assert res.email_source_url == "https://oakridgehealth.org/billing"
+    assert "oakridgehealth.org" in res.notes
     assert res.verification_status == "listed"
 
 

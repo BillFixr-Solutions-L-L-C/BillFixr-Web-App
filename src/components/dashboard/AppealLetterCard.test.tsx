@@ -119,4 +119,16 @@ describe("AppealLetterCard", () => {
     expect(screen.getByLabelText("Appeal letter")).toHaveAttribute("readonly");
     expect(screen.getByText(/Sent to billing@hospital.com/)).toBeInTheDocument();
   });
+
+  it("pre-fills the hospital email in the send modal when already known on the bill", async () => {
+    const user = userEvent.setup();
+    render(
+      <AppealLetterCard
+        letter={{ ...LETTER, providerEmail: "info@mwchc.org", sentAt: null }}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "Generate Appeal Letter" }));
+    await user.click(screen.getByRole("button", { name: /Send Letter/ }));
+    expect(screen.getByLabelText("Provider email")).toHaveValue("info@mwchc.org");
+  });
 });

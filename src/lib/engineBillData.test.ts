@@ -60,6 +60,7 @@ describe("toEngineBillData", () => {
       is_itemized: true,
       line_items: [
         {
+          line_id: "L1",
           description: "Emergency department visit, level 4",
           cpt_code: "99284",
           date: "2026-06-18",
@@ -163,10 +164,11 @@ describe("fromEngineExtraction", () => {
       statement_date: "2026-07-20",
       date_of_service: "2026-07-14",
       total_billed: 4200,
+      insurance_paid: 1000,
       patient_due: 3200,
       is_itemized: true,
       line_items: [
-        { description: "ER Level 5", cpt_code: "99285", date: "2026-07-14", quantity: 1, charge_amount: 4200 },
+        { line_id: "L1", description: "ER Level 5", cpt_code: "99285", date: "2026-07-14", quantity: 1, charge_amount: 4200 },
       ],
     });
   });

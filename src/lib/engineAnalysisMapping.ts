@@ -74,7 +74,10 @@ export function mapBillAnalysisFromEngine(
   const patientDue = Number(audit.patient_due ?? billData.patient_due ?? 0);
   const totalBilled = Number(audit.total_billed ?? billData.total_billed ?? 0);
   const adjusted = Math.max(0, patientDue - savings);
-  const insurancePaid = Math.max(0, totalBilled - patientDue);
+  const insurancePaid =
+    billData.insurance_paid != null && Number.isFinite(billData.insurance_paid)
+      ? Math.max(0, billData.insurance_paid)
+      : Math.max(0, totalBilled - patientDue);
 
   return {
     // The English sentence, still written: staff read it, and it is what
@@ -104,16 +107,28 @@ export function mapBillAnalysisFromEngine(
         difference: money(savings),
       },
     ],
-    lineItems: billData.line_items.map((item) => ({
-      date: item.date || "Unknown date",
-      description: item.description || "Line item",
-      billed: money(item.charge_amount),
-      insurance: "Not itemized",
-      responsibility: "Not itemized",
-      // The engine ties a finding to a line by cpt_code, so a flagged line
-      // can say which rule caught it.
-      status: findingForLine(audit, item.cpt_code),
-    })),
+    lineItems: billData.line_items.map((item, idx) => {
+      const lineId = item.line_id || `L${idx + 1}`;
+      const hits = findingsForLine(audit, lineId, item.cpt_code);
+      const status = hits.length > 0 ? hits.map((h) => h.title || h.type).join(" · ") : null;
+      const severity = highestSeverity(hits);
+      return {
+        lineId,
+        date: item.date || "Unknown date",
+        cptCode: item.cpt_code || undefined,
+        revenueCode: item.revenue_code || undefined,
+        description: item.description || "Line item",
+        quantity: item.quantity,
+        category: item.category || undefined,
+        billed: money(item.charge_amount),
+        insurance: "Not itemized",
+        responsibility: "Not itemized",
+        status,
+        flagged: hits.length > 0,
+        severity,
+      };
+    }),
+    extractedNotes: billData.notes || null,
     errorsFound: (audit.issues ?? []).length,
     estimatedSavings: money(savings),
     detectedIssues: (audit.issues ?? []).map((f) => f.title || f.description).filter(Boolean),
@@ -123,10 +138,29 @@ export function mapBillAnalysisFromEngine(
   };
 }
 
-function findingForLine(audit: AutomationAuditResult, cptCode: string): string | null {
-  if (!cptCode) return null;
-  const hit = (audit.issues ?? []).find((f) => f.cpt_code && f.cpt_code === cptCode);
-  return hit ? hit.title || hit.type : null;
+const SEVERITY_RANK: Record<string, number> = { critical: 4, high: 3, medium: 2, low: 1 };
+
+function highestSeverity(hits: AutomationFinding[]): "critical" | "high" | "medium" | "low" | null {
+  if (hits.length === 0) return null;
+  let best = hits[0].severity;
+  for (const h of hits) {
+    if ((SEVERITY_RANK[h.severity] ?? 0) > (SEVERITY_RANK[best] ?? 0)) {
+      best = h.severity;
+    }
+  }
+  return best;
+}
+
+function findingsForLine(audit: AutomationAuditResult, lineId: string, cptCode: string): AutomationFinding[] {
+  const issues = audit.issues ?? [];
+  // Match by line_id first so every line-level finding (including duplicates
+  // on a specific row or description-matched items without a CPT code) flags
+  // the exact item the audit caught. Fall back to cpt_code only for findings
+  // that carry no line_id.
+  const byLine = issues.filter((f) => f.line_id && f.line_id === lineId);
+  if (byLine.length > 0) return byLine;
+  if (!cptCode) return [];
+  return issues.filter((f) => !f.line_id && f.cpt_code && f.cpt_code === cptCode);
 }
 
 function summarize(audit: AutomationAuditResult, savings: number): string {

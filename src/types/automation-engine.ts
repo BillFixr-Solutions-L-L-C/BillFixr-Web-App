@@ -61,8 +61,11 @@ export type EngineExtraction = {
 // default on the engine side, so a wrong name is not an error, it is a
 // zero.
 export type EngineBillLineItem = {
+  line_id?: string;
   description: string;
   cpt_code: string;
+  revenue_code?: string;
+  category?: string;
   date: string;
   quantity: number;
   charge_amount: number;
@@ -75,7 +78,9 @@ export type EngineBillData = {
   statement_date: string;
   date_of_service: string;
   total_billed: number;
+  insurance_paid?: number;
   patient_due: number;
+  notes?: string;
   // False makes the engine raise "Summary Bill Detected" and demand an
   // itemized UB-04, which is the right outcome for a bill whose line
   // charges could not be read.

@@ -3,6 +3,10 @@ import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { findProviderContact, preferredBackend } from "@/lib/aiStack";
 
+// Live web search + NPI lookup behind a free-tier cold start can take up to
+// a minute; keep the route budget above the client's 90s timeout.
+export const maxDuration = 120;
+
 const FIELDS = ["billingManagerEmail", "supportEmail"] as const;
 type ContactField = (typeof FIELDS)[number];
 
@@ -125,7 +129,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     })),
   };
 
-  const value = (field === "billingManagerEmail" ? contact.billing_email : contact.support_email)?.trim() || null;
+  // Prefer the exact role requested, but if a hospital only publishes a
+  // general/support mailbox (or only a billing mailbox), surface that rather
+  // than reporting "nothing found" when a real address was discovered.
+  const primary = field === "billingManagerEmail" ? contact.billing_email : contact.support_email;
+  const alternate = field === "billingManagerEmail" ? contact.support_email : contact.billing_email;
+  const value = (primary?.trim() || alternate?.trim()) || null;
   if (!value) {
     // A miss on the EMAIL is the normal case, not an error, and it is not
     // the same as finding nothing. Hospitals almost never publish a billing

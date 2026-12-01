@@ -7,8 +7,10 @@ and feed messages into the AI Negotiator.
 
 import os
 import re
+import html as html_lib
 import imaplib
 import email
+from email.utils import parseaddr
 import asyncio
 import logging
 from typing import List, Dict, Any, Optional
@@ -64,21 +66,19 @@ class InboundEmailPoller:
             return match.group(0).upper()
         return None
 
-    async def sync_inbound_emails(self, max_messages: int = 15) -> List[Dict[str, Any]]:
-        """
-        Polls Gmail inbox via IMAP SSL and processes matching replies.
-        Runs one sync at a time.
-        """
-        async with self._sync_lock:
-            return await self._sync_inbound_emails_locked(max_messages)
+    def _html_to_text(self, raw_html: str) -> str:
+        """Minimal HTML-to-text converter for HTML-only hospital portal replies."""
+        cleaned = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", raw_html or "")
+        cleaned = re.sub(r"(?i)<br\s*/?>|</p>|</div>|</tr>|</li>", "\n", cleaned)
+        cleaned = re.sub(r"<[^>]+>", " ", cleaned)
+        cleaned = html_lib.unescape(cleaned)
+        lines = [" ".join(line.split()) for line in cleaned.splitlines()]
+        return "\n".join(line for line in lines if line).strip()
 
-    async def _sync_inbound_emails_locked(self, max_messages: int = 15) -> List[Dict[str, Any]]:
-        if not self.is_configured():
-            logger.warning("IMAP not configured. Skipping sync.")
-            return []
-
-        processed = []
+    def _fetch_recent_raw_messages(self, max_messages: int) -> List[bytes]:
+        """Blocking IMAP fetch run off the event loop via asyncio.to_thread."""
         mail = None
+        raw_messages: List[bytes] = []
         try:
             mail = imaplib.IMAP4_SSL(self.imap_host, self.imap_port, timeout=15)
             mail.login(self.user, self.password)
@@ -89,37 +89,75 @@ class InboundEmailPoller:
                 return []
 
             mail_ids = data[0].split()
-            # Inspect the latest N messages
             recent_ids = mail_ids[-max_messages:]
-
             for mid in reversed(recent_ids):
                 res, msg_data = mail.fetch(mid, "(RFC822)")
-                if res != "OK":
-                    continue
+                if res == "OK" and msg_data and msg_data[0] and isinstance(msg_data[0], tuple):
+                    raw_messages.append(msg_data[0][1])
+        finally:
+            if mail:
+                try:
+                    mail.logout()
+                except Exception:
+                    pass
+        return raw_messages
 
-                msg = email.message_from_bytes(msg_data[0][1])
+    async def sync_inbound_emails(self, max_messages: int = 50) -> List[Dict[str, Any]]:
+        """
+        Polls Gmail inbox via IMAP SSL and processes matching replies.
+        Runs one sync at a time.
+        """
+        async with self._sync_lock:
+            return await self._sync_inbound_emails_locked(max_messages)
+
+    async def _sync_inbound_emails_locked(self, max_messages: int = 50) -> List[Dict[str, Any]]:
+        if not self.is_configured():
+            logger.warning("IMAP not configured. Skipping sync.")
+            return []
+
+        processed = []
+        try:
+            raw_messages = await asyncio.to_thread(self._fetch_recent_raw_messages, max_messages)
+
+            for raw_bytes in raw_messages:
+                msg = email.message_from_bytes(raw_bytes)
                 sender = msg.get("From", "")
                 subject = msg.get("Subject", "")
 
-                # Skip emails sent by ourselves to avoid loopback
-                if self.user.lower() in sender.lower() and not ("re:" in subject.lower()):
+                # Skip all messages sent by our own mailbox (including our Re: follow-ups
+                # and rebuttals) so we never ingest our own outbound emails as hospital replies.
+                sender_addr = parseaddr(sender)[1].strip().lower()
+                if self.user and sender_addr == self.user.lower():
                     continue
 
-                # Extract plain text body
+                # Extract plain text body, falling back to HTML-only bodies (common in hospital portals)
                 body = ""
+                html_body = ""
                 if msg.is_multipart():
                     for part in msg.walk():
                         ctype = part.get_content_type()
                         cdispo = str(part.get("Content-Disposition"))
-                        if ctype == "text/plain" and "attachment" not in cdispo:
+                        if "attachment" in cdispo:
+                            continue
+                        if ctype == "text/plain" and not body:
                             payload = part.get_payload(decode=True)
                             if payload:
                                 body = payload.decode("utf-8", errors="ignore")
-                            break
+                        elif ctype == "text/html" and not html_body:
+                            payload = part.get_payload(decode=True)
+                            if payload:
+                                html_body = payload.decode("utf-8", errors="ignore")
                 else:
                     payload = msg.get_payload(decode=True)
                     if payload:
-                        body = payload.decode("utf-8", errors="ignore")
+                        decoded = payload.decode("utf-8", errors="ignore")
+                        if msg.get_content_type() == "text/html":
+                            html_body = decoded
+                        else:
+                            body = decoded
+
+                if not body.strip() and html_body.strip():
+                    body = self._html_to_text(html_body)
 
                 # PDF attachments, such as a revised bill sent as a PDF with a short cover email
                 attachments = []
@@ -227,12 +265,6 @@ class InboundEmailPoller:
         except Exception as e:
             logger.error(f"Error during IMAP sync: {e}")
             print(f"Error during IMAP sync: {e}")
-        finally:
-            if mail:
-                try:
-                    mail.logout()
-                except Exception:
-                    pass
 
         return processed
 
