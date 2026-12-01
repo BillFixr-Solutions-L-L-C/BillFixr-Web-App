@@ -29,13 +29,21 @@ export type BillAnalysis = {
   accountNumber: string;
   amountBreakdown: { label: string; current: string; original: string; difference: string }[];
   lineItems: {
+    lineId?: string;
     date: string;
+    cptCode?: string;
+    revenueCode?: string;
     description: string;
+    quantity?: number;
+    category?: string;
     billed: string;
     insurance: string;
     responsibility: string;
     status: string | null;
+    flagged?: boolean;
+    severity?: "critical" | "high" | "medium" | "low" | null;
   }[];
+  extractedNotes?: string | null;
   errorsFound: number;
   estimatedSavings: string;
   detectedIssues: string[];

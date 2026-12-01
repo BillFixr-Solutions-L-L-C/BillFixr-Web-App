@@ -30,8 +30,9 @@ function money(value: { amount: number | null } | null | undefined): number | nu
   return value?.amount ?? null;
 }
 
-function mapLineItem(item: AiMedicalBillExtraction["line_items"][number]): EngineBillLineItem {
+function mapLineItem(item: AiMedicalBillExtraction["line_items"][number], index: number): EngineBillLineItem {
   return {
+    line_id: `L${index + 1}`,
     description: item.description ?? "",
     cpt_code: item.service_code ?? "",
     date: item.service_date ?? "",
@@ -117,8 +118,9 @@ function num(value: unknown): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-function mapEngineLineItem(item: EngineExtractionLineItem): EngineBillLineItem {
-  return {
+function mapEngineLineItem(item: EngineExtractionLineItem, index: number): EngineBillLineItem {
+  const mapped: EngineBillLineItem = {
+    line_id: text(item.line_id) || `L${index + 1}`,
     description: text(item.description),
     cpt_code: text(item.cpt_code),
     date: text(item.date),
@@ -128,6 +130,11 @@ function mapEngineLineItem(item: EngineExtractionLineItem): EngineBillLineItem {
     quantity: num(item.quantity) ?? 1,
     charge_amount: num(item.charge_amount) ?? 0,
   };
+  const rev = text(item.revenue_code);
+  if (rev) mapped.revenue_code = rev;
+  const cat = text(item.category);
+  if (cat) mapped.category = cat;
+  return mapped;
 }
 
 export function fromEngineExtraction(extraction: EngineExtraction): EngineBillData {
@@ -145,9 +152,11 @@ export function fromEngineExtraction(extraction: EngineExtraction): EngineBillDa
   const hasChargedLines = lineItems.some((item) => item.charge_amount > 0);
 
   const totalBilled = num(extraction.total_billed);
+  const insurancePaid = num(extraction.insurance_paid);
   const patientDue = num(extraction.patient_due);
+  const notes = text(extraction.notes);
 
-  return {
+  const data: EngineBillData = {
     provider_name: text(extraction.provider_name) || "Healthcare Provider",
     patient_name: text(extraction.patient_name) || "Patient",
     account_number: text(extraction.account_number) || "N/A",
@@ -161,6 +170,9 @@ export function fromEngineExtraction(extraction: EngineExtraction): EngineBillDa
     is_itemized: extraction.is_itemized === true && hasChargedLines,
     line_items: lineItems,
   };
+  if (insurancePaid !== null) data.insurance_paid = insurancePaid;
+  if (notes) data.notes = notes;
+  return data;
 }
 
 /** True when this looks like an engine reading rather than an ai-service
