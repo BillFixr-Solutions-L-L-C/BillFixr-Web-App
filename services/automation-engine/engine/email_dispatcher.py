@@ -13,6 +13,7 @@ Live dispatch occurs ONLY upon explicit user approval/permission. The patient is
 added to the thread.
 """
 
+import html as html_lib
 import os
 import smtplib
 import logging
@@ -378,10 +379,14 @@ class EmailDispatcher:
         # Cut off redundant trailing signature if present in text, since we render an executive signature block
         sig_m = re.search(r'\n+(?:Sincerely|Respectfully|Respectfully submitted|Best regards),?\s*\n', body_text, re.I)
         if sig_m:
-            body_text = body_text[:sig_m.start()].strip()
+            stripped = body_text[:sig_m.start()].strip()
+            if stripped:
+                body_text = stripped
 
-        # Render letter body into clean HTML blocks
-        body_html = self._render_markdown_blocks_to_html(body_text)
+        # Render letter body into clean HTML blocks (never allow an empty body if markdown was provided)
+        body_html = self._render_markdown_blocks_to_html(body_text or md)
+        if not body_html.strip() and md:
+            body_html = f'<p style="margin: 0 0 12px 0; font-size: 13.5px; line-height: 1.6; color: #27272a;">{html_lib.escape(md)}</p>'
 
         # Executive Signature Block - Signed by BillFixr Patient Financial Advocacy
         signature_html = f'''
@@ -438,8 +443,7 @@ class EmailDispatcher:
               </div>
               <div style="font-size: 12px; color: #475569; line-height: 1.4; text-align: right;">
                 <strong>TO:</strong> Billing Dispute &amp; Resolution Dept<br>
-                {facility_name}<br>
-                Example City, ST
+                {facility_name}
               </div>
             </td>
           </tr>

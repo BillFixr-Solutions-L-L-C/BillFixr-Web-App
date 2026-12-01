@@ -195,10 +195,15 @@ export async function startNegotiationForCase(
   // was not updated silently leaves the case with no copy of its own
   // letter.
   try {
-    const sent = await getNegotiation(negotiation.id);
-    const letter = (sent.messages ?? []).find(
+    let letter = (negotiation.messages ?? []).find(
       (m) => m.direction === "OUTBOUND" && m.content_markdown,
     )?.content_markdown;
+    if (!letter) {
+      const sent = await getNegotiation(negotiation.id);
+      letter = (sent?.messages ?? []).find(
+        (m) => m.direction === "OUTBOUND" && m.content_markdown,
+      )?.content_markdown;
+    }
     if (letter) {
       await admin.from("cases").update({ appeal_letter_text: letter }).eq("id", caseRow.id);
     }

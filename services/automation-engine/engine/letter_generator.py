@@ -7,7 +7,7 @@ dispute letters and settlement offers based on audit findings.
 import os
 import json
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, Any, Optional
 import httpx
 from engine.env import load_service_env
@@ -89,7 +89,8 @@ class LetterGenerator:
         """
         issues = findings_for_letter(audit_result.get("issues", []))
         total_billed = float(audit_result.get("total_billed", 0.0) or 0.0)
-        patient_due = float(audit_result.get("patient_due", total_billed) or total_billed)
+        raw_due = audit_result.get("patient_due")
+        patient_due = float(raw_due) if raw_due is not None else total_billed
         letter = self._generate_fallback_letter(
             patient_name=audit_result.get("patient_name", "Patient"),
             provider_name=audit_result.get("provider_name", "Healthcare Provider"),
@@ -119,7 +120,8 @@ class LetterGenerator:
         patient_name = audit_result.get("patient_name", "Patient")
         account_number = audit_result.get("account_number", "N/A")
         total_billed = float(audit_result.get("total_billed", 0.0) or 0.0)
-        patient_due = float(audit_result.get("patient_due", total_billed) or total_billed)
+        raw_due = audit_result.get("patient_due")
+        patient_due = float(raw_due) if raw_due is not None else total_billed
         issues = findings_for_letter(audit_result.get("issues", []))
 
         # Build prompt
@@ -133,7 +135,7 @@ class LetterGenerator:
             )
         issues_text = "\n".join(issues_summary) if issues_summary else "General fair-market fee negotiation."
 
-        current_date_str = datetime.now().strftime("%B %d, %Y")
+        current_date_str = datetime.now(timezone.utc).strftime("%B %d, %Y")
         ref_id = f"BFX-DISPUTE-{account_number}"
         allowed_list_text = "\n".join(f"  - {c}" for c in ALLOWED_CITATIONS)
 
@@ -168,42 +170,44 @@ CRITICAL INSTRUCTIONS:
 - Describe the findings as billing items to verify, not as proven fraud or overcharging.
 """
 
-        # If OpenRouter key is present, invoke DeepSeek V3 for tailored generation
+        # If OpenRouter key is present, invoke primary model with fallback before deterministic template
         if self.api_key:
-            try:
-                headers = {
-                    "Authorization": f"Bearer {self.api_key}",
-                    "Content-Type": "application/json",
-                    "HTTP-Referer": "https://billfixr.com",
-                    "X-Title": "BillFixr AI Negotiator"
-                }
-                payload = {
-                    "model": REASONING_MODEL,
-                    "messages": [
-                        {"role": "system", "content": LETTER_SYSTEM_PROMPT},
-                        {"role": "user", "content": user_prompt}
-                    ],
-                    "temperature": 0.3,
-                    "max_tokens": 2500
-                }
+            headers = {
+                "Authorization": f"Bearer {self.api_key}",
+                "Content-Type": "application/json",
+                "HTTP-Referer": "https://billfixr.com",
+                "X-Title": "BillFixr AI Negotiator"
+            }
+            for model_name in (REASONING_MODEL, FALLBACK_REASONING_MODEL):
+                try:
+                    payload = {
+                        "model": model_name,
+                        "messages": [
+                            {"role": "system", "content": LETTER_SYSTEM_PROMPT},
+                            {"role": "user", "content": user_prompt}
+                        ],
+                        "temperature": 0.3,
+                        "max_tokens": 2500
+                    }
 
-                async with httpx.AsyncClient(timeout=8.0) as client:
-                    resp = await client.post(OPENROUTER_URL, headers=headers, json=payload)
-                    if resp.status_code == 200:
-                        letter_markdown = resp.json()["choices"][0]["message"]["content"].strip()
-                        if has_unknown_citation(letter_markdown):
-                            print("Warning: letter cited an authority outside the closed list; using the deterministic template.")
-                        else:
+                    async with httpx.AsyncClient(timeout=25.0) as client:
+                        resp = await client.post(OPENROUTER_URL, headers=headers, json=payload)
+                        if resp.status_code == 200:
+                            letter_markdown = (resp.json()["choices"][0]["message"]["content"] or "").strip()
+                            if not letter_markdown:
+                                continue
+                            if has_unknown_citation(letter_markdown):
+                                print("Warning: letter cited an authority outside the closed list; using the deterministic template.")
+                                break
                             return {
-                                "model_used": REASONING_MODEL,
+                                "model_used": model_name,
                                 "letter_markdown": letter_markdown,
                                 "settlement_offer": settlement_offer,
                                 "disputed_amount": audit_result.get("flagged_amount", 0.0),
                                 "estimated_savings": max(0.0, patient_due - settlement_offer)
                             }
-            except Exception as e:
-                # If network or API fails, fallback to template instantly
-                print(f"Warning: Remote letter generation failed ({e}), falling back to internal generator.")
+                except Exception as e:
+                    print(f"Warning: Remote letter generation failed on {model_name} ({e}), trying fallback.")
 
         # High-quality fallback generator
         letter_markdown = self._generate_fallback_letter(
@@ -239,15 +243,18 @@ CRITICAL INSTRUCTIONS:
         """
         Structured legal dispute letter template.
         """
-        current_date = datetime.now().strftime("%B %d, %Y")
+        current_date = datetime.now(timezone.utc).strftime("%B %d, %Y")
         ref_id = f"BFX-DISPUTE-{account_number}"
+
+        def _cell(value: Any) -> str:
+            return " ".join(str(value or "").replace("|", "/").split())
 
         table_rows = []
         for iss in issues:
-            cat = iss.get('title', 'Billing Flaw')
-            amt = f"-${iss.get('disputed_amount', 0):,.2f}"
-            auth = iss.get('statute', 'CMS / HRSA Section 330 Guidelines')
-            rem = iss.get('remedy') or iss.get('recommendation', 'Deduct disputed charge')
+            cat = _cell(iss.get('title', 'Billing Flaw'))
+            amt = f"-${float(iss.get('disputed_amount', 0) or 0):,.2f}"
+            auth = _cell(iss.get('statute', 'CMS / HRSA Section 330 Guidelines'))
+            rem = _cell(iss.get('remedy') or iss.get('recommendation', 'Deduct disputed charge'))
             table_rows.append(f"| {cat} | {amt} | {auth} | {rem} |")
         
         # No verified findings: ask for the itemized statement rather than inventing a dollar figure.
