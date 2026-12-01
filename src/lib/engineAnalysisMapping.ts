@@ -49,8 +49,41 @@ export function engineSavings(audit: AutomationAuditResult): number {
   return Number.isFinite(value) && value > 0 ? Math.round(value * 100) / 100 : 0;
 }
 
+/** How much of the authoritative savings each finding may be shown as
+ *  being worth.
+ *
+ *  The engine reports two different things: `settlement_options
+ *  .potential_savings`, the figure its own offer is built on, and a
+ *  per-finding `disputed_amount`, the charge the finding argues about.
+ *  Those are not the same quantity and the second can exceed the first --
+ *  disputing a charge is not the same as expecting to have all of it
+ *  removed.
+ *
+ *  Shown side by side they read as two answers to one question. On the
+ *  2026-12-01 end-to-end run a bill with a single finding said "1 issue
+ *  found on this bill, worth up to $2,892.50" directly above an issue card
+ *  headed "Potential Savings $4,450.00" -- the latter being the patient's
+ *  entire balance, for a finding that only asks the hospital for an
+ *  itemized statement.
+ *
+ *  So the per-finding figures are held to the one number this app quotes:
+ *  when they sum to more than it, they are scaled down in proportion,
+ *  which keeps their relative weight and cannot overstate the total. When
+ *  they already fit, they are left exactly as the engine reported them.
+ */
+function attributionScale(issues: AutomationFinding[], savings: number): number {
+  const disputedTotal = issues.reduce(
+    (sum, finding) => sum + Math.max(0, Number(finding.disputed_amount) || 0),
+    0,
+  );
+  if (disputedTotal <= savings || disputedTotal <= 0) return 1;
+  return savings / disputedTotal;
+}
+
 function mapFindings(audit: AutomationAuditResult): NonNullable<BillAnalysis["issues"]> {
-  return (audit.issues ?? []).map((finding: AutomationFinding) => ({
+  const issues = audit.issues ?? [];
+  const scale = attributionScale(issues, engineSavings(audit));
+  return issues.map((finding: AutomationFinding) => ({
     category: finding.title || finding.type || "Finding",
     priority: PRIORITY_BY_SEVERITY[finding.severity] ?? "Low",
     summary: finding.description || finding.title || "",
@@ -61,9 +94,19 @@ function mapFindings(audit: AutomationAuditResult): NonNullable<BillAnalysis["is
     ),
     // Per-finding, not a category total: the engine attributes a disputed
     // amount to each one. 0 means it flagged an issue without putting a
-    // number on it, which is not the same as no issue.
-    potentialSavings: finding.disputed_amount > 0 ? money(finding.disputed_amount) : null,
+    // number on it, which is not the same as no issue -- and so does a
+    // finding scaled to nothing because the engine expects to recover
+    // none of the balance.
+    potentialSavings: attributedSavings(finding, scale),
   }));
+}
+
+/** A finding's share of the quoted savings, rounded to cents, or null when
+ *  there is no number to put on it. */
+function attributedSavings(finding: AutomationFinding, scale: number): string | null {
+  const disputed = Math.max(0, Number(finding.disputed_amount) || 0);
+  const attributed = Math.round(disputed * scale * 100) / 100;
+  return attributed > 0 ? money(attributed) : null;
 }
 
 export function mapBillAnalysisFromEngine(

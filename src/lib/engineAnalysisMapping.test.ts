@@ -149,6 +149,57 @@ describe("mapBillAnalysisFromEngine", () => {
     expect(fqhc.potentialSavings).toBeNull();
   });
 
+  it("never quotes a finding as worth more than the savings on the bill", () => {
+    // The 2026-12-01 end-to-end run, exactly: one finding ("request an
+    // itemized statement") whose disputed_amount was the patient's whole
+    // $4,450 balance, on an audit whose own settlement expected $2,892.50.
+    // The screen showed both, one above the other.
+    const summaryBill: AutomationAuditResult = {
+      ...AUDIT,
+      settlement_options: { ...AUDIT.settlement_options, potential_savings: 2892.5 },
+      issues: [{ ...AUDIT.issues[0], title: "Summary Bill Detected", disputed_amount: 4450 }],
+    };
+    const analysis = mapBillAnalysisFromEngine(BILL, summaryBill);
+
+    expect(analysis.estimatedSavings).toBe("$2,892.50");
+    expect(analysis.issues![0].potentialSavings).toBe("$2,892.50");
+  });
+
+  it("keeps each finding's share when it scales them down", () => {
+    // Two findings disputing 3000 and 1000 against 2000 of savings: the
+    // 3:1 split survives, the total does not exceed what is quoted.
+    const over: AutomationAuditResult = {
+      ...AUDIT,
+      settlement_options: { ...AUDIT.settlement_options, potential_savings: 2000 },
+      issues: [
+        { ...AUDIT.issues[0], disputed_amount: 3000 },
+        { ...AUDIT.issues[1], disputed_amount: 1000 },
+      ],
+    };
+    const [big, small] = mapBillAnalysisFromEngine(BILL, over).issues!;
+    expect(big.potentialSavings).toBe("$1,500.00");
+    expect(small.potentialSavings).toBe("$500.00");
+  });
+
+  it("leaves the engine's own figures alone when they already fit", () => {
+    // 2500 + 0 disputed against 2650 of savings: nothing is scaled.
+    const [dup] = mapBillAnalysisFromEngine(BILL, AUDIT).issues!;
+    expect(dup.potentialSavings).toBe("$2,500.00");
+  });
+
+  it("puts no number on a finding when the engine expects to recover nothing", () => {
+    // Quoting "$4,450.00" beside an estimatedSavings of "$0.00" is the
+    // same contradiction in its starkest form.
+    const nothing: AutomationAuditResult = {
+      ...AUDIT,
+      settlement_options: { ...AUDIT.settlement_options, potential_savings: 0 },
+      issues: [{ ...AUDIT.issues[0], disputed_amount: 4450 }],
+    };
+    const analysis = mapBillAnalysisFromEngine(BILL, nothing);
+    expect(analysis.estimatedSavings).toBe("$0.00");
+    expect(analysis.issues![0].potentialSavings).toBeNull();
+  });
+
   it("maps severity to priority", () => {
     const [dup, fqhc] = mapBillAnalysisFromEngine(BILL, AUDIT).issues!;
     expect(dup.priority).toBe("High");
