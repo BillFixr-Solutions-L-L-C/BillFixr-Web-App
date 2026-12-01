@@ -125,19 +125,47 @@ class ProviderContactFinder:
         entry = self._match(provider_name, address)
         registry = nppes.resolve(provider_name, address)
 
+        # Check the self-growing DB of reply-verified hospital emails (addresses
+        # that actually answered a previous negotiation).
+        db_verified = None
+        try:
+            from database import NegotiationRepository
+            db_verified = NegotiationRepository.find_verified_provider_contact(provider_name)
+        except Exception:
+            db_verified = None
+
         if entry is None:
-            return self._from_registry(provider_name, address, registry)
+            result = self._from_registry(provider_name, address, registry)
+            if db_verified and db_verified.get("billing_email") and not result.billing_email:
+                result.billing_email = db_verified["billing_email"]
+                result.verification_status = "verified"
+                result.email_confirmed = True
+                result.provider_name = result.provider_name or db_verified.get("provider_name") or provider_name.strip()
+                result.notes = (
+                    f"Reply-verified billing email ({db_verified['billing_email']}) from prior hospital correspondence."
+                    + (f" {result.notes}" if result.notes else "")
+                )
+            return result
 
         # A curated field is traced to the hospital's own page by hand, so
-        # it wins. The search only fills what the entry does not have.
+        # it wins. The search (and optional domain crawl) only fills what the entry does not have.
         searched = (
             contact_search.search_emails(provider_name, address)
             if not (entry.get("billing_email") and entry.get("support_email"))
             else {}
         )
+        if not entry.get("billing_email") and not searched.get("billing") and entry.get("billing_url"):
+            crawled = contact_search.crawl_provider_domain(entry["billing_url"])
+            for k in ("billing", "support"):
+                if crawled.get(k) and not searched.get(k):
+                    searched[k] = crawled[k]
         billing = searched.get("billing")
         support = searched.get("support")
-        billing_email = entry.get("billing_email") or (billing.email if billing else None)
+        billing_email = (
+            entry.get("billing_email")
+            or (db_verified.get("billing_email") if db_verified else None)
+            or (billing.email if billing else None)
+        )
         support_email = entry.get("support_email") or (support.email if support else None)
 
         notes = entry.get("notes", "")

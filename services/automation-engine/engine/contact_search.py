@@ -26,6 +26,7 @@ or as a Gmail account, will not be found. A wrong address that looks right
 is not recoverable; a miss is.
 """
 
+import html as html_lib
 import http.client
 import ipaddress
 import json
@@ -41,6 +42,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from pydantic import BaseModel
 
+from engine.env import load_service_env
+
+load_service_env()
+
 API_URL = "https://openrouter.ai/api/v1/chat/completions"
 
 # Same provider the letter generator already uses, so this needs no new
@@ -48,13 +53,15 @@ API_URL = "https://openrouter.ai/api/v1/chat/completions"
 # `openrouter:web_search` server tool -- the older `web` plugin and the
 # `:online` model suffix are deprecated.
 MODEL = os.getenv("CONTACT_SEARCH_MODEL", "google/gemini-2.5-flash")
+FALLBACK_MODEL = os.getenv("CONTACT_SEARCH_FALLBACK_MODEL", "openai/gpt-4o-mini")
 MAX_RESULTS = int(os.getenv("CONTACT_SEARCH_MAX_RESULTS", "5"))
 
 # A customer is watching a spinner while this runs, and the search plus the
 # model is the slow part. Past this, no email is a better answer than no
 # answer.
 TIMEOUT_SECONDS = float(os.getenv("CONTACT_SEARCH_TIMEOUT_SECONDS", "20"))
-PAGE_TIMEOUT_SECONDS = float(os.getenv("CONTACT_SEARCH_PAGE_TIMEOUT_SECONDS", "8"))
+PAGE_TIMEOUT_SECONDS = float(os.getenv("CONTACT_SEARCH_PAGE_TIMEOUT_SECONDS", "6"))
+TOTAL_BUDGET_SECONDS = float(os.getenv("CONTACT_SEARCH_BUDGET_SECONDS", "45"))
 
 # The verification fetch reads an arbitrary URL the model chose, so it is
 # capped: enough of a contact page to find an address in, not enough for a
@@ -363,7 +370,13 @@ def _fetch_page(url: str) -> str:
     opener = urllib.request.build_opener(
         _PublicHTTPHandler, _PublicHTTPSHandler(context=ssl.create_default_context()), _CheckedRedirect
     )
-    req = urllib.request.Request(url, headers={"User-Agent": "BillFixr/1.0 (+https://billfixr.com)"})
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (compatible; BillFixr/1.0; +https://billfixr.com)",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        },
+    )
     with opener.open(req, timeout=PAGE_TIMEOUT_SECONDS) as res:
         return res.read(MAX_PAGE_BYTES).decode("utf-8", "replace")
 
@@ -529,10 +542,42 @@ def _verify(email: str, source_url: str) -> Optional[EmailFind]:
         page = _fetch_page(source_url)
     except Exception as err:  # noqa: BLE001 -- a page we cannot read is a failed check, not an error
         return unconfirmed(f"its page could not be read ({type(err).__name__})")
-    if email not in page.lower():
+    # Decode HTML entities (e.g. &#64;, &commat;) and URL-encoded mailto: links
+    # so obfuscated addresses that are genuinely published on the page still confirm.
+    searchable_page = urllib.parse.unquote(html_lib.unescape(page)).lower()
+    if email not in searchable_page:
         return unconfirmed("it does not appear in the page it cites")
 
     return EmailFind(email=email, source_url=source_url, page_domain=page_host, confirmed=True)
+
+
+def _annotation_urls(message: Dict[str, Any]) -> List[str]:
+    """Pull cited URLs from OpenRouter's web_search message annotations."""
+    urls: List[str] = []
+    for ann in message.get("annotations") or []:
+        if not isinstance(ann, dict):
+            continue
+        url = None
+        if isinstance(ann.get("url_citation"), dict):
+            url = ann["url_citation"].get("url")
+        elif isinstance(ann.get("url"), str):
+            url = ann.get("url")
+        if isinstance(url, str) and url.strip().startswith(("http://", "https://")):
+            urls.append(url.strip())
+    return urls
+
+
+def _fallback_source_url(email: str, citations: List[str]) -> str:
+    """When the model omits source_url in JSON but OpenRouter returned web
+    citations, pick the citation matching the email's domain (or the first)."""
+    if not citations or "@" not in email:
+        return ""
+    email_domain = _registrable(email.split("@", 1)[1])
+    for url in citations:
+        host = urllib.parse.urlparse(url).hostname or ""
+        if _registrable(host) == email_domain:
+            return url
+    return citations[0]
 
 
 def _ask(question: str, api_key: str) -> Tuple[Dict[str, Any], bool]:
@@ -542,25 +587,38 @@ def _ask(question: str, api_key: str) -> Tuple[Dict[str, Any], bool]:
     nothing is an answer worth remembering, but {} from an OpenRouter
     outage is not, and caching it would make "no email" stick for a day.
     """
-    payload = {
-        "model": MODEL,
-        "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": question},
-        ],
-        "tools": [{"type": "openrouter:web_search", "parameters": {"max_results": MAX_RESULTS}}],
-        "temperature": 0,
-    }
-    try:
-        data = _chat(payload, api_key)
-    except Exception:  # noqa: BLE001 -- a failed attempt is "no email", which is a normal answer
-        return {}, False
-    if isinstance(data, dict) and data.get("error"):
-        # OpenRouter reports some rejections as HTTP 200 with an error body.
+    models_to_try = [MODEL]
+    if FALLBACK_MODEL and FALLBACK_MODEL != MODEL:
+        models_to_try.append(FALLBACK_MODEL)
+
+    data: Optional[Dict[str, Any]] = None
+    for model_name in models_to_try:
+        payload = {
+            "model": model_name,
+            "messages": [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": question},
+            ],
+            "tools": [{"type": "openrouter:web_search", "parameters": {"max_results": MAX_RESULTS}}],
+            "temperature": 0,
+        }
+        try:
+            candidate = _chat(payload, api_key)
+        except Exception:  # noqa: BLE001 -- try fallback model before giving up
+            continue
+        if isinstance(candidate, dict) and candidate.get("error"):
+            # OpenRouter reports some rejections as HTTP 200 with an error body.
+            continue
+        data = candidate
+        break
+
+    if data is None:
         return {}, False
 
     choices = data.get("choices") or []
-    content = (choices[0].get("message", {}).get("content") if choices else "") or ""
+    message = choices[0].get("message", {}) if choices else {}
+    content = (message.get("content") if isinstance(message, dict) else "") or ""
+    citations = _annotation_urls(message) if isinstance(message, dict) else []
     parsed = _parse(content)
 
     found: Dict[str, Any] = {}
@@ -568,15 +626,21 @@ def _ask(question: str, api_key: str) -> Tuple[Dict[str, Any], bool]:
         block = parsed.get(kind)
         if not isinstance(block, dict):
             continue
-        checked = _verify(str(block.get("email") or ""), str(block.get("source_url") or ""))
+        raw_email = str(block.get("email") or "").strip()
+        raw_url = str(block.get("source_url") or "").strip()
+        if raw_email and not raw_url and citations:
+            raw_url = _fallback_source_url(raw_email, citations)
+        checked = _verify(raw_email, raw_url)
         if checked:
             found[kind] = checked
 
     postal = parsed.get("billing_address")
     if isinstance(postal, dict):
+        raw_addr = str(postal.get("address") or "").strip()
+        raw_url = str(postal.get("source_url") or "").strip() or (citations[0] if citations else "")
         checked_address = _verify_address(
-            str(postal.get("address") or ""),
-            str(postal.get("source_url") or ""),
+            raw_addr,
+            raw_url,
             bool(postal.get("is_remit_to")),
         )
         if checked_address:
@@ -631,6 +695,9 @@ def search_emails(provider_name: str, address: Optional[str] = None) -> Dict[str
     if os.getenv("CONTACT_SEARCH_DISABLED", "").strip():
         return {}
     api_key = os.getenv("OPENROUTER_API_KEY", "").strip()
+    if not api_key:
+        load_service_env()
+        api_key = os.getenv("OPENROUTER_API_KEY", "").strip()
     if not api_key or not (provider_name or "").strip():
         return {}
 
@@ -668,7 +735,10 @@ def search_emails(provider_name: str, address: Optional[str] = None) -> Dict[str
 
     found: Dict[str, Any] = {}
     any_failed = False
-    for question in attempts[:max_attempts]:
+    started_at = time.monotonic()
+    for idx, question in enumerate(attempts[:max_attempts]):
+        if idx > 0 and (time.monotonic() - started_at) >= TOTAL_BUDGET_SECONDS:
+            break
         result, worked = _ask(question, api_key)
         any_failed = any_failed or not worked
         for kind in ("billing", "support"):
@@ -689,6 +759,59 @@ def search_emails(provider_name: str, address: Optional[str] = None) -> Dict[str
         if len(_cache) >= CACHE_MAX_ENTRIES:
             _cache.pop(min(_cache, key=lambda k: _cache[k][0]), None)
         _cache[key] = (time.time(), found)
+    return found
+
+
+_CRAWL_PATHS = ("/billing", "/pay-my-bill", "/patient-billing", "/contact", "/contact-us", "/financial-assistance")
+_PLACEHOLDER_LOCALS = frozenset({"youremail", "yourname", "example", "test", "noreply", "no-reply", "donotreply", "webmaster"})
+
+
+def crawl_provider_domain(domain_or_url: str, max_pages: int = 4) -> Dict[str, Any]:
+    """Directly crawls common billing/contact pages on a provider's own domain
+    to find published role emails that search snippets missed."""
+    if os.getenv("CONTACT_SEARCH_DISABLED", "").strip():
+        return {}
+    raw = (domain_or_url or "").strip()
+    if not raw:
+        return {}
+    if not raw.startswith(("http://", "https://")):
+        raw = f"https://{raw}"
+    parsed = urllib.parse.urlparse(raw)
+    host = parsed.hostname or ""
+    if not host or not _is_public_url(raw):
+        return {}
+
+    base = f"{parsed.scheme}://{host}"
+    target_domain = _registrable(host)
+    candidate_urls = [raw] + [f"{base}{p}" for p in _CRAWL_PATHS if f"{base}{p}" != raw]
+
+    found: Dict[str, Any] = {}
+    fetched = 0
+    for url in candidate_urls:
+        if fetched >= max_pages or (found.get("billing") and found.get("support")):
+            break
+        if not _is_public_url(url):
+            continue
+        fetched += 1
+        try:
+            page = _fetch_page(url)
+        except Exception:
+            continue
+        decoded = urllib.parse.unquote(html_lib.unescape(page))
+        for raw_email in _EMAIL_RE.findall(decoded):
+            addr = raw_email.strip().strip(".,;:<>()[]").lower()
+            if "@" not in addr:
+                continue
+            local, dom = addr.split("@", 1)
+            if local in _PLACEHOLDER_LOCALS or _registrable(dom) != target_domain:
+                continue
+            if is_personal_address(addr):
+                continue
+            find = EmailFind(email=addr, source_url=url, page_domain=host, confirmed=True)
+            if any(w in local for w in ("billing", "bill", "account", "finance", "pfs", "pay", "ar")):
+                found.setdefault("billing", find)
+            else:
+                found.setdefault("support", find)
     return found
 
 

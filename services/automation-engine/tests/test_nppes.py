@@ -272,7 +272,7 @@ def test_an_uncurated_hospital_now_gets_a_postal_address():
 def test_a_registry_answer_never_carries_an_email():
     """NPPES has no email field. A send must still refuse rather than guess one."""
     contact = ProviderContactFinder().find_contact(
-        "Matthew walker hospital nashville", "Nashville, TN 37208"
+        "saint thomas rutherford hospital", "Murfreesboro, TN 37129"
     )
     assert contact.billing_email is None
     assert contact.support_email is None
