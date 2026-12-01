@@ -50,6 +50,15 @@ export type CaseInformation = {
   billingPhone: string;
 };
 
+type OtherMatch = {
+  name: string;
+  facilityType?: string | null;
+  mailingAddress?: string | null;
+  phone?: string | null;
+  city?: string | null;
+  state?: string | null;
+};
+
 // The engine's answer, as the find-contact route projects it.
 type EngineRecord = {
   providerName?: string | null;
@@ -69,6 +78,7 @@ type EngineRecord = {
   billingUrl?: string | null;
   notes?: string | null;
   verificationStatus?: string | null;
+  otherMatches?: OtherMatch[];
 };
 
 type Field = {
@@ -242,6 +252,7 @@ export default function CaseInformationStep({
   // billing-manager address and the support address are looked up
   // separately and one can be found while the other is not.
   const [notFound, setNotFound] = useState<ReadonlySet<keyof CaseInformation>>(new Set());
+  const [otherMatches, setOtherMatches] = useState<OtherMatch[]>([]);
 
   function markNotFound(key: keyof CaseInformation, missing: boolean) {
     setNotFound((current) => {
@@ -354,6 +365,9 @@ export default function CaseInformationStep({
       if (current === incomingValue) continue;
       patch[field] = incomingValue;
       changed.push(label);
+    }
+    if (Array.isArray(record?.otherMatches) && record.otherMatches.length > 0) {
+      setOtherMatches(record.otherMatches);
     }
     if (changed.length) setValues((v) => ({ ...v, ...patch }));
     return changed;
@@ -503,6 +517,45 @@ export default function CaseInformationStep({
         notFound={notFound}
         canSearch={Boolean(values.hospitalAddress.trim())}
       />
+
+      {otherMatches.length > 0 && (
+        <div className="rounded-2xl border border-primary-100 bg-primary-50/40 p-4">
+          <p className="text-xs font-semibold uppercase tracking-wide text-primary-700">
+            Multiple locations matched — confirm the right campus
+          </p>
+          <div className="mt-3 grid gap-2 sm:grid-cols-2">
+            {otherMatches.map((match, idx) => (
+              <div
+                key={`${match.name}-${idx}`}
+                className="flex items-start justify-between gap-3 rounded-xl bg-white p-3 text-xs shadow-xs"
+              >
+                <div className="min-w-0">
+                  <p className="font-semibold text-gray-900">{match.name}</p>
+                  {match.facilityType && <p className="text-gray-500">{match.facilityType}</p>}
+                  {match.mailingAddress && <p className="mt-0.5 text-gray-600">{match.mailingAddress}</p>}
+                  {match.phone && <p className="text-gray-500">{match.phone}</p>}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setValues((v) => ({
+                      ...v,
+                      hospitalName: match.name || v.hospitalName,
+                      hospitalAddress: match.mailingAddress || v.hospitalAddress,
+                      billingPhone: match.phone || v.billingPhone,
+                    }));
+                    setOtherMatches([]);
+                    setSavedNote(false);
+                  }}
+                  className="shrink-0 rounded-full border border-[#0f7545] px-3 py-1 font-semibold text-[#0f7545] hover:bg-primary-50"
+                >
+                  Use this location
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {previews.length > 0 && (
         <div className="rounded-2xl bg-white p-6 shadow-sm">
