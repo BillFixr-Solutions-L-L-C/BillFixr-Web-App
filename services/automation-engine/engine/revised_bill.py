@@ -14,7 +14,80 @@ from typing import Any, Dict, Optional
 import pypdf
 
 AMOUNT_PATTERN = re.compile(r"\d{1,3}(?:,\d{3})*\.\d{2}|\d+\.\d{2}")
+BALANCE_DUE_PATTERN = re.compile(
+    r"(?:new\s+balance|remaining\s+balance|balance\s+due|amount\s+due|total\s+due|revised\s+balance|patient\s+balance|pay\s+this\s+amount)\s*[:\-]?\s*\$?\s*(\d{1,3}(?:,\d{3})*(?:\.\d{2})|\d+(?:\.\d{2}))",
+    re.IGNORECASE,
+)
+ACCOUNT_PATTERN = re.compile(
+    r"(?:account(?:\s*number|\s*#)?|acct\s*#?|invoice\s*#?)\s*[:\-]?\s*#?([A-Za-z0-9][A-Za-z0-9\-]{2,})",
+    re.IGNORECASE,
+)
 MIN_TEXT_LAYER_CHARS = 40
+
+
+def extract_revised_bill_fields(text: str) -> Dict[str, Any]:
+    """Structurally extracts balance due and account number from revised bill text."""
+    body = text or ""
+    balance_matches = BALANCE_DUE_PATTERN.findall(body)
+    extracted_balance = round(float(balance_matches[-1].replace(",", "")), 2) if balance_matches else None
+    acc_m = ACCOUNT_PATTERN.search(body)
+    extracted_account = acc_m.group(1).strip() if acc_m else None
+    return {
+        "extracted_balance_due": extracted_balance,
+        "extracted_account_number": extracted_account,
+    }
+
+
+def check_revised_bill(
+    text: str,
+    settled_amount: float,
+    expected_account: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Structurally checks that the revised bill matches the agreed settlement amount
+    (and does not show a higher final Balance Due or a mismatched account number)."""
+    settled = round(float(settled_amount), 2)
+    amounts = {round(float(a.replace(",", "")), 2) for a in AMOUNT_PATTERN.findall(text or "")}
+    settled_found = settled in amounts
+    zero_found = 0.0 in amounts
+
+    fields = extract_revised_bill_fields(text or "")
+    balance_due = fields["extracted_balance_due"]
+    extracted_acc = fields["extracted_account_number"]
+
+    failure_reason = None
+    # If the statement explicitly prints a final Balance Due / Amount Due, it MUST
+    # match either the agreed settlement amount or $0.00 (zero-balance satisfaction).
+    balance_matches = True
+    if balance_due is not None:
+        balance_matches = (abs(balance_due - settled) < 0.01) or (abs(balance_due) < 0.01)
+        if not balance_matches:
+            failure_reason = (
+                f"Final balance due is ${balance_due:,.2f}, which does not match the agreed "
+                f"settlement of ${settled:,.2f} (or $0.00)."
+            )
+
+    account_matches = True
+    if expected_account and expected_account.upper() != "N/A" and extracted_acc:
+        norm_exp = re.sub(r"[^A-Za-z0-9]", "", expected_account).upper()
+        norm_got = re.sub(r"[^A-Za-z0-9]", "", extracted_acc).upper()
+        if norm_exp and norm_got and norm_exp != norm_got and norm_exp not in norm_got and norm_got not in norm_exp:
+            account_matches = False
+            failure_reason = f"Account number {extracted_acc} does not match expected account {expected_account}."
+
+    passed = settled_found and balance_matches
+    if not passed and not failure_reason:
+        failure_reason = f"Agreed settlement amount ${settled:,.2f} was not found on the revised bill."
+
+    return {
+        "settled_amount": settled,
+        "settled_amount_found": settled_found,
+        "zero_balance_found": zero_found,
+        "extracted_balance_due": balance_due,
+        "extracted_account_number": extracted_acc,
+        "account_matches": account_matches,
+        "failure_reason": failure_reason,
+        "passed": passed,
+    }
 
 
 async def read_pdf(pdf_bytes: bytes, filename: str = "revised_bill.pdf") -> str:
@@ -37,18 +110,6 @@ async def read_pdf(pdf_bytes: bytes, filename: str = "revised_bill.pdf") -> str:
     except Exception as e:
         print(f"Warning: vision model could not read the revised bill PDF ({e}).")
         return text
-
-
-def check_revised_bill(text: str, settled_amount: float) -> Dict[str, Any]:
-    """Checks that the revised bill shows the agreed settlement amount."""
-    amounts = {round(float(a.replace(",", "")), 2) for a in AMOUNT_PATTERN.findall(text)}
-    settled_found = round(float(settled_amount), 2) in amounts
-    return {
-        "settled_amount": round(float(settled_amount), 2),
-        "settled_amount_found": settled_found,
-        "zero_balance_found": 0.0 in amounts,
-        "passed": settled_found,
-    }
 
 
 def save_pdf(negotiation_id: str, pdf_bytes: bytes, base_dir: Optional[str] = None) -> str:
