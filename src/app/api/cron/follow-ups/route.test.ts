@@ -94,4 +94,20 @@ describe("GET /api/cron/follow-ups", () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ processed: 2, sent: 1 });
   });
+
+  it("skips sending waiting nudges for cases that already received a response or completed", async () => {
+    adminMock.queueResult("follow_ups", {
+      data: [
+        { id: "fu-done", cases: { status: "response_received", bills: { filename: "b.pdf" }, profiles: { name: "Ada", email: "ada@example.com" } } },
+      ],
+      error: null,
+    });
+    adminMock.queueResult("follow_ups", { data: null, error: null });
+
+    const res = await GET(makeRequest(REAL_SECRET));
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ processed: 1, sent: 0 });
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
 });
