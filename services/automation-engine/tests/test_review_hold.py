@@ -195,7 +195,7 @@ def test_the_real_reply_path_holds_and_keeps_the_figure(monkeypatch):
     from engine import negotiator as negotiator_module
 
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    monkeypatch.setattr(negotiator_module, "AUTOPILOT_HOLD_FOR_REVIEW", True)
+    monkeypatch.setenv("AUTOPILOT_HOLD_FOR_REVIEW", "1")
 
     neg = make_negotiation()
     service = negotiator_module.NegotiationService(api_key="")
@@ -237,7 +237,7 @@ def test_the_real_reply_path_settles_itself_when_nothing_needs_review(monkeypatc
     from engine import negotiator as negotiator_module
 
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    monkeypatch.setattr(negotiator_module, "AUTOPILOT_HOLD_FOR_REVIEW", True)
+    monkeypatch.setenv("AUTOPILOT_HOLD_FOR_REVIEW", "1")
 
     neg = make_negotiation(issues=[{"confidence": "high", "description": "Duplicate line"}])
     service = negotiator_module.NegotiationService(api_key="")
@@ -276,9 +276,7 @@ def _tick(negotiation_id):
 
 
 def test_a_cadence_hold_is_written_down_and_says_why(monkeypatch):
-    from engine import negotiator as negotiator_module
-
-    monkeypatch.setattr(negotiator_module, "AUTOPILOT_HOLD_FOR_REVIEW", True)
+    monkeypatch.setenv("AUTOPILOT_HOLD_FOR_REVIEW", "1")
     neg = make_negotiation(auto_pilot_enabled=1)
 
     result = _tick(neg["id"])
@@ -299,9 +297,7 @@ def test_a_cadence_hold_leaves_the_case_releasable(monkeypatch):
     refuses a hold carrying no agreed figure -- which a cadence hold never
     has. Writing it here would park the case permanently.
     """
-    from engine import negotiator as negotiator_module
-
-    monkeypatch.setattr(negotiator_module, "AUTOPILOT_HOLD_FOR_REVIEW", True)
+    monkeypatch.setenv("AUTOPILOT_HOLD_FOR_REVIEW", "1")
     neg = make_negotiation(auto_pilot_enabled=1)
 
     _tick(neg["id"])
@@ -314,9 +310,7 @@ def test_a_cadence_hold_leaves_the_case_releasable(monkeypatch):
 def test_a_standing_hold_is_reported_once_not_every_minute(monkeypatch):
     """The autopilot loop calls this every 60 seconds. Only the first call
     may ring the bell, or a case held for a week sends 10,000 notices."""
-    from engine import negotiator as negotiator_module
-
-    monkeypatch.setattr(negotiator_module, "AUTOPILOT_HOLD_FOR_REVIEW", True)
+    monkeypatch.setenv("AUTOPILOT_HOLD_FOR_REVIEW", "1")
     neg = make_negotiation(auto_pilot_enabled=1)
 
     first = _tick(neg["id"])
@@ -331,9 +325,7 @@ def test_a_standing_hold_is_reported_once_not_every_minute(monkeypatch):
 
 
 def test_nothing_is_held_when_every_finding_is_high(monkeypatch):
-    from engine import negotiator as negotiator_module
-
-    monkeypatch.setattr(negotiator_module, "AUTOPILOT_HOLD_FOR_REVIEW", True)
+    monkeypatch.setenv("AUTOPILOT_HOLD_FOR_REVIEW", "1")
     neg = make_negotiation(
         issues=[{"confidence": "high", "description": "Duplicate line"}],
         auto_pilot_enabled=1,
@@ -344,3 +336,61 @@ def test_nothing_is_held_when_every_finding_is_high(monkeypatch):
     assert result["status"] != "needs_review"
     held = NegotiationRepository.get_negotiation(neg["id"])
     assert held["held_for_review_at"] is None
+
+
+# --- the two flags are independent ---------------------------------------
+#
+# They used to be one switch, so "only high-confidence claims go in a
+# letter" and "a case may not move without a person" could not be answered
+# separately. Asked for on 2026-12-01, after Mark's answer to the FQHC
+# question -- "research it, but still include it" -- turned out to mean
+# changing the letter without necessarily changing the freeze.
+
+
+def test_the_letter_filter_defaults_to_the_old_single_switch(monkeypatch):
+    """A deploy that sets only AUTOPILOT_HOLD_FOR_REVIEW must behave exactly
+    as it did before the split, or this change alters production silently."""
+    from engine.audit_engine import findings_for_letter
+
+    monkeypatch.setenv("AUTOPILOT_HOLD_FOR_REVIEW", "1")
+    monkeypatch.delenv("LETTER_HIGH_CONFIDENCE_ONLY", raising=False)
+
+    kept = findings_for_letter(DEFAULT_ISSUES)
+    assert [i["confidence"] for i in kept] == ["high"]
+
+
+def test_every_finding_can_go_in_the_letter_while_the_freeze_stays_on(monkeypatch):
+    """Mark's answer: include everything. That must not also mean cases
+    start moving without review."""
+    from engine.audit_engine import findings_for_letter
+    from engine.negotiator import autopilot_blocked
+
+    monkeypatch.setenv("AUTOPILOT_HOLD_FOR_REVIEW", "1")
+    monkeypatch.setenv("LETTER_HIGH_CONFIDENCE_ONLY", "0")
+
+    assert len(findings_for_letter(DEFAULT_ISSUES)) == 2
+    assert autopilot_blocked(make_negotiation()) is True
+
+
+def test_cases_can_move_while_the_letter_stays_high_confidence_only(monkeypatch):
+    """And the other way round, which is the combination the split exists
+    for: stop freezing cases without putting unverified claims in writing."""
+    from engine.audit_engine import findings_for_letter
+    from engine.negotiator import autopilot_blocked
+
+    monkeypatch.setenv("AUTOPILOT_HOLD_FOR_REVIEW", "0")
+    monkeypatch.setenv("LETTER_HIGH_CONFIDENCE_ONLY", "1")
+
+    assert [i["confidence"] for i in findings_for_letter(DEFAULT_ISSUES)] == ["high"]
+    assert autopilot_blocked(make_negotiation()) is False
+
+
+def test_the_flags_are_read_per_call_not_bound_at_import(monkeypatch):
+    """The failure this codebase has now had five times: a value captured at
+    import means the dashboard setting does nothing until a redeploy."""
+    from engine.audit_engine import autopilot_holds_for_review
+
+    monkeypatch.setenv("AUTOPILOT_HOLD_FOR_REVIEW", "0")
+    assert autopilot_holds_for_review() is False
+    monkeypatch.setenv("AUTOPILOT_HOLD_FOR_REVIEW", "1")
+    assert autopilot_holds_for_review() is True

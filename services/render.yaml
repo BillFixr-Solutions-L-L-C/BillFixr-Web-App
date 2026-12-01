@@ -94,9 +94,28 @@ services:
       # No browser calls this service, so no origin needs allowing.
       - key: ENGINE_CORS_ORIGINS
         value: ""
-      # Holds a send whenever a finding still needs review, rather than
-      # writing to a hospital off an unreviewed audit.
+      # Two separate questions, and they used to share this one key.
+      #
+      # This one is the freeze: autopilot will not send while any finding
+      # is still below `high` confidence, rather than writing to a hospital
+      # off an unreviewed audit. A held case now says so -- it records the
+      # reason and notifies an admin -- instead of stopping in silence.
       - key: AUTOPILOT_HOLD_FOR_REVIEW
+        value: "1"
+      # And this one is what a letter may claim. "1" puts only
+      # high-confidence findings in writing to a provider; "0" includes
+      # every finding the audit made.
+      #
+      # Left at "1" deliberately. Setting it to "0" means findings the
+      # engine itself grades as unverified are asserted to a hospital in a
+      # patient's name -- e.g. telling a provider they may be required to
+      # offer a sliding-fee discount when nothing has checked whether they
+      # are an FQHC. Change it when a verification step exists to upgrade
+      # those findings, not before.
+      #
+      # Unset, it follows AUTOPILOT_HOLD_FOR_REVIEW, which is how this
+      # behaved before the two were split.
+      - key: LETTER_HIGH_CONFIDENCE_ONLY
         value: "1"
       # Without this the engine's API is open to anyone who reaches it.
       # Postgres connection string for the negotiations store (Supabase).
