@@ -5,6 +5,7 @@ import { getNegotiation, syncEngineInbox, tickFollowUpCadence } from "@/lib/auto
 import { followUpDecision } from "@/lib/followUpCadence";
 import { isBackendConfigured } from "@/lib/aiStack";
 import { withEngineRetry } from "@/lib/engineRetry";
+import { notifyAdmins } from "@/lib/adminNotifications";
 
 // Vercel Cron hits this on a schedule (see vercel.json). Asks the engine
 // where each running negotiation stands and advances the case when the
@@ -95,6 +96,7 @@ export async function GET(request: Request) {
 
   let advanced = 0;
   let followedUp = 0;
+  let heldForReview = 0;
   let deferred = 0;
   const failures: string[] = [];
 
@@ -137,7 +139,27 @@ export async function GET(request: Request) {
         // The engine answers `needs_review` when a finding below `high`
         // confidence is holding the case, and sends nothing. That is a
         // correct outcome, not a follow-up, so it is not counted as one.
-        if (ticked?.status === "success" || ticked?.action) followedUp += 1;
+        if (ticked?.status === "success" || ticked?.action) {
+          followedUp += 1;
+        } else if (ticked?.status === "needs_review") {
+          // Counted and, the first time, reported. A hold is a decision
+          // someone has to act on, and until now it left no trace at all:
+          // `{followedUp: 0, failed: 0}` read as "nothing was due" whether
+          // the sweep had chased nobody or been stopped on every case.
+          //
+          // `recorded` is the engine's own first-time flag, so a case held
+          // for weeks does not ring the bell on every run.
+          heldForReview += 1;
+          if (ticked.recorded) {
+            await notifyAdmins(admin, {
+              type: "case_stalled",
+              domain: "client_data",
+              message:
+                `A follow-up is due but autopilot is holding case ${caseRow.id.slice(0, 8)} ` +
+                `until a finding is reviewed: ${ticked.reason ?? "a finding still needs review"}`,
+            });
+          }
+        }
       }
     } catch (err) {
       // One unreachable negotiation must not stop the rest. The next run
@@ -151,6 +173,7 @@ export async function GET(request: Request) {
     checked: cases?.length ?? 0,
     advanced,
     followedUp,
+    heldForReview,
     inboxMessages,
     inboxError,
     failed: failures.length,
