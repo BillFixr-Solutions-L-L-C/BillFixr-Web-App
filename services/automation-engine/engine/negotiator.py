@@ -18,7 +18,7 @@ from engine.config import ADVOCATE_EMAIL
 from engine.negotiation_policy import evaluate_negotiation_policy
 from engine.payments import completion_fee, savings_amount
 from engine.revised_bill import check_revised_bill, read_pdf, save_pdf
-from engine.audit_engine import CITATIONS, HOLD_FOR_REVIEW as AUTOPILOT_HOLD_FOR_REVIEW, findings_for_letter
+from engine.audit_engine import CITATIONS, autopilot_holds_for_review, findings_for_letter
 
 load_service_env()
 
@@ -109,7 +109,9 @@ Date: Current Date
 # Statuses where autopilot must not send follow-ups: settled, finished, or waiting on a person.
 STOP_FOLLOW_UP_STATUSES = {"HOSPITAL_ACCEPTED", "HELD_FOR_REVIEW", "SETTLEMENT_AGREED", "AWAITING_COMPLETION_FEE", "COMPLETED", "CLOSED_NO_RESPONSE", "SETTLED"}
 
-# AUTOPILOT_HOLD_FOR_REVIEW comes from engine/audit_engine.py. It is off by default.
+# The freeze is AUTOPILOT_HOLD_FOR_REVIEW, read per call in
+# engine/audit_engine.py. What goes in the letter is a separate flag,
+# LETTER_HIGH_CONFIDENCE_ONLY. Both are off by default.
 
 REVISED_BILL_PATTERN = re.compile(
     r"(revised|updated|corrected|new|itemized)\s+(itemized\s+)?(bill|statement)",
@@ -119,7 +121,7 @@ REVISED_BILL_PATTERN = re.compile(
 
 def autopilot_blocked(neg: Dict[str, Any]) -> bool:
     """True when autopilot must hold any send because a finding still needs a person to review it."""
-    if not AUTOPILOT_HOLD_FOR_REVIEW:
+    if not autopilot_holds_for_review():
         return False
     issues = (neg.get("audit_summary") or {}).get("issues", [])
     return any(issue.get("confidence") != "high" for issue in issues)

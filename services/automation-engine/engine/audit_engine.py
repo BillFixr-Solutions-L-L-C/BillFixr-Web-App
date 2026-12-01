@@ -31,14 +31,42 @@ from engine.cms_tables import (
 from engine.eob_reconciler import reconcile_bill_with_eob
 from engine.provider_eligibility import eligibility_registry
 
-# Off for the demo: letters include every finding. Set AUTOPILOT_HOLD_FOR_REVIEW=1 to send only high-confidence findings
-# and to hold autopilot sends while any finding needs review.
-HOLD_FOR_REVIEW = os.getenv("AUTOPILOT_HOLD_FOR_REVIEW", "0") == "1"
+# Two different questions, which used to share one switch.
+#
+# AUTOPILOT_HOLD_FOR_REVIEW did both: it filtered the letter down to
+# high-confidence findings AND froze autopilot while anything was below
+# high. They are not the same decision -- "what may we put in writing to a
+# provider" is about the strength of a claim, "may the case move by
+# itself" is about whether a person needs to look first -- and welded
+# together you could not answer one without answering the other.
+#
+# LETTER_HIGH_CONFIDENCE_ONLY now carries the first. It defaults to
+# whatever AUTOPILOT_HOLD_FOR_REVIEW is set to, so a deploy that sets only
+# the old variable behaves exactly as it did before this split.
+#
+# Read per call, not bound at import: a module-level constant means the
+# value a process started with is the value it keeps, so changing it in
+# the dashboard appears to do nothing until someone redeploys. That has
+# now cost this codebase five separate bugs.
+
+
+def _flag(name: str, default: str) -> bool:
+    return os.getenv(name, default).strip() == "1"
+
+
+def autopilot_holds_for_review() -> bool:
+    """Whether autopilot refuses to send while a finding is below `high`."""
+    return _flag("AUTOPILOT_HOLD_FOR_REVIEW", "0")
+
+
+def letter_high_confidence_only() -> bool:
+    """Whether the dispute letter carries only `high`-confidence findings."""
+    return _flag("LETTER_HIGH_CONFIDENCE_ONLY", os.getenv("AUTOPILOT_HOLD_FOR_REVIEW", "0"))
 
 
 def findings_for_letter(issues: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """The findings that go into the dispute letter."""
-    if HOLD_FOR_REVIEW:
+    if letter_high_confidence_only():
         return [i for i in issues if i.get("confidence") == "high"]
     return list(issues)
 
