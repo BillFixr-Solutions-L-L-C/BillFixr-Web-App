@@ -249,6 +249,112 @@ export default function DocumentAnalysisClient({
         </div>
       </div>
 
+      <div className="mt-6 rounded-2xl bg-white p-6 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p className="text-sm font-semibold text-primary-700">{t("analysis.lineItems")}</p>
+            <p className="mt-0.5 text-xs text-gray-500">
+              All items extracted from your document. Flagged items are highlighted below.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded-full bg-primary-50 px-3 py-1 text-xs font-medium text-primary-700">
+              {analysis.lineItems.length} {analysis.lineItems.length === 1 ? "Item" : "Items"} Extracted
+            </span>
+            {(() => {
+              const flaggedCount = analysis.lineItems.filter((item) => item.flagged || Boolean(item.status)).length;
+              return (
+                <span
+                  className={`rounded-full px-3 py-1 text-xs font-medium ${
+                    flaggedCount > 0 ? "bg-danger-bg text-danger" : "bg-primary-50 text-primary-700"
+                  }`}
+                >
+                  {flaggedCount} {flaggedCount === 1 ? "Flagged" : "Flagged"}
+                </span>
+              );
+            })()}
+          </div>
+        </div>
+        {analysis.extractedNotes && (
+          <p className="mt-3 rounded-xl bg-gray-50 px-4 py-2.5 text-xs text-gray-600">
+            <span className="font-semibold text-gray-700">Document notes:</span> {analysis.extractedNotes}
+          </p>
+        )}
+        <TableScroller className="mt-4">
+          <table className="w-full min-w-[780px] text-left text-sm">
+            <thead>
+              <tr className="bg-primary-50 text-xs font-semibold uppercase tracking-wide text-primary-700">
+                <th className="px-4 py-3">Date</th>
+                <th className="px-4 py-3">Code</th>
+                <th className="px-4 py-3">{t("analysis.description")}</th>
+                <th className="px-4 py-3">Qty</th>
+                <th className="px-4 py-3">{t("analysis.billedAmount")}</th>
+                <th className="px-4 py-3">{t("analysis.insurancePaid")}</th>
+                <th className="px-4 py-3">{t("analysis.yourResponsibility")}</th>
+                <th className="px-4 py-3">{t("table.status")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {analysis.lineItems.length === 0 ? (
+                <tr className="border-t border-gray-50">
+                  <td colSpan={8} className="px-4 py-6 text-center text-sm text-gray-400">
+                    No itemized line items were found on this document.
+                  </td>
+                </tr>
+              ) : (
+                analysis.lineItems.map((item, i) => {
+                  const isFlagged = Boolean(item.flagged || item.status);
+                  const isHigh = item.severity === "critical" || item.severity === "high" || !item.severity;
+                  const rowHighlight = isFlagged
+                    ? isHigh
+                      ? "bg-red-50/80 border-l-4 border-l-danger"
+                      : "bg-amber-50/80 border-l-4 border-l-accent-500"
+                    : "";
+                  const codeLabel = [item.cptCode, item.revenueCode ? `Rev ${item.revenueCode}` : ""]
+                    .filter(Boolean)
+                    .join(" · ");
+                  return (
+                    <tr
+                      key={item.lineId ?? i}
+                      data-flagged={isFlagged ? "true" : "false"}
+                      className={`border-t border-gray-100 ${rowHighlight}`}
+                    >
+                      <td className="px-4 py-3 whitespace-nowrap text-gray-600">{item.date}</td>
+                      <td className="px-4 py-3 whitespace-nowrap font-mono text-xs text-gray-700">
+                        {codeLabel || "—"}
+                      </td>
+                      <td className="px-4 py-3 text-gray-800">
+                        <span className={isFlagged ? "font-semibold text-gray-900" : undefined}>
+                          {item.description}
+                        </span>
+                        {item.category && (
+                          <span className="ml-2 inline-block rounded-full bg-gray-100 px-2 py-0.5 text-[11px] font-medium text-gray-600">
+                            {item.category}
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-gray-700">{item.quantity ?? 1}</td>
+                      <td className="px-4 py-3 whitespace-nowrap font-medium text-gray-800">{item.billed}</td>
+                      <td className="px-4 py-3 whitespace-nowrap text-gray-700">{item.insurance}</td>
+                      <td className="px-4 py-3 whitespace-nowrap text-gray-700">{item.responsibility}</td>
+                      <td className="px-4 py-3">
+                        {item.status ? (
+                          <span className="inline-block rounded-full bg-danger-bg px-2.5 py-1 text-xs font-medium text-danger">
+                            {item.status}
+                          </span>
+                        ) : (
+                          <span className="text-xs text-primary-600">OK</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </TableScroller>
+      </div>
+
       {analysis.issues && analysis.issues.length > 0 && (
         <div className="mt-6 space-y-4">
           {analysis.issues.map((issue, i) => (
@@ -283,48 +389,12 @@ export default function DocumentAnalysisClient({
         </TableScroller>
       </div>
 
-      <div className="mt-6 rounded-2xl bg-white p-6 shadow-sm">
-        <div className="flex items-center justify-between">
-          <p className="text-sm font-semibold text-primary-700">{t("analysis.lineItems")}</p>
-          <span className="rounded-full bg-danger-bg px-3 py-1 text-xs font-medium text-danger">
-            {analysis.lineItems.filter((item) => item.status).length} Error Found
-          </span>
-        </div>
-        <TableScroller className="mt-4">
-          <table className="w-full min-w-[720px] text-left text-sm">
-            <thead>
-              <tr className="bg-primary-50 text-xs font-semibold uppercase tracking-wide text-primary-700">
-                <th className="px-4 py-3">Date</th>
-                <th className="px-4 py-3">{t("analysis.description")}</th>
-                <th className="px-4 py-3">{t("analysis.billedAmount")}</th>
-                <th className="px-4 py-3">{t("analysis.insurancePaid")}</th>
-                <th className="px-4 py-3">{t("analysis.yourResponsibility")}</th>
-                <th className="px-4 py-3">{t("table.status")}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {analysis.lineItems.map((item, i) => (
-                <tr key={i} className="border-t border-gray-50">
-                  <td className="px-4 py-3 text-gray-600">{item.date}</td>
-                  <td className="px-4 py-3 text-gray-800">{item.description}</td>
-                  <td className="px-4 py-3 text-gray-800">{item.billed}</td>
-                  <td className="px-4 py-3 text-gray-800">{item.insurance}</td>
-                  <td className="px-4 py-3 text-gray-800">{item.responsibility}</td>
-                  <td className="px-4 py-3">
-                    {item.status && (
-                      <span className="rounded-full bg-danger-bg px-2.5 py-1 text-xs font-medium text-danger">
-                        {item.status}
-                      </span>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </TableScroller>
-      </div>
-
-      {appealLetter && <AppealLetterCard letter={appealLetter} />}
+      {appealLetter && (
+        <AppealLetterCard
+          key={`${appealLetter.caseId}:${appealLetter.text ?? ""}:${appealLetter.providerEmail ?? ""}`}
+          letter={appealLetter}
+        />
+      )}
 
       <div className="mt-6 flex flex-wrap items-center justify-between gap-4">
         <div className="flex gap-4">
