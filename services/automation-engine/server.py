@@ -23,7 +23,7 @@ from engine.letter_generator import LetterGenerator
 from engine.negotiator import NegotiationService, generate_hipaa_authorization
 from engine.negotiator import (
     STOP_FOLLOW_UP_STATUSES, add_client_notice, approve_held_settlement, autopilot_blocked,
-    process_revised_bill, receive_revised_bill, settle_and_request_revised_bill,
+    process_revised_bill, receive_revised_bill, review_blockers, settle_and_request_revised_bill,
 )
 from engine.config import ADVOCATE_EMAIL
 from engine.payments import COMMITMENT_FEE, COMPLETION_FEE_RATE, completion_fee
@@ -669,8 +669,47 @@ async def cadence_tick(negotiation_id: str):
     if neg.get("status") in STOP_FOLLOW_UP_STATUSES:
         return {"status": "closed", "message": "Negotiation has moved past follow-ups."}
     # Autopilot never sends while any finding still needs a person to review it.
+    #
+    # Recorded, not merely returned. This used to be a bare return, and the
+    # autopilot loop calls it every 60 seconds: a held negotiation was
+    # decided against and nothing was written down, so `held_for_review_at`
+    # stayed null, no notice reached anyone, and the sweep counted the case
+    # as neither followed up nor failed. Three live negotiations sat exactly
+    # like that for 18 days, and the only way to find out why was to call
+    # this endpoint by hand (2026-12-01).
+    #
+    # Deliberately NOT hold_for_review(): that sets status HELD_FOR_REVIEW,
+    # which is in STOP_FOLLOW_UP_STATUSES, and approve_held_settlement()
+    # refuses a hold carrying no agreed figure -- a cadence hold has none,
+    # so the case could never be released again. Leaving the status alone
+    # means the follow-up resumes by itself the moment the finding is
+    # cleared or the flag is turned off.
     if neg.get("auto_pilot_enabled") and autopilot_blocked(neg):
-        return {"status": "needs_review", "message": "Autopilot paused: some findings need review before anything is sent."}
+        blockers = review_blockers(neg)
+        reason = "; ".join(blockers)[:2000] or "a finding still needs review"
+        first_time = not neg.get("held_for_review_at")
+        if first_time:
+            NegotiationRepository.update_fields(
+                negotiation_id,
+                held_for_review_at=datetime.now(timezone.utc).isoformat(),
+                held_for_review_reason=reason,
+            )
+            add_client_notice(
+                negotiation_id,
+                "Your case is with our team for review",
+                "A follow-up to your provider is due, but one of the findings on your bill "
+                "needs a person to check it before we send anything in your name. "
+                f"What we are checking: {reason}.",
+            )
+        return {
+            "status": "needs_review",
+            "message": "Autopilot paused: some findings need review before anything is sent.",
+            # The caller gets the reason, so a sweep can report which case is
+            # waiting on whom instead of a bare count.
+            "blockers": blockers,
+            "reason": reason,
+            "recorded": first_time,
+        }
 
     current_step = (neg.get("cadence_step") or 0) + 1
     root_msg_id = neg.get("root_message_id")
@@ -730,6 +769,13 @@ BillFixr Patient Advocacy
         )
         
         NegotiationRepository.update_cadence(negotiation_id, current_step, f"FOLLOW_UP_{current_step}_SENT")
+        # A hold that no longer applies must stop reading as current, or the
+        # record says a case is waiting on a reviewer while its follow-ups
+        # are going out.
+        if neg.get("held_for_review_at"):
+            NegotiationRepository.update_fields(
+                negotiation_id, held_for_review_at=None, held_for_review_reason=None
+            )
         return {
             "status": "success",
             "step": current_step,

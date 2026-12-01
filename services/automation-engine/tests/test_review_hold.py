@@ -21,7 +21,12 @@ finished. These tests exist so that cannot come back.
 import pytest
 
 from database import NegotiationRepository
-from engine.negotiator import approve_held_settlement, hold_for_review, review_blockers
+from engine.negotiator import (
+    STOP_FOLLOW_UP_STATUSES,
+    approve_held_settlement,
+    hold_for_review,
+    review_blockers,
+)
 
 
 DEFAULT_ISSUES = [
@@ -250,3 +255,92 @@ def test_the_real_reply_path_settles_itself_when_nothing_needs_review(monkeypatc
     assert done["status"] == "SETTLEMENT_AGREED"
     assert done["settled_amount"] == 363.0
     assert done["pending_settlement_amount"] is None
+
+
+# --- the cadence path -----------------------------------------------------
+#
+# The second half of the same story, found on 2026-12-01. The reply path
+# above records a hold and tells someone. The 72-hour follow-up path did
+# neither: cadence_tick returned {"status": "needs_review"} and wrote
+# nothing, so three live negotiations sat held for 18 days with
+# held_for_review_at null, no notice, and a sweep reporting
+# {"followedUp": 0, "failed": 0} -- indistinguishable from "nothing due".
+
+
+def _tick(negotiation_id):
+    import asyncio
+
+    import server
+
+    return asyncio.run(server.cadence_tick(negotiation_id))
+
+
+def test_a_cadence_hold_is_written_down_and_says_why(monkeypatch):
+    from engine import negotiator as negotiator_module
+
+    monkeypatch.setattr(negotiator_module, "AUTOPILOT_HOLD_FOR_REVIEW", True)
+    neg = make_negotiation(auto_pilot_enabled=1)
+
+    result = _tick(neg["id"])
+
+    assert result["status"] == "needs_review"
+    assert result["recorded"] is True
+    assert result["blockers"] == ["CPT 99285 looks over-coded"]
+
+    held = NegotiationRepository.get_negotiation(neg["id"])
+    assert held["held_for_review_at"], "the hold has to leave a trace"
+    assert "CPT 99285" in held["held_for_review_reason"]
+
+
+def test_a_cadence_hold_leaves_the_case_releasable(monkeypatch):
+    """It must not borrow HELD_FOR_REVIEW from the reply path.
+
+    That status is in STOP_FOLLOW_UP_STATUSES and approve_held_settlement()
+    refuses a hold carrying no agreed figure -- which a cadence hold never
+    has. Writing it here would park the case permanently.
+    """
+    from engine import negotiator as negotiator_module
+
+    monkeypatch.setattr(negotiator_module, "AUTOPILOT_HOLD_FOR_REVIEW", True)
+    neg = make_negotiation(auto_pilot_enabled=1)
+
+    _tick(neg["id"])
+
+    held = NegotiationRepository.get_negotiation(neg["id"])
+    assert held["status"] not in STOP_FOLLOW_UP_STATUSES
+    assert held["cadence_step"] in (0, None), "nothing was sent"
+
+
+def test_a_standing_hold_is_reported_once_not_every_minute(monkeypatch):
+    """The autopilot loop calls this every 60 seconds. Only the first call
+    may ring the bell, or a case held for a week sends 10,000 notices."""
+    from engine import negotiator as negotiator_module
+
+    monkeypatch.setattr(negotiator_module, "AUTOPILOT_HOLD_FOR_REVIEW", True)
+    neg = make_negotiation(auto_pilot_enabled=1)
+
+    first = _tick(neg["id"])
+    second = _tick(neg["id"])
+
+    assert first["recorded"] is True
+    assert second["recorded"] is False
+    assert second["status"] == "needs_review"
+    # The reason still reaches the caller, so a later sweep can still say
+    # which finding is holding the case.
+    assert second["blockers"] == first["blockers"]
+
+
+def test_nothing_is_held_when_every_finding_is_high(monkeypatch):
+    from engine import negotiator as negotiator_module
+
+    monkeypatch.setattr(negotiator_module, "AUTOPILOT_HOLD_FOR_REVIEW", True)
+    neg = make_negotiation(
+        issues=[{"confidence": "high", "description": "Duplicate line"}],
+        auto_pilot_enabled=1,
+    )
+
+    result = _tick(neg["id"])
+
+    assert result["status"] != "needs_review"
+    held = NegotiationRepository.get_negotiation(neg["id"])
+    assert held["held_for_review_at"] is None

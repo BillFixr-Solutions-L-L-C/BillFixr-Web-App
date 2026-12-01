@@ -383,6 +383,13 @@ export async function tickFollowUpCadence(negotiationId: string): Promise<{
   status: string;
   action?: string;
   message?: string;
+  // Present on `needs_review`: which findings are holding the case, and
+  // whether this call is the one that recorded the hold. The caller rings
+  // the bell on `recorded` alone, so a case held for weeks is reported
+  // once rather than on every sweep.
+  blockers?: string[];
+  reason?: string;
+  recorded?: boolean;
 }> {
   return readJson(
     await automationEngineFetch(

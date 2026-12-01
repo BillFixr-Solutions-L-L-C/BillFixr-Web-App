@@ -8,9 +8,13 @@ const syncEngineInbox = vi.fn();
 const tickFollowUpCadence = vi.fn();
 const syncCaseFromNegotiation = vi.fn();
 const isBackendConfigured = vi.fn();
+const notifyAdmins = vi.fn();
 
 vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: vi.fn(() => adminMock.client) }));
 vi.mock("@/lib/aiStack", () => ({ isBackendConfigured: (...a: unknown[]) => isBackendConfigured(...a) }));
+vi.mock("@/lib/adminNotifications", () => ({
+  notifyAdmins: (...a: unknown[]) => notifyAdmins(...a),
+}));
 vi.mock("@/lib/caseStatusSync", () => ({
   syncCaseFromNegotiation: (...a: unknown[]) => syncCaseFromNegotiation(...a),
 }));
@@ -252,6 +256,59 @@ describe("GET /api/cron/negotiation-status", () => {
 
     expect(tickFollowUpCadence).toHaveBeenCalledTimes(1);
     expect(body.followedUp).toBe(0);
+  });
+
+  it("counts a review hold and names the finding to an admin", async () => {
+    // What this is for: a held case left no trace anywhere. The sweep
+    // answered {followedUp: 0, failed: 0}, which reads the same whether
+    // nothing was due or autopilot was stopped on every case. Three live
+    // negotiations sat like that for 18 days (2026-12-01).
+    getNegotiation.mockResolvedValue(overdue());
+    tickFollowUpCadence.mockResolvedValue({
+      status: "needs_review",
+      reason: "Possible FQHC Sliding Fee Review",
+      recorded: true,
+    });
+    oneRunningCase();
+
+    const body = await (await GET(request())).json();
+
+    expect(body.heldForReview).toBe(1);
+    expect(body.followedUp).toBe(0);
+    expect(notifyAdmins).toHaveBeenCalledTimes(1);
+    expect(notifyAdmins.mock.calls[0][1]).toMatchObject({
+      type: "case_stalled",
+      message: expect.stringContaining("Possible FQHC Sliding Fee Review"),
+    });
+  });
+
+  it("does not ring the bell again for a hold already reported", async () => {
+    // This route runs every 30 minutes and the engine's own loop every 60
+    // seconds. Only the call that recorded the hold may notify.
+    getNegotiation.mockResolvedValue(overdue());
+    tickFollowUpCadence.mockResolvedValue({
+      status: "needs_review",
+      reason: "Possible FQHC Sliding Fee Review",
+      recorded: false,
+    });
+    oneRunningCase();
+
+    const body = await (await GET(request())).json();
+
+    expect(body.heldForReview).toBe(1);
+    expect(notifyAdmins).not.toHaveBeenCalled();
+  });
+
+  it("counts a sent follow-up as sent, not as held", async () => {
+    getNegotiation.mockResolvedValue(overdue());
+    tickFollowUpCadence.mockResolvedValue({ status: "success", action: "followup_1_sent" });
+    oneRunningCase();
+
+    const body = await (await GET(request())).json();
+
+    expect(body.followedUp).toBe(1);
+    expect(body.heldForReview).toBe(0);
+    expect(notifyAdmins).not.toHaveBeenCalled();
   });
 
   it("still sweeps the cases when the mailbox cannot be read", async () => {
