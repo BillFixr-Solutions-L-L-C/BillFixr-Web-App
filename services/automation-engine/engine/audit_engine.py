@@ -19,7 +19,17 @@ Every finding carries:
 
 import json
 import os
+import re
 from typing import List, Dict, Any, Optional
+
+from engine.cms_tables import (
+    USPSTF_PREVENTIVE_CODES,
+    cms_tables,
+    has_bypass_modifier,
+    split_code_and_modifiers,
+)
+from engine.eob_reconciler import reconcile_bill_with_eob
+from engine.provider_eligibility import eligibility_registry
 
 # Off for the demo: letters include every finding. Set AUTOPILOT_HOLD_FOR_REVIEW=1 to send only high-confidence findings
 # and to hold autopilot sends while any finding needs review.
@@ -92,9 +102,17 @@ BUNDLING_RULES = {
 }
 
 
-def benchmark_for(cpt: str) -> Optional[Dict[str, Any]]:
-    """Returns the benchmark entry for a CPT/HCPCS code, or None if we have none."""
-    return BENCHMARKS.get(cpt)
+def benchmark_for(cpt: str, address: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Returns the benchmark entry for a CPT/HCPCS code, checking benchmarks.json
+    first and then the expanded CMS MPFS/OPPS/CLFS table with GPCI locality."""
+    base_cpt = split_code_and_modifiers(cpt)[0]
+    if base_cpt in BENCHMARKS:
+        entry = BENCHMARKS[base_cpt]
+        mult = cms_tables.locality_multiplier(address)
+        if mult != 1.0:
+            return {**entry, "rate": round(float(entry["rate"]) * mult, 2)}
+        return entry
+    return cms_tables.rate_for(base_cpt, address)
 
 
 def benchmark_source(entry: Dict[str, Any]) -> str:
@@ -111,17 +129,25 @@ class BillAuditor:
     def __init__(self):
         pass
 
-    def audit_bill(self, bill_data: Dict[str, Any], user_context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def audit_bill(
+        self,
+        bill_data: Dict[str, Any],
+        user_context: Optional[Dict[str, Any]] = None,
+        eob_data: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         """
-        Runs complete audit against bill data.
+        Runs complete audit against bill data (and optional insurer EOB).
         Returns detailed audit issues, overall risk score, fair market valuation,
         and recommended settlement target.
         """
         line_items = bill_data.get("line_items", [])
         total_billed = float(bill_data.get("total_billed", 0) or 0)
         provider_name = bill_data.get("provider_name", "Healthcare Provider")
-        patient_due = float(bill_data.get("patient_due", total_billed) or total_billed)
+        provider_address = bill_data.get("provider_address") or ""
+        raw_patient_due = bill_data.get("patient_due")
+        patient_due = float(raw_patient_due) if raw_patient_due is not None else total_billed
         notes = (bill_data.get("notes") or "").lower()
+        effective_eob = eob_data or bill_data.get("eob_data")
 
         issues: List[Dict[str, Any]] = []
         flagged_amount = 0.0
@@ -193,12 +219,48 @@ class BillAuditor:
         #
         # A code match keeps its existing weight: the same code on the
         # same date, charged twice, is worth raising whatever the amounts.
+        def _norm_date(raw: Any) -> str:
+            s = str(raw or "").strip()
+            if not s:
+                return ""
+            m = re.match(r"^(\d{1,2})/(\d{1,2})/(\d{4})$", s)
+            if m:
+                return f"{m.group(3)}-{int(m.group(1)):02d}-{int(m.group(2)):02d}"
+            return s
+
+        default_dos = _norm_date(bill_data.get("date_of_service"))
         seen_items = {}
+        # Single-per-visit E&M office / ER codes that should not be billed with quantity > 1 on one visit.
+        em_single_visit_codes = {
+            "99202", "99203", "99204", "99205",
+            "99211", "99212", "99213", "99214", "99215",
+            "99281", "99282", "99283", "99284", "99285",
+        }
         for idx, item in enumerate(line_items):
             cpt = (item.get("cpt_code") or "").strip()
             desc = (item.get("description") or "").strip().lower()
-            date = item.get("date", "")
+            date = _norm_date(item.get("date")) or default_dos
             charge = float(item.get("charge_amount", 0) or 0)
+            qty = float(item.get("quantity", 1) or 1)
+
+            # Same-visit duplicate billed as quantity > 1 on a single-per-visit E&M code.
+            if cpt in em_single_visit_codes and qty > 1 and charge > 0:
+                extra_share = round(charge * ((qty - 1) / qty), 2)
+                issues.append({
+                    "id": f"ISSUE-DUP-QTY-{idx}",
+                    "type": "duplicate_charge",
+                    "severity": "critical",
+                    "confidence": "high",
+                    "line_id": item.get("line_id", f"L{idx+1}"),
+                    "cpt_code": cpt,
+                    "title": f"Possible Duplicate Visit Units: {item.get('description')} (Qty {int(qty)})",
+                    "description": f"Visit code {cpt} on {date or 'the same visit'} is billed with quantity {int(qty)} (${charge:,.2f}). Evaluation & Management visit codes are normally billed once per encounter.",
+                    "disputed_amount": extra_share,
+                    "recommendation": f"Ask the billing office to verify why {int(qty)} units of {cpt} were billed for a single visit and remove duplicate units (${extra_share:,.2f}).",
+                    "remedy": f"Remove duplicate visit unit(s) totaling ${extra_share:,.2f}.",
+                    "statute": CITATIONS["duplicate"],
+                })
+                flagged_amount += extra_share
 
             # Key for duplicate matching
             matched_on_code = bool(cpt)
@@ -245,13 +307,46 @@ class BillAuditor:
             flagged_amount += charge
 
         # 3. Unbundling Detection
+        # Pre-op global surgery overlap (99214) only applies when a surgical
+        # procedure (CPT 10000-69999 or surgical description/note) is present
+        # on the bill, not on routine primary-care clinic visits.
+        has_surgery = any(
+            (str(it.get("cpt_code") or "").strip().isdigit() and 10000 <= int(str(it.get("cpt_code")).strip()) <= 69999)
+            or any(w in (it.get("description") or "").lower() for w in ("surgery", "surgical", "operating room", "anesthesia", "incision", "excision"))
+            for it in line_items
+        ) or any(w in notes for w in ("surgery", "surgical", "post-op", "pre-op", "operating room"))
+
         for idx, item in enumerate(line_items):
-            cpt = str(item.get("cpt_code") or "").strip()
+            cpt, _mods = split_code_and_modifiers(str(item.get("cpt_code") or ""))
             desc = (item.get("description") or "").lower()
             charge = float(item.get("charge_amount", 0) or 0)
+            qty = float(item.get("quantity", 1) or 1)
+            bypassed = has_bypass_modifier(item)
 
-            # Check unbundled supply code (99070)
-            if cpt in BUNDLING_RULES:
+            # Check CMS MUE (Medically Unlikely Edits) max units per day (non-E&M codes)
+            mue_max = cms_tables.mue_limit(cpt)
+            if mue_max is not None and qty > mue_max and charge > 0 and cpt not in em_single_visit_codes:
+                excess_units = qty - mue_max
+                excess_amt = round(charge * (excess_units / qty), 2)
+                issues.append({
+                    "id": f"ISSUE-MUE-{idx}",
+                    "type": "mue_unit_violation",
+                    "severity": "high",
+                    "confidence": "high",
+                    "line_id": item.get("line_id", f"L{idx+1}"),
+                    "cpt_code": cpt,
+                    "title": f"Units Exceed CMS MUE Limit: CPT {cpt} (Qty {int(qty)}, Max {mue_max})",
+                    "description": f"CPT {cpt} was billed with {int(qty)} units (${charge:,.2f}), exceeding the CMS Medically Unlikely Edit (MUE) daily maximum of {mue_max} unit(s).",
+                    "disputed_amount": excess_amt,
+                    "recommendation": f"Remove the {int(excess_units)} excess unit(s) (${excess_amt:,.2f}) above the CMS MUE limit.",
+                    "remedy": f"Reduce CPT {cpt} quantity to {mue_max} and deduct ${excess_amt:,.2f}.",
+                    "source": "CMS NCCI MUE Table",
+                    "statute": CITATIONS["ncci_supplies"],
+                })
+                flagged_amount += excess_amt
+
+            # Check unbundled supply code (99070), pulse ox (94760), or global surgery overlap (99214)
+            if cpt in BUNDLING_RULES and (cpt != "99214" or has_surgery) and not bypassed:
                 rule = BUNDLING_RULES[cpt]
                 issues.append({
                     "id": f"ISSUE-UNBUNDLE-{idx}",
@@ -284,6 +379,53 @@ class BillAuditor:
                 })
                 flagged_amount += charge
 
+        # 3b. CMS NCCI PTP Pairwise Bundling Edits (Column 1 + Column 2 on same date)
+        codes_by_date: Dict[str, set] = {}
+        for item in line_items:
+            d_key = _norm_date(item.get("date")) or default_dos
+            c_base, _ = split_code_and_modifiers(str(item.get("cpt_code") or ""))
+            if c_base:
+                codes_by_date.setdefault(d_key, set()).add(c_base)
+
+        already_unbundled_lines = {i.get("line_id") for i in issues if i.get("type") == "unbundling"}
+        for idx, item in enumerate(line_items):
+            line_id = item.get("line_id", f"L{idx+1}")
+            if line_id in already_unbundled_lines:
+                continue
+            d_key = _norm_date(item.get("date")) or default_dos
+            c_base, _ = split_code_and_modifiers(str(item.get("cpt_code") or ""))
+            charge = float(item.get("charge_amount", 0) or 0)
+            if not c_base or charge <= 0:
+                continue
+            same_day_codes = codes_by_date.get(d_key, set())
+            bypassed = has_bypass_modifier(item)
+            for primary_code in same_day_codes:
+                if primary_code == c_base:
+                    continue
+                pair = cms_tables.ncci_ptp.get((primary_code, c_base))
+                if not pair:
+                    continue
+                modifier_allowed, rationale = pair
+                if modifier_allowed and bypassed:
+                    continue
+                issues.append({
+                    "id": f"ISSUE-NCCI-PTP-{idx}",
+                    "type": "unbundling",
+                    "severity": "high",
+                    "confidence": "high" if not modifier_allowed else "needs_review",
+                    "line_id": line_id,
+                    "cpt_code": c_base,
+                    "title": f"CMS NCCI Bundling Conflict: {c_base} bundled into {primary_code}",
+                    "description": f"{rationale} (Billed amount: ${charge:,.2f})",
+                    "disputed_amount": charge,
+                    "recommendation": f"Remove separately billed component code {c_base} (${charge:,.2f}) bundled into {primary_code}.",
+                    "remedy": f"Remove bundled component charge of ${charge:,.2f} under CMS NCCI PTP edits.",
+                    "source": "CMS NCCI PTP Edit Table",
+                    "statute": CITATIONS["ncci_pulse_ox"],
+                })
+                flagged_amount += charge
+                break
+
         # 4. Upcoding Risk (e.g. 99285 ER Level 5)
         level_5 = benchmark_for("99285")
         level_3 = benchmark_for("99283")
@@ -312,9 +454,9 @@ class BillAuditor:
 
         # 5. Fair Market Benchmark & Excessive Chargemaster Markup Check
         for idx, item in enumerate(line_items):
-            cpt = str(item.get("cpt_code") or "").strip()
+            cpt, _ = split_code_and_modifiers(str(item.get("cpt_code") or ""))
             charge = float(item.get("charge_amount", 0) or 0)
-            entry = benchmark_for(cpt)
+            entry = benchmark_for(cpt, provider_address)
             if item.get("medicare_benchmark"):
                 # A rate supplied by the bill itself is not verified by us.
                 benchmark = float(item["medicare_benchmark"])
@@ -328,6 +470,7 @@ class BillAuditor:
                 total_medicare_benchmark += benchmark
                 markup_ratio = charge / benchmark
                 if markup_ratio > 5.0 and charge > 100:  # More than 500% of the benchmark rate
+                    disputed = max(0.0, charge - (benchmark * 2.0))
                     issues.append({
                         "id": f"ISSUE-MARKUP-{idx}",
                         "type": "chargemaster_markup",
@@ -337,11 +480,12 @@ class BillAuditor:
                         "cpt_code": cpt,
                         "title": f"Possible High Charge to Verify: {item.get('description')}",
                         "description": f"Billed at ${charge:,.2f}, which is {markup_ratio:.1f}x the benchmark rate of ${benchmark:,.2f} ({source}).",
-                        "disputed_amount": max(0.0, charge - (benchmark * 2.0)),
+                        "disputed_amount": disputed,
                         "recommendation": f"Ask for a reduction toward 200% of the benchmark rate (${(benchmark * 2.0):,.2f}).",
                         "source": source,
                         "statute": CITATIONS["price_transparency"],
                     })
+                    flagged_amount += disputed
 
         # 6. No Surprises Act Balance Billing Flag
         if "out-of-network" in notes and any(term in notes for term in ["emergency", "in-network facility", "assistant"]):
@@ -371,41 +515,60 @@ class BillAuditor:
                 "statute": CITATIONS["credit_balance"],
             })
 
-        # 8. FQHC (Federally Qualified Health Center) Sliding Fee Check
-        if any(k in provider_name.lower() for k in ["comprehensive health", "community health", "fqhc", "family health center"]):
+        # 8. FQHC (Federally Qualified Health Center) & IRS 501(r) Nonprofit Registry Check
+        elig = eligibility_registry.lookup(
+            provider_name,
+            npi=bill_data.get("provider_npi") or bill_data.get("npi"),
+            ein=bill_data.get("provider_ein") or bill_data.get("ein"),
+        )
+        keyword_fqhc = any(k in provider_name.lower() for k in ["comprehensive health", "community health", "fqhc", "family health center"])
+        if elig["is_fqhc"] or keyword_fqhc:
+            fqhc_conf = "high" if elig["fqhc_verified"] else "needs_review"
+            fqhc_source = elig["fqhc_source"] or "Provider name classification"
             issues.append({
                 "id": "ISSUE-FQHC-SLIDING-SCALE",
                 "type": "fqhc_sliding_fee_audit",
                 "severity": "high",
-                "confidence": "needs_review",
-                "title": "Possible FQHC Sliding Fee Review",
-                "description": f"{provider_name} may be a Federally Qualified Health Center (FQHC). FQHCs generally must offer a sliding fee discount based on income.",
+                "confidence": fqhc_conf,
+                "title": "FQHC Sliding Fee Discount Audit" if elig["fqhc_verified"] else "Possible FQHC Sliding Fee Review",
+                "description": f"{provider_name} is {'a verified' if elig['fqhc_verified'] else 'likely a'} Federally Qualified Health Center (FQHC). FQHCs must offer a sliding fee discount based on income.",
                 "disputed_amount": patient_due * FQHC_DISPUTED_SHARE,
                 "recommendation": "Ask whether the sliding fee discount was applied to this account.",
                 "remedy": "Re-adjudicate all line items under the FQHC Sliding Fee Discount Schedule.",
+                "source": fqhc_source,
                 "statute": CITATIONS["fqhc"],
             })
             flagged_amount += (patient_due * FQHC_DISPUTED_SHARE)
 
-        # 9. ACA Preventive Care Free Coverage Check (Affordable Care Act § 2713)
+        # 9. ACA Preventive Care Free Coverage Check (Affordable Care Act § 2713 + USPSTF A/B CPTs)
         for idx, item in enumerate(line_items):
             desc = (item.get("description") or "").lower()
-            cpt = str(item.get("cpt_code") or "").strip()
+            cpt, _ = split_code_and_modifiers(str(item.get("cpt_code") or ""))
             charge = float(item.get("charge_amount", 0) or 0)
-            if any(term in desc for term in ["preventive", "preventative", "vaccine", "immunization", "wellness", "hepatitis b", "chlamydia", "syphilis", "hiv"]) and charge > 0:
+            is_uspstf_code = cpt in USPSTF_PREVENTIVE_CODES
+            is_preventive_kw = any(term in desc for term in ["preventive", "preventative", "vaccine", "immunization", "wellness", "hepatitis b", "chlamydia", "syphilis", "hiv"])
+            if (is_uspstf_code or is_preventive_kw) and charge > 0:
                 issues.append({
                     "id": f"ISSUE-ACA-PREV-{idx}",
                     "type": "aca_preventive_protection",
                     "severity": "medium",
-                    "confidence": "needs_review",
+                    "confidence": "high" if is_uspstf_code else "needs_review",
                     "line_id": item.get("line_id", f"L{idx+1}"),
                     "cpt_code": cpt,
-                    "title": f"Possible Preventive Care Cost Issue: {item.get('description')}",
-                    "description": "Under the ACA, many preventive services and recommended vaccines must be covered with no cost-sharing by non-grandfathered plans.",
+                    "title": f"Preventive Care Cost-Sharing Review: {item.get('description')}" if is_uspstf_code else f"Possible Preventive Care Cost Issue: {item.get('description')}",
+                    "description": "Under ACA § 2713 and USPSTF Grade A/B guidelines, recommended preventive services and vaccines must be covered with $0 cost-sharing by non-grandfathered plans.",
                     "disputed_amount": charge * 0.5,
                     "recommendation": "Ask whether this preventive service was billed with the correct preventive diagnosis code.",
+                    "source": "USPSTF Grade A/B Preventive Code List" if is_uspstf_code else "Preventive service keyword check",
                     "statute": CITATIONS["aca_preventive"],
                 })
+
+        # 9b. Insurer EOB vs. Hospital Bill Cross-Reconciliation
+        if effective_eob:
+            eob_issues = reconcile_bill_with_eob(bill_data, effective_eob, CITATIONS)
+            for eob_iss in eob_issues:
+                issues.append(eob_iss)
+                flagged_amount += float(eob_iss.get("disputed_amount") or 0)
 
         # 10. Charity Care / 501(r) Check
         fpl_percentage = None
