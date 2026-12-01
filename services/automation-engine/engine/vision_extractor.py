@@ -30,24 +30,103 @@ EXTRACTION_SEED = int(os.getenv("ENGINE_EXTRACTION_SEED", "20261124"))
 
 VISION_TIMEOUT_SECONDS = float(os.getenv("VISION_TIMEOUT_SECONDS", "90"))
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+CHUNK_PAGE_SIZE = int(os.getenv("VISION_CHUNK_PAGE_SIZE", "5"))
+
+# Strict JSON Schema enforced via OpenRouter `response_format: {"type": "json_schema"}`.
+EXTRACTION_JSON_SCHEMA: Dict[str, Any] = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "medical_bill_extraction",
+        "strict": True,
+        "schema": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "provider_name": {"type": "string"},
+                "provider_address": {"type": "string"},
+                "provider_phone": {"type": "string"},
+                "provider_email": {"type": "string"},
+                "patient_name": {"type": "string"},
+                "patient_address": {"type": "string"},
+                "account_number": {"type": "string"},
+                "statement_date": {"type": "string"},
+                "date_of_service": {"type": "string"},
+                "is_itemized": {"type": "boolean"},
+                "total_billed": {"type": "number"},
+                "insurance_paid": {"type": "number"},
+                "patient_due": {"type": "number"},
+                "notes": {"type": "string"},
+                "line_items": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "properties": {
+                            "line_id": {"type": "string"},
+                            "date": {"type": "string"},
+                            "cpt_code": {"type": "string"},
+                            "revenue_code": {"type": "string"},
+                            "description": {"type": "string"},
+                            "quantity": {"type": "number"},
+                            "charge_amount": {"type": "number"},
+                            "category": {"type": "string"},
+                        },
+                        "required": [
+                            "line_id",
+                            "date",
+                            "cpt_code",
+                            "revenue_code",
+                            "description",
+                            "quantity",
+                            "charge_amount",
+                            "category",
+                        ],
+                    },
+                },
+            },
+            "required": [
+                "provider_name",
+                "provider_address",
+                "provider_phone",
+                "provider_email",
+                "patient_name",
+                "patient_address",
+                "account_number",
+                "statement_date",
+                "date_of_service",
+                "is_itemized",
+                "total_billed",
+                "insurance_paid",
+                "patient_due",
+                "notes",
+                "line_items",
+            ],
+        },
+    },
+}
 
 EXTRACTION_SYSTEM_PROMPT = """You are an expert US Medical Billing Auditor and Multimodal Document AI.
-Your job is to examine images or documents of hospital, clinic, or physician medical bills and extract complete, structured data with maximum accuracy.
+Your job is to examine images or documents of hospital, clinic, or physician medical bills and extract complete, verbatim structured data with maximum accuracy so downstream billing audit rules can detect every overcharge, duplicate, unbundled supply, upcode, and statutory protection.
 
-Always extract:
-1. Provider Details: Provider/Hospital/Clinic name, address, billing phone, and billing email or dispute address.
-2. Patient & Statement Details: Patient name, the patient's or guarantor's mailing address as printed on the statement, account or invoice number, statement date, date(s) of service.
-3. Classification: Determine whether the bill is an 'itemized bill' (contains line-by-line procedures and individual amounts) or a 'summary bill' (only aggregated departmental sums like 'Lab: $500').
-4. Financials: Total billed charge, insurance adjustments/payments, and final patient balance due.
-5. Itemized Line Items: For every line item, extract:
-   - line_id (e.g. L1, L2)
-   - date (Date of service)
-   - cpt_code (5-digit CPT or HCPCS code if present, else empty string)
-   - revenue_code (3 or 4-digit revenue code if present, e.g. 0250, 0450)
-   - description (Exact description of procedure, test, drug, or supply)
-   - quantity (Number of units, default 1)
-   - charge_amount (Billed dollar amount as a float)
-   - category (e.g., Pharmacy, Emergency, Radiology, Laboratory, Surgery, Facility Fee, Supplies)
+Strict Extraction Rules:
+1. Provider Details: Provider/Hospital/Clinic name, full mailing/billing address, billing phone, and billing email or dispute address (leave empty string "" if not printed—never invent).
+2. Patient & Statement Details: Patient name, patient/guarantor mailing address as printed, account or invoice number, statement date, and date(s) of service (format all dates as YYYY-MM-DD when possible).
+3. Classification: Set "is_itemized": true ONLY if the bill lists individual procedures/services with per-line charges; set false if it only shows departmental summary totals (e.g. "Lab: $500").
+4. Financials: Extract exact total_billed (gross charges), insurance_paid (insurer payments + contractual adjustments if shown), and patient_due (final balance demanded from patient). Never confuse total_billed with patient_due.
+5. Itemized Line Items — CRITICAL:
+   - Extract EVERY SINGLE line item across EVERY page without skipping, merging, or summarizing any row (including $0.01/informational CPT codes, labs, supplies, pharmacy, vitals, adjustments, and charges).
+   - NEVER deduplicate or collapse identical rows: if the same CPT code, procedure, or supply appears twice on the same date/visit, output BOTH rows as separate entries in line_items so the audit engine can flag the duplicate charge.
+   - If a statement prints the service date only on the first row of a visit block, carry that exact YYYY-MM-DD date forward onto every line item in that same visit.
+   - For every line item, extract:
+     - line_id (sequential: L1, L2, L3, ...)
+     - date (YYYY-MM-DD date of service)
+     - cpt_code (exact 5-character CPT or HCPCS code if present, else "")
+     - revenue_code (3 or 4-digit revenue code if present, e.g. 0250, 0450, else "")
+     - description (exact printed description of procedure, test, drug, or supply)
+     - quantity (exact billed units as a number, default 1)
+     - charge_amount (exact billed dollar amount as a float)
+     - category (e.g., Pharmacy, Emergency, Radiology, Laboratory, Surgery, Office Visit, Behavioral Health, Facility Fee, Supplies)
+6. Audit Notes ("notes"): Explicitly note any billing/clinical signals printed on the document that affect statutory audits—such as out-of-network status, emergency visit, minor/non-emergent diagnosis, credit/overpayment balance, sliding fee / FQHC notice, surgery/operating room, or preventive/wellness care.
 
 Respond ONLY with a valid JSON object matching this structure:
 {
@@ -64,7 +143,7 @@ Respond ONLY with a valid JSON object matching this structure:
   "total_billed": 0.0,
   "insurance_paid": 0.0,
   "patient_due": 0.0,
-  "notes": "Brief summary of clinical encounter or notable charges",
+  "notes": "Brief summary of clinical encounter, billing flags, credits, or notable charges",
   "line_items": [
     {
       "line_id": "L1",
@@ -97,21 +176,29 @@ class VisionExtractor:
         b64_images = []
 
         if fn_lower.endswith(".pdf"):
-            # Try reading PDF pages. If text layer exists, we can extract text or convert page images
+            # Read up to 20 pages so multi-page itemized bills are not truncated.
             reader = pypdf.PdfReader(io.BytesIO(file_bytes))
-            # Extract images embedded in first 3 pages
-            for page_idx, page in enumerate(reader.pages[:3]):
-                images = page.images
+            pages = reader.pages[:20]
+
+            # Prefer the PDF text layer when meaningful text is present: a
+            # text-based statement often embeds a tiny hospital logo image on
+            # page 1, and grabbing that logo instead of the text would drop the
+            # entire bill.
+            full_text = "\n".join([page.extract_text() or "" for page in pages]).strip()
+            if len(full_text) >= 80:
+                return [("text", full_text)]
+
+            # Scanned PDF without a usable text layer: extract the largest
+            # embedded image per page so logos do not crowd out the page scan.
+            for page in pages:
+                images = list(page.images or [])
                 if images:
-                    for img in images:
-                        b64 = base64.b64encode(img.data).decode("utf-8")
-                        mime = "image/png" if img.name.endswith(".png") else "image/jpeg"
-                        b64_images.append(f"data:{mime};base64,{b64}")
-                        break
-            
-            # If no embedded images found, check if plain text is extractable
-            if not b64_images:
-                full_text = "\n".join([page.extract_text() or "" for page in reader.pages[:3]])
+                    largest = max(images, key=lambda im: len(im.data or b""))
+                    b64 = base64.b64encode(largest.data).decode("utf-8")
+                    mime = "image/png" if largest.name.lower().endswith(".png") else "image/jpeg"
+                    b64_images.append(f"data:{mime};base64,{b64}")
+
+            if not b64_images and full_text:
                 return [("text", full_text)]
         else:
             # Direct image file (PNG, JPG, WebP)
@@ -173,17 +260,22 @@ class VisionExtractor:
         if not processed:
             return ""
 
-        # A PDF with a text layer comes back as [("text", ...)] already
-        # transcribed -- exact, free, and better than asking a model to read
-        # a picture of it.
-        if len(processed) == 1 and isinstance(processed[0], tuple) and processed[0][0] == "text":
-            return (processed[0][1] or "").strip()
+        text_parts = [item[1].strip() for item in processed if isinstance(item, tuple) and item[0] == "text" and (item[1] or "").strip()]
+        image_parts = [item for item in processed if isinstance(item, str) and item.startswith("data:image")]
+
+        # Text-only PDF(s): already transcribed -- exact, free, and better than
+        # asking a model to read a picture of it.
+        if text_parts and not image_parts:
+            return "\n\n".join(text_parts)
+
+        if not image_parts:
+            return ""
 
         user_content: list[Dict[str, Any]] = [
             {
                 "type": "text",
                 "text": (
-                    f"This is a {len(processed)}-page letter or document from a hospital billing "
+                    f"This is a {len(image_parts)}-page letter or document from a hospital billing "
                     "department. Transcribe every word of it to plain text, in reading order, "
                     "including any amounts, dates, account numbers and reference codes exactly as "
                     "printed. Do not summarise, interpret, correct or add anything. If a passage "
@@ -191,9 +283,13 @@ class VisionExtractor:
                 ),
             }
         ]
-        for img in processed:
-            if isinstance(img, str) and img.startswith("data:image"):
-                user_content.append({"type": "image_url", "image_url": {"url": img}})
+        if text_parts:
+            user_content.append({
+                "type": "text",
+                "text": "Additional text pages already extracted:\n\n" + "\n\n".join(text_parts),
+            })
+        for img in image_parts:
+            user_content.append({"type": "image_url", "image_url": {"url": img}})
 
         headers = {
             "Authorization": f"Bearer {self.api_key}",
@@ -283,9 +379,112 @@ class VisionExtractor:
         )
         return has_items or has_total
 
+    @staticmethod
+    def verify_extraction_math(data: Dict[str, Any]) -> Dict[str, Any]:
+        """Checks whether extracted line items reconcile with total_billed and patient_due."""
+        items = data.get("line_items") or []
+        line_sum = round(sum(float(i.get("charge_amount") or 0) for i in items if isinstance(i, dict)), 2)
+        total_billed = round(float(data.get("total_billed") or 0), 2)
+        insurance_paid = round(float(data.get("insurance_paid") or 0), 2)
+        patient_due = round(float(data.get("patient_due") or 0), 2)
+
+        line_delta = round(abs(line_sum - total_billed), 2) if total_billed > 0 else 0.0
+        line_tolerance = max(5.0, round(total_billed * 0.05, 2))
+        line_items_match = (not items) or (total_billed <= 0) or (line_delta <= line_tolerance)
+
+        balance_expected = round(max(0.0, total_billed - insurance_paid), 2)
+        balance_delta = round(abs(balance_expected - patient_due), 2) if (total_billed > 0 and insurance_paid > 0) else 0.0
+        return {
+            "line_sum": line_sum,
+            "total_billed": total_billed,
+            "line_delta": line_delta,
+            "line_items_match": line_items_match,
+            "balance_delta": balance_delta,
+            "passed": line_items_match,
+        }
+
+    @staticmethod
+    def _merge_chunk_results(chunks: list[Dict[str, Any]]) -> Dict[str, Any]:
+        """Merges multi-page extraction chunks into one unified bill record."""
+        merged: Dict[str, Any] = {}
+        all_items: list[Dict[str, Any]] = []
+        notes_parts: list[str] = []
+        for chunk in chunks:
+            for field in (
+                "provider_name", "provider_address", "provider_phone", "provider_email",
+                "patient_name", "patient_address", "account_number", "statement_date", "date_of_service",
+            ):
+                if not merged.get(field) and chunk.get(field):
+                    merged[field] = chunk[field]
+            for num_field in ("total_billed", "insurance_paid", "patient_due"):
+                val = float(chunk.get(num_field) or 0)
+                if val > float(merged.get(num_field) or 0):
+                    merged[num_field] = val
+            if chunk.get("is_itemized"):
+                merged["is_itemized"] = True
+            if chunk.get("notes"):
+                note = str(chunk["notes"]).strip()
+                if note and note not in notes_parts:
+                    notes_parts.append(note)
+            for item in chunk.get("line_items") or []:
+                if isinstance(item, dict):
+                    all_items.append(dict(item))
+            if not merged.get("read_by_model") and chunk.get("read_by_model"):
+                merged["read_by_model"] = chunk["read_by_model"]
+
+        for idx, item in enumerate(all_items, start=1):
+            item["line_id"] = f"L{idx}"
+        merged.setdefault("total_billed", 0.0)
+        merged.setdefault("insurance_paid", 0.0)
+        merged.setdefault("patient_due", 0.0)
+        merged.setdefault("is_itemized", len(all_items) > 0)
+        merged["line_items"] = all_items
+        merged["notes"] = " ".join(notes_parts)
+        return merged
+
+    async def _invoke_extraction_messages(
+        self,
+        client: httpx.AsyncClient,
+        headers: Dict[str, str],
+        messages: list[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Runs extraction with strict JSON schema + model fallback chain."""
+        models = [VISION_MODEL, FALLBACK_VISION_MODEL, VISION_MODEL]
+        last_error: Exception = RuntimeError("no vision model was tried")
+        for attempt, model in enumerate(models):
+            payload: Dict[str, Any] = {
+                "model": model,
+                "messages": messages,
+                "temperature": 0,
+                "seed": EXTRACTION_SEED,
+                "max_tokens": 16000,
+                "response_format": EXTRACTION_JSON_SCHEMA,
+            }
+            try:
+                resp = await client.post(OPENROUTER_URL, headers=headers, json=payload)
+                # Some providers/models do not support strict json_schema; retry once without response_format.
+                if resp.status_code == 400 and "response_format" in resp.text.lower():
+                    payload.pop("response_format", None)
+                    resp = await client.post(OPENROUTER_URL, headers=headers, json=payload)
+                if resp.status_code != 200:
+                    raise RuntimeError(f"OpenRouter API error (HTTP {resp.status_code}): {resp.text[:300]}")
+                raw_content = resp.json()["choices"][0]["message"]["content"]
+                candidate = self._parse_model_json(raw_content)
+                if not self._looks_like_a_bill(candidate):
+                    raise ValueError("the reading contained no charges and no total")
+                candidate["read_by_model"] = model
+                return candidate
+            except Exception as err:  # noqa: BLE001 -- try the next model
+                last_error = err
+                if attempt < len(models) - 1:
+                    await asyncio.sleep(min(2.0 * (attempt + 1), 5.0))
+        raise RuntimeError(f"The bill could not be read after {len(models)} attempts: {last_error}")
+
     async def extract_bill_multi(self, files_data: list[tuple[bytes, str]]) -> Dict[str, Any]:
         """
         Extracts structured medical bill metadata using multimodal AI (Gemini 2.5 Flash / Qwen 2.5 VL).
+        Uses strict JSON schema outputs, chunks long image bills (>5 pages), and runs a
+        math self-verification retry pass when line-item sums disagree with total_billed.
         """
         if not self.api_key:
             raise ValueError("OPENROUTER_API_KEY is not configured in .env")
@@ -294,36 +493,8 @@ class VisionExtractor:
         if not processed:
             raise ValueError("Could not extract readable images or content from uploaded file(s).")
 
-        messages = [
-            {"role": "system", "content": EXTRACTION_SYSTEM_PROMPT}
-        ]
-
-        # Check if first is text fallback
-        if len(processed) == 1 and isinstance(processed[0], tuple) and processed[0][0] == "text":
-            pdf_text = processed[0][1]
-            messages.append({
-                "role": "user",
-                "content": f"Extract all medical bill data from this document text into the required JSON schema:\n\n{pdf_text}"
-            })
-        else:
-            # Build multimodal prompt with all image pages
-            user_content = [
-                {
-                    "type": "text",
-                    "text": f"This medical bill contains {len(processed)} page(s). Carefully parse ALL pages. Extract all provider info, patient info, and every individual line item with CPT codes, descriptions, quantities, and charge amounts across all pages into the requested JSON schema."
-                }
-            ]
-            for img in processed:
-                if isinstance(img, str) and img.startswith("data:image"):
-                    user_content.append({
-                        "type": "image_url",
-                        "image_url": {"url": img}
-                    })
-            
-            messages.append({
-                "role": "user",
-                "content": user_content
-            })
+        text_parts = [item[1].strip() for item in processed if isinstance(item, tuple) and item[0] == "text" and (item[1] or "").strip()]
+        image_parts = [item for item in processed if isinstance(item, str) and item.startswith("data:image")]
 
         headers = {
             "Authorization": f"Bearer {self.api_key}",
@@ -332,59 +503,99 @@ class VisionExtractor:
             "X-Title": "BillFixr AI Negotiator"
         }
 
-        payload = {
-            "model": VISION_MODEL,
-            "messages": messages,
-            # Zero, not 0.1. This is a transcription of a document, so
-            # there is nothing here worth sampling for. At 0.1 the same
-            # bill read twice produced two different sets of line items,
-            # and because the audit is pure rules over those items, two
-            # different sets of findings followed -- reported from a real
-            # run where one upload found a duplicate 96127 and the other
-            # found two global-surgery overlaps on the same document.
-            "temperature": 0,
-            # Same request, same reading, where the provider honours it.
-            # Not every one does, so this narrows the variance rather than
-            # removing it.
-            "seed": EXTRACTION_SEED,
-            "max_tokens": 8000
-        }
-
-        # A reading is only as reliable as the weakest link, and the weak link
-        # here is a model that sometimes answers HTTP 200 with something that
-        # is not a bill: truncated JSON, prose, or an empty object. The old
-        # code retried only on a transport error or a non-200 status, so those
-        # 200s surfaced as a failed scan for a customer who had already paid.
-        # Each model is tried in turn, and the primary gets a second go after
-        # the fallback, before giving up.
-        models = [VISION_MODEL, FALLBACK_VISION_MODEL, VISION_MODEL]
-        last_error: Exception = RuntimeError("no vision model was tried")
-        parsed_data = None
         async with httpx.AsyncClient(timeout=VISION_TIMEOUT_SECONDS) as client:
-            for attempt, model in enumerate(models):
-                payload["model"] = model
-                try:
-                    resp = await client.post(OPENROUTER_URL, headers=headers, json=payload)
-                    if resp.status_code != 200:
-                        raise RuntimeError(f"OpenRouter API error (HTTP {resp.status_code}): {resp.text[:300]}")
-                    raw_content = resp.json()["choices"][0]["message"]["content"]
-                    candidate = self._parse_model_json(raw_content)
-                    if not self._looks_like_a_bill(candidate):
-                        raise ValueError("the reading contained no charges and no total")
-                    parsed_data = candidate
-                    # Which model actually produced this reading. Two
-                    # readings of one document can still differ when the
-                    # primary fails its sanity check and a different model
-                    # answers instead, and that is worth being able to see
-                    # rather than guess at.
-                    parsed_data["read_by_model"] = model
-                    break
-                except Exception as err:  # noqa: BLE001 -- try the next model
-                    last_error = err
-                    if attempt < len(models) - 1:
-                        await asyncio.sleep(min(2.0 * (attempt + 1), 5.0))
-        if parsed_data is None:
-            raise RuntimeError(f"The bill could not be read after {len(models)} attempts: {last_error}")
+            if len(image_parts) > CHUNK_PAGE_SIZE:
+                # Extract long multi-page image bills in batches of CHUNK_PAGE_SIZE pages
+                # so output tokens never truncate and attention stays sharp across all pages.
+                chunk_results: list[Dict[str, Any]] = []
+                total_pages = len(image_parts)
+                for start in range(0, total_pages, CHUNK_PAGE_SIZE):
+                    batch = image_parts[start : start + CHUNK_PAGE_SIZE]
+                    end = start + len(batch)
+                    batch_content: list[Dict[str, Any]] = [
+                        {
+                            "type": "text",
+                            "text": (
+                                f"These are pages {start + 1} to {end} of a {total_pages}-page medical bill. "
+                                "Extract all provider/patient header details visible on these pages and EVERY "
+                                "individual line item on these pages without skipping or merging any row."
+                            ),
+                        }
+                    ]
+                    if start == 0 and text_parts:
+                        batch_content.append({
+                            "type": "text",
+                            "text": "Additional extracted text:\n\n" + "\n\n".join(text_parts),
+                        })
+                    for img in batch:
+                        batch_content.append({"type": "image_url", "image_url": {"url": img}})
+                    chunk_messages = [
+                        {"role": "system", "content": EXTRACTION_SYSTEM_PROMPT},
+                        {"role": "user", "content": batch_content},
+                    ]
+                    chunk_results.append(await self._invoke_extraction_messages(client, headers, chunk_messages))
+                parsed_data = self._merge_chunk_results(chunk_results)
+            else:
+                messages: list[Dict[str, Any]] = [
+                    {"role": "system", "content": EXTRACTION_SYSTEM_PROMPT}
+                ]
+                if text_parts and not image_parts:
+                    pdf_text = "\n\n".join(text_parts)
+                    messages.append({
+                        "role": "user",
+                        "content": f"Extract all medical bill data from this document text into the required JSON schema:\n\n{pdf_text}"
+                    })
+                else:
+                    user_content: list[Dict[str, Any]] = [
+                        {
+                            "type": "text",
+                            "text": f"This medical bill contains {len(image_parts) + len(text_parts)} page(s)/document(s). Carefully parse ALL pages. Extract all provider info, patient info, and every individual line item with CPT codes, descriptions, quantities, and charge amounts across all pages into the requested JSON schema."
+                        }
+                    ]
+                    if text_parts:
+                        user_content.append({
+                            "type": "text",
+                            "text": "Extracted text from PDF document(s):\n\n" + "\n\n".join(text_parts),
+                        })
+                    for img in image_parts:
+                        user_content.append({
+                            "type": "image_url",
+                            "image_url": {"url": img}
+                        })
+                    messages.append({"role": "user", "content": user_content})
+
+                parsed_data = await self._invoke_extraction_messages(client, headers, messages)
+
+                # Math self-verification retry pass: if itemized line items disagree with
+                # total_billed by more than max($5, 5%), ask the model once to reconcile
+                # missing or misread rows and keep whichever reading reconciles closer.
+                math_check = self.verify_extraction_math(parsed_data)
+                if parsed_data.get("is_itemized") and not math_check["passed"]:
+                    retry_messages = messages + [
+                        {"role": "assistant", "content": json.dumps(parsed_data)},
+                        {
+                            "role": "user",
+                            "content": (
+                                f"Math verification found a discrepancy: the extracted line items sum to "
+                                f"${math_check['line_sum']:,.2f}, but total_billed is ${math_check['total_billed']:,.2f} "
+                                f"(difference of ${math_check['line_delta']:,.2f}). Re-check every page carefully "
+                                "for any missed line items, duplicate rows you collapsed, or misread dollar amounts, "
+                                "and return the complete corrected JSON."
+                            ),
+                        },
+                    ]
+                    try:
+                        retried = await self._invoke_extraction_messages(client, headers, retry_messages)
+                        retry_check = self.verify_extraction_math(retried)
+                        if retry_check["line_delta"] < math_check["line_delta"]:
+                            parsed_data = retried
+                            math_check = retry_check
+                    except Exception:
+                        pass
+                parsed_data["math_verification"] = math_check
+
+        if "math_verification" not in parsed_data:
+            parsed_data["math_verification"] = self.verify_extraction_math(parsed_data)
 
         if not parsed_data.get("id"):
             parsed_data["id"] = f"bill-real-{len(files_data)}p"
