@@ -371,6 +371,7 @@ describe("POST /api/dev/process-with-ai", () => {
       ok: true,
       errorsDetected: 1,
       savingsFound: 100,
+      lineItems: [],
       // Reported so the screen can say how many are left without a
       // refetch. The full allowance here: this was a first scan, not a
       // re-scan, so nothing has been spent.

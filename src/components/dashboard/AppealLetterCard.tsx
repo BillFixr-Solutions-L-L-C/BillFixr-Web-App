@@ -26,7 +26,7 @@ export default function AppealLetterCard({ letter }: { letter: AppealLetterData 
     letter.sentAt && letter.providerEmail ? { email: letter.providerEmail, at: letter.sentAt } : null,
   );
   const [sendOpen, setSendOpen] = useState(false);
-  const [providerEmail, setProviderEmail] = useState("");
+  const [providerEmail, setProviderEmail] = useState(letter.providerEmail ?? "");
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
