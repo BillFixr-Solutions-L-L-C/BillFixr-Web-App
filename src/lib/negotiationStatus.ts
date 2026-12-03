@@ -1,6 +1,7 @@
 import type { AutomationNegotiation, AutomationNegotiationStatus } from "@/types/automation-engine";
 import type { Language } from "@/lib/language";
 import { SUMMARIES_ES } from "@/lib/negotiationStatus.es";
+import { MAX_FOLLOW_UPS } from "@/lib/followUpSchedule";
 
 // Turns the engine's status into something a customer can read.
 //
@@ -254,7 +255,10 @@ export function clientNotices(negotiation: Pick<AutomationNegotiation, "messages
 }
 
 /** How many follow-ups the engine sends before a case may be given up on. */
-export const REQUIRED_FOLLOW_UPS = 3;
+// The whole chase sequence, so "have we finished chasing" is one fact
+// rather than a number repeated in three files. Two follow-ups, 72 hours
+// and then four days -- see src/lib/followUpCadence.ts.
+export const REQUIRED_FOLLOW_UPS = MAX_FOLLOW_UPS;
 
 export type NoResponseCloseCheck =
   | { closable: true; followUpsSent: number }

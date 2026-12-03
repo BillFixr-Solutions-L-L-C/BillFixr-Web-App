@@ -2,7 +2,10 @@ import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { syncCaseFromNegotiation } from "@/lib/caseStatusSync";
 import { getNegotiation, syncEngineInbox, tickFollowUpCadence } from "@/lib/automation-engine";
-import { followUpDecision } from "@/lib/followUpCadence";
+import { FORCE_COMPLETE_AFTER_HOURS, followUpDecision } from "@/lib/followUpCadence";
+import { canCloseForNoResponse } from "@/lib/negotiationStatus";
+import { isCaseCompleted } from "@/lib/caseStatus";
+import { closeCaseForNoResponse } from "@/lib/closeNoResponse";
 import { isBackendConfigured } from "@/lib/aiStack";
 import { withEngineRetry } from "@/lib/engineRetry";
 import { notifyAdmins } from "@/lib/adminNotifications";
@@ -39,6 +42,26 @@ function budgetMs(): number {
 // Enough left to be worth starting a case: one read, and one retry of it.
 function perCaseMs(): number {
   return Number(process.env.CRON_SWEEP_PER_CASE_MS ?? 40_000);
+}
+
+// A provider gets the final gap to answer the LAST chase before the case
+// is completed. Without this the second follow-up and the closure would
+// land in the same sweep: we would write "we followed up twice" to a
+// hospital and close the case minutes later, having given them no time to
+// reply to the second letter at all.
+function quietLongEnough(
+  negotiation: { messages?: { direction?: string; created_at: string }[] | null },
+  now: Date = new Date(),
+): boolean {
+  const outbound = (negotiation.messages ?? []).filter((m) => m?.direction === "OUTBOUND");
+  if (outbound.length === 0) return false;
+  const latest = outbound.reduce((newest, message) => {
+    const at = Date.parse(message.created_at);
+    return Number.isFinite(at) && at > newest ? at : newest;
+  }, Number.NEGATIVE_INFINITY);
+  // An unreadable date is not a reason to end someone's case.
+  if (!Number.isFinite(latest)) return false;
+  return (now.getTime() - latest) / 3_600_000 >= FORCE_COMPLETE_AFTER_HOURS;
 }
 
 export async function GET(request: Request) {
@@ -97,6 +120,7 @@ export async function GET(request: Request) {
   let advanced = 0;
   let followedUp = 0;
   let heldForReview = 0;
+  let completed = 0;
   let deferred = 0;
   const failures: string[] = [];
 
@@ -127,10 +151,40 @@ export async function GET(request: Request) {
         continue;
       }
 
-      // The 72-hour follow-up. The engine's tick endpoint does not check the
+      // The follow-up. The engine's tick endpoint does not check the
       // clock -- only its internal autopilot loop does -- so the gap is
       // decided here or not at all. See src/lib/followUpCadence.ts.
       const decision = followUpDecision(negotiation);
+
+      // The ending, when the chases are done and nobody answered.
+      //
+      // Until now this waited on an admin pressing a button, so a case the
+      // provider simply ignored -- a normal outcome, not an error -- sat at
+      // `awaiting_response` forever while the customer was told we were
+      // chasing. Asked for on 2026-12-03: complete it automatically, and
+      // leave the admin button in place for finishing one early.
+      //
+      // Deliberately after the sync above, so a reply that arrived since
+      // the last run is seen first and this never closes a case that was
+      // in fact answered. canCloseForNoResponse re-checks that anyway.
+      if (!decision.due && decision.reason === "follow_ups_exhausted") {
+        const check = canCloseForNoResponse(negotiation, caseRow.status, isCaseCompleted);
+        if (check.closable && quietLongEnough(negotiation)) {
+          const outcome = await closeCaseForNoResponse(
+            admin,
+            {
+              id: caseRow.id,
+              user_id: caseRow.user_id as string,
+              status: caseRow.status as string,
+              negotiation_id: caseRow.negotiation_id as string,
+            },
+            `No reply after ${check.followUpsSent} follow-ups.`,
+          );
+          if (outcome.closed) completed += 1;
+        }
+        continue;
+      }
+
       if (decision.due) {
         const ticked = await withEngineRetry(
           () => tickFollowUpCadence(caseRow.negotiation_id as string),
@@ -174,6 +228,7 @@ export async function GET(request: Request) {
     advanced,
     followedUp,
     heldForReview,
+    completed,
     inboxMessages,
     inboxError,
     failed: failures.length,

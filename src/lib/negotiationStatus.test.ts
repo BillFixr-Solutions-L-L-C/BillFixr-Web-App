@@ -6,6 +6,7 @@ import {
   describeNegotiationStatus,
   patientBalance,
   providerHasResponded,
+  REQUIRED_FOLLOW_UPS,
 } from "./negotiationStatus";
 import { isCaseCompleted } from "./caseStatus";
 import type { AutomationNegotiationStatus } from "@/types/automation-engine";
@@ -154,22 +155,35 @@ describe("clientNotices", () => {
 // One rule, used by the admin screen to decide whether to offer the
 // button and by the route to enforce it. The engine applies no guard of
 // its own: POST /no-response/close closes whatever it is handed.
+//
+// Counted from REQUIRED_FOLLOW_UPS rather than written as 3, which is what
+// these fixtures said until the schedule became two chases on 2026-12-03
+// and this file was the one place left asserting the old number. The
+// literal values are pinned in followUpCadence.test.ts, where the schedule
+// is declared -- so deriving here tests the rule ("complete" vs "still
+// running") without also re-stating a number that lives elsewhere.
 describe("canCloseForNoResponse", () => {
-  const silent = { status: "DISPATCHED" as const, cadence_step: 3 };
+  const silent = { status: "DISPATCHED" as const, cadence_step: REQUIRED_FOLLOW_UPS };
 
-  it("allows a close once all three follow-ups have gone unanswered", () => {
+  it("allows a close once every follow-up has gone unanswered", () => {
     expect(canCloseForNoResponse(silent, "awaiting_response", isCaseCompleted)).toEqual({
       closable: true,
-      followUpsSent: 3,
+      followUpsSent: REQUIRED_FOLLOW_UPS,
     });
   });
 
   it("refuses while the sequence is still running", () => {
     // Giving up on a provider that was merely slow.
-    expect(canCloseForNoResponse({ ...silent, cadence_step: 2 }, "awaiting_response", isCaseCompleted)).toEqual({
+    expect(
+      canCloseForNoResponse(
+        { ...silent, cadence_step: REQUIRED_FOLLOW_UPS - 1 },
+        "awaiting_response",
+        isCaseCompleted,
+      ),
+    ).toEqual({
       closable: false,
       reason: "follow_ups_incomplete",
-      followUpsSent: 2,
+      followUpsSent: REQUIRED_FOLLOW_UPS - 1,
     });
   });
 
@@ -177,7 +191,7 @@ describe("canCloseForNoResponse", () => {
     // Closing one of these would tell the customer they were ignored
     // when they were not.
     for (const status of ["REPLY_RECEIVED", "COUNTER_OFFER_RECEIVED", "HOSPITAL_ACCEPTED", "SETTLEMENT_AGREED"] as const) {
-      expect(canCloseForNoResponse({ status, cadence_step: 3 }, "awaiting_response", isCaseCompleted)).toMatchObject({
+      expect(canCloseForNoResponse({ status, cadence_step: REQUIRED_FOLLOW_UPS }, "awaiting_response", isCaseCompleted)).toMatchObject({
         closable: false,
         reason: "provider_responded",
       });
@@ -190,7 +204,11 @@ describe("canCloseForNoResponse", () => {
       reason: "already_finished",
     });
     expect(
-      canCloseForNoResponse({ status: "CLOSED_NO_RESPONSE", cadence_step: 3 }, "awaiting_response", isCaseCompleted),
+      canCloseForNoResponse(
+        { status: "CLOSED_NO_RESPONSE", cadence_step: REQUIRED_FOLLOW_UPS },
+        "awaiting_response",
+        isCaseCompleted,
+      ),
     ).toMatchObject({ closable: false, reason: "already_finished" });
   });
 

@@ -1,7 +1,16 @@
 import { providerHasResponded } from "@/lib/negotiationStatus";
 import type { AutomationNegotiation } from "@/types/automation-engine";
+import { MAX_FOLLOW_UPS, gapHoursAfter } from "@/lib/followUpSchedule";
 
-// Decides whether a negotiation is due its next 72-hour follow-up.
+// Re-exported so callers keep importing the cadence from one place.
+export {
+  FOLLOW_UP_GAP_HOURS,
+  FORCE_COMPLETE_AFTER_HOURS,
+  MAX_FOLLOW_UPS,
+  gapHoursAfter,
+} from "@/lib/followUpSchedule";
+
+// Decides whether a negotiation is due its next follow-up.
 //
 // Why this lives here and not in the engine: the engine has two halves and
 // only one of them checks the clock.
@@ -21,9 +30,6 @@ import type { AutomationNegotiation } from "@/types/automation-engine";
 // Render's free tier spins the service down after ~15 minutes idle. They die
 // with it. A "72-hour follow-up" therefore fires whenever the engine next
 // happens to be awake, which is whenever something calls it.
-
-export const CADENCE_HOURS = 72;
-export const MAX_FOLLOW_UPS = 3;
 
 export type CadenceDecision =
   | { due: true; nextStep: number }
@@ -85,7 +91,7 @@ export function followUpDecision(
   }
 
   const hoursSinceLastSend = Math.floor((now.getTime() - latest) / 3_600_000);
-  if (hoursSinceLastSend < CADENCE_HOURS) {
+  if (hoursSinceLastSend < gapHoursAfter(sent)) {
     return { due: false, reason: "too_soon", hoursSinceLastSend };
   }
 

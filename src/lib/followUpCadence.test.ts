@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { CADENCE_HOURS, MAX_FOLLOW_UPS, followUpDecision } from "@/lib/followUpCadence";
+import { FOLLOW_UP_GAP_HOURS, MAX_FOLLOW_UPS, followUpDecision, gapHoursAfter } from "@/lib/followUpCadence";
 import type { AutomationMessage, AutomationNegotiation } from "@/types/automation-engine";
 
 const NOW = new Date("2026-11-10T12:00:00Z");
@@ -43,10 +43,11 @@ describe("followUpDecision", () => {
   });
 
   it("counts the next step from the follow-ups already sent", () => {
-    expect(followUpDecision(negotiation({ cadence_step: 2 }), NOW)).toEqual({
-      due: true,
-      nextStep: 3,
-    });
+    // The default fixture's message is 80 hours old, which clears the first
+    // gap but not the second -- so this one supplies its own.
+    expect(
+      followUpDecision(negotiation({ cadence_step: 1, messages: [outbound(hoursAgo(100))] }), NOW),
+    ).toEqual({ due: true, nextStep: 2 });
   });
 
   it("is not due before the gap has elapsed", () => {
@@ -60,7 +61,7 @@ describe("followUpDecision", () => {
   });
 
   it("is due exactly on the boundary", () => {
-    expect(followUpDecision(negotiation({ messages: [outbound(hoursAgo(CADENCE_HOURS))] }), NOW))
+    expect(followUpDecision(negotiation({ messages: [outbound(hoursAgo(FOLLOW_UP_GAP_HOURS[0]))] }), NOW))
       .toEqual({ due: true, nextStep: 1 });
   });
 
@@ -74,7 +75,7 @@ describe("followUpDecision", () => {
     ).toEqual({ due: false, reason: "provider_responded" });
   });
 
-  it("stops after the third follow-up", () => {
+  it("stops once the schedule is exhausted", () => {
     expect(followUpDecision(negotiation({ cadence_step: MAX_FOLLOW_UPS }), NOW)).toEqual({
       due: false,
       reason: "follow_ups_exhausted",
@@ -139,5 +140,37 @@ describe("followUpDecision", () => {
   it("survives a null message in the list", () => {
     const messages = [null as unknown as AutomationMessage, outbound(hoursAgo(90))];
     expect(followUpDecision(negotiation({ messages }), NOW)).toEqual({ due: true, nextStep: 1 });
+  });
+});
+
+// --- the schedule itself ---------------------------------------------
+//
+// 72 hours and then four days, two chases, asked for on 2026-12-03. It
+// used to be 72 hours repeated three times.
+
+describe("the chase schedule", () => {
+  it("waits 72 hours before the first chase and four days before the second", () => {
+    expect(FOLLOW_UP_GAP_HOURS).toEqual([72, 96]);
+    expect(gapHoursAfter(0)).toBe(72);
+    expect(gapHoursAfter(1)).toBe(96);
+  });
+
+  it("is two chases, not three", () => {
+    expect(MAX_FOLLOW_UPS).toBe(2);
+  });
+
+  it("does not chase again three days after the first chase", () => {
+    // The regression a single gap would reintroduce: at 72 hours past the
+    // FIRST follow-up the second is not yet owed, because its gap is four
+    // days.
+    expect(
+      followUpDecision(negotiation({ cadence_step: 1, messages: [outbound(hoursAgo(72))] }), NOW),
+    ).toEqual({ due: false, reason: "too_soon", hoursSinceLastSend: 72 });
+  });
+
+  it("chases a second time once the four days are up", () => {
+    expect(
+      followUpDecision(negotiation({ cadence_step: 1, messages: [outbound(hoursAgo(96))] }), NOW),
+    ).toEqual({ due: true, nextStep: 2 });
   });
 });
