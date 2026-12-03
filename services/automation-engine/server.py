@@ -242,6 +242,7 @@ async def health_check(check: str = ""):
     # the *fallbacks*; the models actually called are these, and either can
     # be overridden by environment variable. The one endpoint used to check
     # a deployment should not be the one that describes it wrongly.
+    from engine.build_info import deployed_commit
     from engine.letter_generator import REASONING_MODEL
     from engine.vision_extractor import VISION_MODEL
 
@@ -272,6 +273,13 @@ async def health_check(check: str = ""):
     return {
         "status": "healthy",
         **extra,
+        # Which build is answering. The deploy job reports success when
+        # Render *accepts* the hook, so a failed build leaves a green
+        # pipeline and the previous process still serving -- and until this
+        # field existed there was no way to tell from outside. A null
+        # commit means the variable is not set, which is its own answer.
+        # See engine/build_info.py.
+        **deployed_commit(),
         "openrouter_configured": bool(os.getenv("OPENROUTER_API_KEY", "").strip()),
         "vision_model": VISION_MODEL,
         "reasoning_model": REASONING_MODEL,

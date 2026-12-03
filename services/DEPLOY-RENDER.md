@@ -46,6 +46,34 @@ Render only supports automatic health checks on web services, so there is
 no `healthCheckPath` in the blueprint. Check `/health` and `/api/health`
 by hand after each deploy.
 
+### Did the deploy actually land?
+
+The `Deploy Render services` CI job fires Render's deploy hook, checks for
+HTTP 200 and exits. That 200 means the hook was **accepted**, not that the
+build succeeded — so a failed build shows a green pipeline while the
+previous process keeps serving. Treat a green job as "Render was told",
+and confirm separately.
+
+Both health routes report the running commit:
+
+```
+curl -s "$AUTOMATION_ENGINE_BASE_URL/api/health" | python -m json.tool | grep commit
+curl -s "$AI_SERVICE_BASE_URL/health" | python -m json.tool | grep commit
+```
+
+Compare `commit` against `git rev-parse origin/main`. Three answers:
+
+- **It matches** — the new build is live.
+- **It is an older sha** — the build failed or is still running. Render's
+  dashboard has the log; the CI job does not.
+- **It is `null`** — the commit is not reaching the process at all.
+  `RENDER_GIT_COMMIT` is injected by Render at runtime for every runtime
+  including Docker, so `null` on Render means something changed on their
+  side; `null` locally is just a run outside Render. Deliberately not
+  filled with a placeholder: this field is read at the moment someone
+  believes a fix is deployed, so a plausible wrong value is worse than
+  none.
+
 **This paragraph and the two above it describe `render.yaml`, the paid
 blueprint.** The testing-phase blueprints beside it —
 `render-free.yaml` (both services) and `render-ai-only.yaml` (the first
