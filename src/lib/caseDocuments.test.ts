@@ -54,6 +54,9 @@ describe("buildCaseDocumentRows", () => {
       "Provider Responses",
       "Acknowledgement Letter",
       "Follow Up Letter",
+      // Ours, sent once the provider accepts -- distinct from the
+      // "Acknowledgement Letter" above, which is theirs to us.
+      "Acknowledgement Sent",
       "New Bill",
     ]);
   });

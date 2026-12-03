@@ -26,6 +26,7 @@ export type TimelineEntry = {
 const DOCUMENT_EVENT: Record<CaseDocumentType, { title: string; tone: TimelineTone }> = {
   provider_response: { title: "Provider Response Received", tone: "done" },
   acknowledgement_letter: { title: "Acknowledgement Received", tone: "done" },
+  acknowledgement_sent: { title: "Settlement Acknowledged", tone: "done" },
   follow_up_letter: { title: "Follow Up Letter Sent", tone: "done" },
   new_bill: { title: "Adjusted Bill Received", tone: "done" },
 };

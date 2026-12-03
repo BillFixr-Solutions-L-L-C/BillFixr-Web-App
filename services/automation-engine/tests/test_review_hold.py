@@ -394,3 +394,64 @@ def test_the_flags_are_read_per_call_not_bound_at_import(monkeypatch):
     assert autopilot_holds_for_review() is False
     monkeypatch.setenv("AUTOPILOT_HOLD_FOR_REVIEW", "1")
     assert autopilot_holds_for_review() is True
+
+
+# --- the chase schedule ---------------------------------------------------
+#
+# 72 hours, then four days, then the case is completed for non-response.
+# It was 72 hours repeated three times (2026-12-03). This half has to agree
+# with src/lib/followUpCadence.ts, which decides the same question for the
+# cron that drives the engine from outside; a drift between them chases a
+# provider twice in a day.
+
+
+def test_the_schedule_is_seventy_two_hours_then_four_days(monkeypatch):
+    import server
+
+    monkeypatch.delenv("CADENCE_HOURS_SCHEDULE", raising=False)
+    assert server._cadence_schedule() == [72, 96]
+    assert server.max_follow_ups() == 2
+    assert server._gap_seconds_after(0) == 72 * 3600
+    assert server._gap_seconds_after(1) == 96 * 3600
+
+
+def test_the_second_chase_waits_four_days_not_three(monkeypatch):
+    """The regression a single gap would bring back."""
+    import server
+    from datetime import datetime, timedelta, timezone
+
+    monkeypatch.delenv("CADENCE_HOURS_SCHEDULE", raising=False)
+
+    def neg(hours_ago, step):
+        sent = (datetime.now(timezone.utc) - timedelta(hours=hours_ago)).isoformat()
+        return {"cadence_step": step, "messages": [{"direction": "OUTBOUND", "created_at": sent}]}
+
+    assert server._cadence_due(neg(73, 0)) is True, "first chase is owed at 72 hours"
+    assert server._cadence_due(neg(73, 1)) is False, "the second waits four days"
+    assert server._cadence_due(neg(97, 1)) is True
+
+
+def test_no_third_chase(monkeypatch):
+    import server
+    from datetime import datetime, timedelta, timezone
+
+    monkeypatch.delenv("CADENCE_HOURS_SCHEDULE", raising=False)
+    sent = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
+    neg = {"cadence_step": 2, "messages": [{"direction": "OUTBOUND", "created_at": sent}]}
+    assert server._cadence_due(neg) is False
+
+
+def test_an_unreadable_schedule_override_does_not_stop_every_follow_up(monkeypatch):
+    """A typo in the env must fall back, not silently end all chasing."""
+    import server
+
+    monkeypatch.setenv("CADENCE_HOURS_SCHEDULE", "not,hours")
+    assert server._cadence_schedule() == [72, 96]
+
+
+def test_the_letter_never_calls_itself_third_and_final_on_a_two_step_schedule():
+    import server
+
+    assert server._ordinal(1, 2) == "first"
+    assert server._ordinal(2, 2) == "second and final"
+    assert server._ordinal(1, 3) == "first"

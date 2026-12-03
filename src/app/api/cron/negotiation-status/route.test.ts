@@ -9,9 +9,13 @@ const tickFollowUpCadence = vi.fn();
 const syncCaseFromNegotiation = vi.fn();
 const isBackendConfigured = vi.fn();
 const notifyAdmins = vi.fn();
+const closeCaseForNoResponse = vi.fn();
 
 vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: vi.fn(() => adminMock.client) }));
 vi.mock("@/lib/aiStack", () => ({ isBackendConfigured: (...a: unknown[]) => isBackendConfigured(...a) }));
+vi.mock("@/lib/closeNoResponse", () => ({
+  closeCaseForNoResponse: (...a: unknown[]) => closeCaseForNoResponse(...a),
+}));
 vi.mock("@/lib/adminNotifications", () => ({
   notifyAdmins: (...a: unknown[]) => notifyAdmins(...a),
 }));
@@ -297,6 +301,61 @@ describe("GET /api/cron/negotiation-status", () => {
 
     expect(body.heldForReview).toBe(1);
     expect(notifyAdmins).not.toHaveBeenCalled();
+  });
+
+  it("completes a case by itself once the chases are done and nobody replied", async () => {
+    // Until 2026-12-03 this waited on an admin pressing a button, so a
+    // provider who simply ignored us -- a normal outcome, not an error --
+    // left the case at `awaiting_response` forever while the customer was
+    // still being told we were chasing.
+    getNegotiation.mockResolvedValue({
+      ...overdue(),
+      status: "DISPATCHED",
+      cadence_step: 2,
+      messages: [{ direction: "OUTBOUND", created_at: hoursAgo(100) }],
+    });
+    closeCaseForNoResponse.mockResolvedValue({ closed: true, emailed: true, negotiation: {} });
+    oneRunningCase();
+
+    const body = await (await GET(request())).json();
+
+    expect(closeCaseForNoResponse).toHaveBeenCalledTimes(1);
+    expect(body.completed).toBe(1);
+    expect(tickFollowUpCadence).not.toHaveBeenCalled();
+  });
+
+  it("gives the provider the final gap to answer the last chase", async () => {
+    // Without this the second follow-up and the closure land in the same
+    // sweep: we write "we followed up" to a hospital and close the case
+    // minutes later, having given them no time to reply to that letter.
+    getNegotiation.mockResolvedValue({
+      ...overdue(),
+      status: "DISPATCHED",
+      cadence_step: 2,
+      messages: [{ direction: "OUTBOUND", created_at: hoursAgo(10) }],
+    });
+    oneRunningCase();
+
+    const body = await (await GET(request())).json();
+
+    expect(closeCaseForNoResponse).not.toHaveBeenCalled();
+    expect(body.completed).toBe(0);
+  });
+
+  it("never completes a case whose provider has replied", async () => {
+    getNegotiation.mockResolvedValue({
+      ...overdue(),
+      status: "COUNTER_OFFER_RECEIVED",
+      cadence_step: 2,
+      messages: [{ direction: "OUTBOUND", created_at: hoursAgo(500) }],
+    });
+    syncCaseFromNegotiation.mockResolvedValue({ changed: false });
+    oneRunningCase();
+
+    const body = await (await GET(request())).json();
+
+    expect(closeCaseForNoResponse).not.toHaveBeenCalled();
+    expect(body.completed).toBe(0);
   });
 
   it("counts a sent follow-up as sent, not as held", async () => {

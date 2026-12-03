@@ -90,24 +90,38 @@ const MESSAGES: Record<MessageId, Record<Language, EmailMessage>> = {
     },
   },
 
-  // Three follow-ups, no reply, case closed.
+  // The chases are done, the provider never replied, the case is closed.
+  //
+  // Deliberately counts nothing. It said "followed up three times" and the
+  // schedule is now two, so the number was a fact about the code that had
+  // to be remembered in two languages every time the cadence changed.
+  //
+  // It also now says what the record is FOR. Asked for on 2026-12-03: a
+  // customer whose provider ignored them should be told the file is theirs
+  // to use if they take it further. It still promises no outcome and
+  // recommends no course of action -- naming what they hold is not advice
+  // about what to do with it.
   closedNoResponse: {
     en: {
       subject: "Your case has been closed",
       heading: "Your provider didn't respond",
       body:
-        "We sent your dispute and followed up three times, and your provider didn't reply. " +
-        "We've closed the case and your full documented record is available from your dashboard - " +
-        "the dispute we sent, every follow-up, and the dates they went out.",
+        "We sent your dispute and followed it up, and your provider didn't reply. " +
+        "We've closed the case. Your full documented record is on your dashboard - " +
+        "the dispute we sent, every follow-up, and the dates they went out. " +
+        "It is yours to download and keep, and to use if you decide to take this " +
+        "further with the provider, an insurer, a regulator, or an adviser of your own.",
       cta: "View Your Case",
     },
     es: {
       subject: "Su caso se ha cerrado",
       heading: "Su proveedor no respondió",
       body:
-        "Enviamos su disputa y dimos seguimiento tres veces, y su proveedor no respondió. " +
-        "Hemos cerrado el caso y su expediente completo está disponible en su panel: " +
-        "la disputa que enviamos, cada seguimiento y las fechas en que se enviaron.",
+        "Enviamos su disputa y le dimos seguimiento, y su proveedor no respondió. " +
+        "Hemos cerrado el caso. Su expediente completo está en su panel: " +
+        "la disputa que enviamos, cada seguimiento y las fechas en que se enviaron. " +
+        "Puede descargarlo y conservarlo, y usarlo si decide llevar el asunto más lejos " +
+        "con el proveedor, una aseguradora, un regulador o un asesor de su elección.",
       cta: "Ver su caso",
     },
   },

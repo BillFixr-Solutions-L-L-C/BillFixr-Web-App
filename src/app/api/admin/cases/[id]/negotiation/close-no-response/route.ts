@@ -1,17 +1,12 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { AutomationEngineError, closeForNoResponse, getNegotiation } from "@/lib/automation-engine";
+import { AutomationEngineError, getNegotiation } from "@/lib/automation-engine";
+import { CaseStatusUpdateError, closeCaseForNoResponse } from "@/lib/closeNoResponse";
 import { getDomainAccess, hasFullDomainAccess } from "@/lib/domainAccess";
 import { isBackendConfigured } from "@/lib/aiStack";
 import { REQUIRED_FOLLOW_UPS, canCloseForNoResponse } from "@/lib/negotiationStatus";
 import { isCaseCompleted } from "@/lib/caseStatus";
-import { sendEmail } from "@/lib/email";
-import { renderEmailCard, emailParagraph } from "@/lib/emailTemplate";
-import { emailCopy } from "@/lib/emailCopy";
-import { customerLanguage } from "@/lib/language";
-import { escapeHtml } from "@/lib/html";
-import { notifyCustomer } from "@/lib/customerNotifications";
 
 // The ending for a case the provider never answered.
 //
@@ -123,10 +118,32 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   }
   const followUpsSent = check.followUpsSent;
 
-  let closed;
+  // The close itself, shared with the sweep that now does this without an
+  // admin once the chases are finished. See src/lib/closeNoResponse.ts.
+  const admin = createAdminClient();
+  let outcome;
   try {
-    closed = await closeForNoResponse(caseRow.negotiation_id, reason);
+    outcome = await closeCaseForNoResponse(
+      admin,
+      {
+        id: caseRow.id,
+        user_id: caseRow.user_id,
+        status: caseRow.status,
+        negotiation_id: caseRow.negotiation_id,
+      },
+      reason,
+    );
   } catch (err) {
+    if (err instanceof CaseStatusUpdateError) {
+      // The engine has already closed its side. Failing quietly would
+      // leave the two disagreeing with no sign of it, so this is reported
+      // loudly and distinctly from a failure to reach the engine.
+      console.error("Engine closed the negotiation but the case status did not update", id, err.reason);
+      return NextResponse.json(
+        { error: "The negotiation was closed but the case status did not update. Please re-check this case." },
+        { status: 500 },
+      );
+    }
     if (err instanceof AutomationEngineError && err.status === 404) {
       return NextResponse.json({ error: "The negotiation service has no record of this case." }, { status: 409 });
     }
@@ -134,71 +151,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     return NextResponse.json({ error: "We couldn't close the case. Please try again." }, { status: 502 });
   }
 
-  // Written with the service role and conditional on the status we read, so
-  // two admins clicking at once cannot both close it and both email the
-  // customer. The second update matches no row.
-  const admin = createAdminClient();
-  const { data: updated, error: updateError } = await admin
-    .from("cases")
-    .update({ status: "closed" })
-    .eq("id", caseRow.id)
-    .eq("status", caseRow.status)
-    .select("id");
-  if (updateError) {
-    // The engine has already closed its side. Failing here would leave the
-    // two disagreeing with no way to retry, so this is reported loudly and
-    // the engine's answer is still returned.
-    console.error("Engine closed the negotiation but the case status did not update", id, updateError);
-    return NextResponse.json(
-      { error: "The negotiation was closed but the case status did not update. Please re-check this case." },
-      { status: 500 },
-    );
-  }
-
-  const alreadyClosed = !updated || updated.length === 0;
-
-  // One email per case, because it is tied to the status transition
-  // actually happening rather than to the request being made.
-  let emailed = false;
-  if (!alreadyClosed) {
-
-    // communication_language, not the display cookie: what they chose on
-    // their first visit is what we write to them in. See lib/language.ts.
-    const { data: profile } = await admin
-      .from("profiles")
-      .select("name, email, communication_language")
-      .eq("id", caseRow.user_id)
-      .single();
-    // Same once-per-case guard as the email, for the same reason: tied to
-    // the status transition, not to the request. Reuses the profile just
-    // read rather than reading the same row again.
-    await notifyCustomer(admin, {
-      userId: caseRow.user_id,
-      type: "case_closed_no_response",
-      language: customerLanguage(profile ?? {}),
-    });
-
-    if (profile?.email) {
-      try {
-        const copy = emailCopy("closedNoResponse", customerLanguage(profile));
-        await sendEmail({
-          to: profile.email,
-          subject: copy.subject,
-          html: renderEmailCard({
-            title: copy.heading,
-            heading: copy.heading,
-            bodyHtml: emailParagraph(escapeHtml(copy.body)),
-            cta: { text: copy.cta, href: "https://billfixr.com/dashboard/case" },
-          }),
-        });
-        emailed = true;
-      } catch (err) {
-        // The case is closed either way. Not telling them is worth a log
-        // line, not an error on a completed action.
-        console.error("Could not email the customer about the closure of case", id, err);
-      }
-    }
-  }
+  const alreadyClosed = !outcome.closed;
+  const emailed = outcome.emailed;
+  const closed = outcome.negotiation;
 
   return NextResponse.json({
     ok: true,
@@ -208,15 +163,3 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     negotiation: closed,
   });
 }
-
-// Deliberately does not promise an outcome. The provider ignored us; what
-// the customer has is the documented record, which is what they can use
-// with the provider, an insurer or a regulator.
-export const CLOSED_NO_RESPONSE_EMAIL = {
-  subject: "Your case has been closed",
-  heading: "Your provider didn't respond",
-  body:
-    "We sent your dispute and followed up three times, and your provider didn't reply. " +
-    "We've closed the case and your full documented record is available from your dashboard — " +
-    "the dispute we sent, every follow-up, and the dates they went out.",
-};

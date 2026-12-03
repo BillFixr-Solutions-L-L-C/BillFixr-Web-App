@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createSupabaseMock } from "@/test/supabaseMock";
+// Asserted against the schedule rather than a literal, so changing the
+// cadence does not mean editing a number in a test about the guard.
+import { REQUIRED_FOLLOW_UPS } from "@/lib/negotiationStatus";
 
 const serverMock = createSupabaseMock();
 const adminMock = createSupabaseMock();
@@ -131,7 +134,7 @@ describe("POST /api/admin/cases/[id]/negotiation/close-no-response", () => {
     expect(sendEmail).not.toHaveBeenCalled();
   });
 
-  it("refuses to close before all three follow-ups have gone out", async () => {
+  it("refuses to close before the whole chase sequence has gone out", async () => {
     adminCaller();
     getNegotiation.mockResolvedValue(exhausted({ cadence_step: 1 }));
 
@@ -139,7 +142,7 @@ describe("POST /api/admin/cases/[id]/negotiation/close-no-response", () => {
     const body = await res.json();
 
     expect(res.status).toBe(409);
-    expect(body.error).toContain("1 of 3");
+    expect(body.error).toContain(`1 of ${REQUIRED_FOLLOW_UPS}`);
     expect(body.followUpsSent).toBe(1);
     expect(closeForNoResponse).not.toHaveBeenCalled();
   });

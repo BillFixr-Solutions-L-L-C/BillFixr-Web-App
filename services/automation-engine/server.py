@@ -76,8 +76,51 @@ bill_auditor = BillAuditor()
 letter_generator = LetterGenerator()
 
 AUTOPILOT_CHECK_SECONDS = int(os.getenv("AUTOPILOT_CHECK_SECONDS", "60"))
-# Time between autopilot follow-ups. 72 hours by default; shorten it for demo recordings.
-CADENCE_SECONDS = int(os.getenv("CADENCE_SECONDS", str(72 * 3600)))
+
+
+def _cadence_schedule() -> list[int]:
+    """The gap in hours before each follow-up, in order.
+
+    72 hours, then four days, and then the chases are finished -- the case
+    is completed for non-response rather than chased a third time. The
+    length of this list IS the number of follow-ups, so the two can never
+    disagree the way a separate MAX constant could.
+
+    Kept identical in rule to src/lib/followUpCadence.ts, which decides the
+    same question for the cron that drives this from outside. Shorten it
+    with CADENCE_HOURS_SCHEDULE="1,2" for a demo recording.
+
+    Read per call, not bound at import, for the reason given in
+    engine/audit_engine.py: a value captured at import is the value the
+    process keeps until someone redeploys.
+    """
+    raw = os.getenv("CADENCE_HOURS_SCHEDULE", "").strip()
+    if raw:
+        try:
+            hours = [int(part.strip()) for part in raw.split(",") if part.strip()]
+            if hours:
+                return hours
+        except ValueError:
+            # A malformed override must not silently stop every follow-up.
+            print(f"[CADENCE] ignoring unreadable CADENCE_HOURS_SCHEDULE={raw!r}", flush=True)
+    return [72, 96]
+
+
+def max_follow_ups() -> int:
+    return len(_cadence_schedule())
+
+
+def _ordinal(step: int, total: int) -> str:
+    """"first", "second and final", and so on -- so the letter never calls
+    itself "third and final" on a schedule that stops at two."""
+    names = {1: "first", 2: "second", 3: "third", 4: "fourth", 5: "fifth"}
+    name = names.get(step, f"{step}th")
+    return f"{name} and final" if step >= total else name
+
+
+def _gap_seconds_after(sent: int) -> int:
+    schedule = _cadence_schedule()
+    return schedule[min(max(sent, 0), len(schedule) - 1)] * 3600
 
 def _parse_utc(ts: str) -> Optional[datetime]:
     """Parse an ISO timestamp into a timezone-aware UTC datetime, or None."""
@@ -93,8 +136,9 @@ def _parse_utc(ts: str) -> Optional[datetime]:
 
 
 def _cadence_due(neg: dict) -> bool:
-    """True when the latest outbound message is older than CADENCE_SECONDS and follow-ups remain."""
-    if (neg.get("cadence_step") or 0) >= 3:
+    """True when the latest outbound message is older than this step's gap and follow-ups remain."""
+    sent = neg.get("cadence_step") or 0
+    if sent >= max_follow_ups():
         return False
     outbound_times = [
         dt
@@ -105,7 +149,7 @@ def _cadence_due(neg: dict) -> bool:
     if not outbound_times:
         return False
     last_sent = max(outbound_times)
-    return (datetime.now(timezone.utc) - last_sent).total_seconds() >= CADENCE_SECONDS
+    return (datetime.now(timezone.utc) - last_sent).total_seconds() >= _gap_seconds_after(sent)
 
 # Automated Background Gmail Inbox Poller (Every 30 seconds)
 async def check_configuration():
@@ -716,7 +760,8 @@ async def cadence_tick(negotiation_id: str):
     last_id = neg.get("last_message_id") or root_msg_id
     thread_refs = f"{root_msg_id} {last_id}".strip() if root_msg_id != last_id else root_msg_id
 
-    if current_step <= 3:
+    total_steps = max_follow_ups()
+    if current_step <= total_steps:
         subj = f"Re: Follow-Up #{current_step} - Dispute & Settlement Offer [{neg['tracking_code']}]"
         body = f"""# COURTESY FOLLOW-UP NOTICE #{current_step} (72 HOURS LAPSED)
 
@@ -728,7 +773,7 @@ async def cadence_tick(negotiation_id: str):
 
 Dear Patient Financial Services,
 
-This is our {('first' if current_step==1 else 'second' if current_step==2 else 'third and final')} follow-up regarding our formal billing dispute and fair-market settlement offer of **${neg['current_offer']:,.2f}** for Account #{neg['account_number']}.
+This is our {_ordinal(current_step, total_steps)} follow-up regarding our formal billing dispute and fair-market settlement offer of **${neg['current_offer']:,.2f}** for Account #{neg['account_number']}.
 
 We have not yet received confirmation of your review. Please be advised that the Fair Debt Collection Practices Act (FDCPA) and state hospital billing standards require an accounting review of disputed balances prior to referral or adverse actions.
 
@@ -760,8 +805,16 @@ BillFixr Patient Advocacy
             recipient=target_hosp_email,
             subject=subj,
             content_markdown=body,
-            analysis={"event": f"FOLLOW_UP_{current_step}_SENT", "step": current_step, "hours_elapsed": current_step * 72},
-            proposed_action={"recommendation": f"Awaiting hospital reply on thread (Cadence Step {current_step}/3)."},
+            analysis={
+                "event": f"FOLLOW_UP_{current_step}_SENT",
+                "step": current_step,
+                "of": total_steps,
+                # Elapsed since the dispute went out: the sum of the gaps
+                # actually waited, not step x 72, which stopped being true
+                # when the gaps stopped being equal.
+                "hours_elapsed": sum(_cadence_schedule()[:current_step]),
+            },
+            proposed_action={"recommendation": f"Awaiting hospital reply on thread (Cadence Step {current_step}/{total_steps})."},
             status="SENT",
             message_id_header=receipt.get("message_id"),
             in_reply_to_header=last_id,

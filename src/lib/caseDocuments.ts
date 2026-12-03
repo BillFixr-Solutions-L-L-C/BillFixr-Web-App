@@ -8,6 +8,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 export const CASE_DOCUMENT_TYPES = [
   "new_bill",
   "acknowledgement_letter",
+  "acknowledgement_sent",
   "provider_response",
   "follow_up_letter",
 ] as const;
@@ -16,7 +17,14 @@ export type CaseDocumentType = (typeof CASE_DOCUMENT_TYPES)[number];
 
 export const CASE_DOCUMENT_LABELS: Record<CaseDocumentType, string> = {
   new_bill: "New Bill",
+  // Two acknowledgements, in opposite directions, and they are not the
+  // same document. The provider acknowledging our dispute is one; the
+  // letter WE send once they accept -- "SETTLEMENT ACCEPTANCE & REQUEST
+  // FOR REVISED BILL", dispatched by settle_and_request_revised_bill in
+  // the engine -- is the other. The outbound one was being sent all
+  // along and appeared nowhere on the case (2026-12-03).
   acknowledgement_letter: "Acknowledgement Letter",
+  acknowledgement_sent: "Acknowledgement Sent",
   provider_response: "Provider Responses",
   follow_up_letter: "Follow Up Letter",
 };
@@ -28,6 +36,9 @@ const TYPE_ORDER: CaseDocumentType[] = [
   "provider_response",
   "acknowledgement_letter",
   "follow_up_letter",
+  // Last before the corrected bill: we only acknowledge once they accept,
+  // and the revised bill is what we ask for in that same letter.
+  "acknowledgement_sent",
   "new_bill",
 ];
 
