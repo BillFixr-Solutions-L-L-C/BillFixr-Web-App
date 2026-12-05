@@ -8,6 +8,7 @@ stopped every other follow-up, a model answer that was not a bill.
 
 import asyncio
 import json
+import threading
 import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -15,7 +16,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 import server
-from engine.vision_extractor import VisionExtractor
+from engine.vision_extractor import (
+    FALLBACK_VISION_MODEL,
+    VISION_MODEL,
+    VisionExtractor,
+)
 
 client = TestClient(server.app)
 
@@ -160,8 +165,105 @@ def test_a_server_error_then_a_good_reading_succeeds(monkeypatch):
 
 def test_it_gives_up_with_a_clear_error_after_every_attempt_fails(monkeypatch):
     ex = _extractor(monkeypatch)
-    with pytest.raises(RuntimeError, match="could not be read after 3 attempts"):
-        _run_with_replies(ex, [_response(200, "nonsense")] * 3, monkeypatch)
+    # Two attempts, not three: see the chain test below.
+    with pytest.raises(RuntimeError, match="could not be read after 2 attempts"):
+        _run_with_replies(ex, [_response(200, "nonsense")] * 2, monkeypatch)
+
+
+# --- a fallback nobody can see hides a dead model --------------------------
+#
+# All of this was learned on 2026-12-05. VISION_MODEL still pointed at
+# google/gemini-2.5-flash, which OpenRouter had retired, so the primary
+# failed on every read and the fallback quietly carried the whole service.
+# Nothing said so: no log line, nothing in the reading, nothing on
+# /api/health. It was reported as slow and unreliable autofill and chased as
+# a document-parsing problem.
+
+
+def test_each_model_is_tried_once_and_the_primary_is_not_retried(monkeypatch):
+    """The chain was [VISION_MODEL, FALLBACK, VISION_MODEL].
+
+    Retrying the primary last is worth nothing -- it just failed on this
+    exact request -- and when the failure is the model id rather than the
+    request it cannot succeed at all, so a transient fallback failure spent
+    the last chance on a guaranteed loss.
+    """
+    ex = _extractor(monkeypatch)
+    post = AsyncMock(side_effect=[_response(500), _response(500)])
+
+    async def no_sleep(_):
+        return None
+
+    monkeypatch.setattr("engine.vision_extractor.asyncio.sleep", no_sleep)
+    with patch("engine.vision_extractor.httpx.AsyncClient") as client_cls:
+        client_cls.return_value.__aenter__.return_value.post = post
+        with pytest.raises(RuntimeError):
+            asyncio.run(ex.extract_bill_multi([(b"x", "bill.png")]))
+
+    tried = [call.kwargs["json"]["model"] for call in post.call_args_list]
+    assert tried == [VISION_MODEL, FALLBACK_VISION_MODEL]
+    assert tried.count(VISION_MODEL) == 1
+
+
+def test_a_fallback_is_recorded_in_the_reading(monkeypatch):
+    """The web app stores what /api/extract returns, so the record of a
+    fallback has to travel with the reading and not only reach the log."""
+    ex = _extractor(monkeypatch)
+    result, _ = _run_with_replies(
+        ex, [_response(500), _response(200, json.dumps(GOOD))], monkeypatch
+    )
+    assert result["read_by_model"] == FALLBACK_VISION_MODEL
+    attempts = result["read_attempts"]
+    assert [a["model"] for a in attempts] == [VISION_MODEL, FALLBACK_VISION_MODEL]
+    assert attempts[0]["ok"] is False and attempts[0]["error"]
+    assert attempts[1]["ok"] is True
+
+
+def test_a_clean_first_reading_records_one_attempt(monkeypatch):
+    ex = _extractor(monkeypatch)
+    result, _ = _run_with_replies(ex, [_response(200, json.dumps(GOOD))], monkeypatch)
+    assert result["read_attempts"] == [{"model": VISION_MODEL, "ok": True}]
+
+
+def test_a_failed_attempt_is_logged_when_the_next_one_succeeds(monkeypatch, capsys):
+    """The failure that mattered was the one followed by a success: the
+    chain returned a reading, so nothing was raised and nothing was said."""
+    ex = _extractor(monkeypatch)
+    _run_with_replies(ex, [_response(500), _response(200, json.dumps(GOOD))], monkeypatch)
+    out = capsys.readouterr().out
+    # The per-attempt line specifically. Asserting on the model name alone
+    # passed with that line deleted, because the summary line printed on
+    # success names the failed model too -- so the mutation survived and the
+    # test was pinning nothing.
+    assert f"[VISION] {VISION_MODEL} failed:" in out
+
+
+def test_the_page_conversion_does_not_run_on_the_event_loop(monkeypatch):
+    """Rasterising a PDF is synchronous CPU work, and this service is one
+    worker with no spare.
+
+    Called on the loop it stalled every other request: measured against
+    production on 2026-12-05, /api/health answered in 1.0s idle and 11.8s,
+    16.2s and 13.1s during a single read, with a 503 and a 502 in the
+    middle. Render sheds those, the web app reads a shed as "the reader is
+    busy", and the information step ends up showing a blank form -- so the
+    retries on both sides were absorbing contention this service inflicted
+    on itself.
+    """
+    ex = _extractor(monkeypatch)
+    ran_on: list[int] = []
+
+    def record(files):
+        ran_on.append(threading.get_ident())
+        return ["data:image/png;base64,AAAA"]
+
+    monkeypatch.setattr(ex, "process_multiple_files", record, raising=False)
+    _run_with_replies(ex, [_response(200, json.dumps(GOOD))], monkeypatch)
+
+    assert ran_on, "the conversion never ran"
+    # asyncio.run drives the loop on the calling thread, so the conversion
+    # landing anywhere else is what proves it was handed to a worker.
+    assert ran_on[0] != threading.get_ident()
 
 
 # --- the same bill has to read the same way --------------------------------

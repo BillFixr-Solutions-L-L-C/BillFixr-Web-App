@@ -256,7 +256,10 @@ class VisionExtractor:
         if not self.api_key:
             raise ValueError("OPENROUTER_API_KEY is not configured in .env")
 
-        processed = self.process_multiple_files(files_data)
+        # In a thread, for the reason given in extract_bill_multi: this is
+        # synchronous rasterising, and on one worker it starves everything
+        # else -- a hospital's faxed reply can be as many pages as a bill.
+        processed = await asyncio.to_thread(self.process_multiple_files, files_data)
         if not processed:
             return ""
 
@@ -448,8 +451,32 @@ class VisionExtractor:
         headers: Dict[str, str],
         messages: list[Dict[str, Any]],
     ) -> Dict[str, Any]:
-        """Runs extraction with strict JSON schema + model fallback chain."""
-        models = [VISION_MODEL, FALLBACK_VISION_MODEL, VISION_MODEL]
+        """Runs extraction with strict JSON schema + model fallback chain.
+
+        Every failed attempt is logged and recorded. Until 2026-12-05 this
+        swallowed them: `last_error` was raised only if *every* model failed,
+        so one model failing on every single read produced no log line, no
+        field in the response, and no alert.
+
+        It had been doing exactly that. VISION_MODEL still defaulted to
+        google/gemini-2.5-flash, which OpenRouter had retired, so the primary
+        404'd every time and the chain fell through to the fallback on every
+        read -- measured against production on 2026-12-05, on both the image
+        and the text path. The reported symptom was slow, unreliable autofill,
+        which is what sent us looking at the document parsing instead. A
+        fallback that cannot be observed is a fallback that hides a dead
+        config value for as long as the backup holds out.
+
+        The chain itself used to be [VISION_MODEL, FALLBACK, VISION_MODEL].
+        Retrying the primary as the third attempt is worth nothing: a model
+        that just failed on this exact request is the least likely of the two
+        to answer, and when the failure is the model id rather than the
+        request, that attempt cannot succeed at all -- so a transient fallback
+        failure spent the last chance on a guaranteed loss. Each model is
+        tried once, in order.
+        """
+        models = [VISION_MODEL, FALLBACK_VISION_MODEL]
+        attempts: list[Dict[str, Any]] = []
         last_error: Exception = RuntimeError("no vision model was tried")
         for attempt, model in enumerate(models):
             payload: Dict[str, Any] = {
@@ -473,12 +500,30 @@ class VisionExtractor:
                 if not self._looks_like_a_bill(candidate):
                     raise ValueError("the reading contained no charges and no total")
                 candidate["read_by_model"] = model
+                # The attempts before this one, so a silent fallback is
+                # visible in the reading itself and not only in the log --
+                # /api/extract's answer is what the web app stores.
+                candidate["read_attempts"] = attempts + [{"model": model, "ok": True}]
+                if attempts:
+                    print(
+                        f"[VISION] read by {model} after {len(attempts)} failed attempt(s): "
+                        + "; ".join(f"{a['model']}: {a['error']}" for a in attempts),
+                        flush=True,
+                    )
                 return candidate
             except Exception as err:  # noqa: BLE001 -- try the next model
                 last_error = err
+                attempts.append({"model": model, "ok": False, "error": str(err)[:300]})
+                # Logged per attempt, not only when the whole chain fails.
+                # engine/letter_generator.py has always done this for the
+                # same situation; the extractor was the one place it was
+                # missing, and the one place it mattered.
+                print(f"[VISION] {model} failed: {str(err)[:300]}", flush=True)
                 if attempt < len(models) - 1:
                     await asyncio.sleep(min(2.0 * (attempt + 1), 5.0))
-        raise RuntimeError(f"The bill could not be read after {len(models)} attempts: {last_error}")
+        raise RuntimeError(
+            f"The bill could not be read after {len(models)} attempts: {last_error}"
+        )
 
     async def extract_bill_multi(self, files_data: list[tuple[bytes, str]]) -> Dict[str, Any]:
         """
@@ -489,7 +534,19 @@ class VisionExtractor:
         if not self.api_key:
             raise ValueError("OPENROUTER_API_KEY is not configured in .env")
 
-        processed = self.process_multiple_files(files_data)
+        # In a worker thread, because this is synchronous pypdf/PIL work:
+        # rasterising up to 20 PDF pages, or decoding and resizing an image.
+        # Called directly it ran on the event loop, and this service is one
+        # uvicorn worker on an instance with no spare one -- so a single read
+        # stalled every other request, /api/health included.
+        #
+        # Measured against production on 2026-12-05: health answered in 1.0s
+        # idle and 11.8s, 16.2s and 13.1s during one read, with a 503 and a
+        # 502 in the middle. Render sheds those, the web app reads a shed as
+        # "the reader is busy", and the information step eventually gives the
+        # customer a blank form. The retries on both sides were absorbing
+        # contention this service was inflicting on itself.
+        processed = await asyncio.to_thread(self.process_multiple_files, files_data)
         if not processed:
             raise ValueError("Could not extract readable images or content from uploaded file(s).")
 
