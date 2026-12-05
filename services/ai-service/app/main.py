@@ -22,6 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from app import readiness
 from app.ai.provider import ExtractionProvider
 from app.auth import Principal, ensure_owner_access, require_roles
+from app.build_info import deployed_commit
 from app.casework import analyze_case, draft_communication
 from app.config import Settings, get_settings
 from app.contracts import (
@@ -123,10 +124,16 @@ def story_demo_frontend() -> FileResponse:
 
 
 @app.get("/health")
-def health(settings: Settings = Depends(get_settings)) -> dict[str, str | bool | int]:
+def health(settings: Settings = Depends(get_settings)) -> dict[str, str | bool | int | None]:
     return {
         "status": "ok",
         "environment": settings.app_env,
+        # Which build is answering. The Render deploy job reports success
+        # when the hook is *accepted*, not when the build finishes, so a
+        # failed build leaves a green pipeline and the previous process
+        # still serving. A null commit means the variable is not set, which
+        # is its own answer. See app/build_info.py.
+        **deployed_commit(),
         "ai_configured": bool(settings.openai_api_key or settings.openrouter_api_key),
         "ai_provider": "openrouter" if settings.openrouter_api_key else ("openai" if settings.openai_api_key else "none"),
         "ai_model": settings.openrouter_extraction_model if settings.openrouter_api_key else settings.openai_extraction_model,
