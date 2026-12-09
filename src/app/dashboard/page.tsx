@@ -413,7 +413,10 @@ export default function DashboardHome() {
             billId={billId}
             initial={caseInformation}
             previews={filePreviews}
-            onContinue={() => setStage("ready")}
+            onContinue={(saved) => {
+              if (saved) setCaseInformation(saved);
+              setStage("ready");
+            }}
           />
         </div>
       ) : hasFile ? (

@@ -416,14 +416,62 @@ describe("CaseInformationStep", () => {
     expect(screen.getByText(/Add Billing Phone Number before scanning/)).toBeInTheDocument();
   });
 
-  it("continues once every field is filled", async () => {
+  it("continues once every field is filled and passes saved values to parent", async () => {
     const user = userEvent.setup();
     const onContinue = renderStep(COMPLETE);
 
     const button = screen.getByRole("button", { name: "Save Information" });
     expect(button).toBeEnabled();
     await user.click(button);
-    await waitFor(() => expect(onContinue).toHaveBeenCalled());
+    await waitFor(() => expect(onContinue).toHaveBeenCalledWith(COMPLETE));
+  });
+
+  it("populates printed billing email and account number when returned by extract", async () => {
+    mockFetch({
+      extract: {
+        ok: true,
+        body: {
+          ok: true,
+          fields: {
+            clientHospitalNumber: "ACC-9901",
+            hospitalName: "Riverside General",
+            billingManagerEmail: "billing@riverside.org",
+            hospitalAddress: "2 Care Rd",
+            billingPhone: "555-0100",
+          },
+        },
+      },
+    });
+    renderStep();
+
+    await waitFor(() => expect(screen.getByLabelText(/^Hospital Name/)).toHaveValue("Riverside General"));
+    expect(screen.getByLabelText(/^Billing Department Email/)).toHaveValue("billing@riverside.org");
+    expect(screen.getByLabelText(/^Client Hospital Account Number/)).toHaveValue("ACC-9901");
+  });
+
+  it("shows a notice when automatic bill reading fails and lets the user retry", async () => {
+    let calls = 0;
+    global.fetch = vi.fn(async (url: string) => {
+      if (String(url).endsWith("/extract")) {
+        calls += 1;
+        if (calls === 1) {
+          return new Response(
+            JSON.stringify({ error: "We couldn't read this document.", fields: null, stage: "extract_failed" }),
+            { status: 502 },
+          );
+        }
+        return new Response(JSON.stringify(BILL_READ.body), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const user = userEvent.setup();
+    renderStep();
+
+    expect(await screen.findByRole("status")).toHaveTextContent(/couldn't read this document/i);
+    await user.click(screen.getByRole("button", { name: /Try reading bill again/i }));
+    await waitFor(() => expect(screen.getByLabelText(/^Hospital Name/)).toHaveValue("Riverside General"));
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 
   it("lets a blank field be typed in and unblocks", async () => {

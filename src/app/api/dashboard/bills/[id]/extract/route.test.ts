@@ -161,6 +161,7 @@ describe("POST /api/dashboard/bills/[id]/extract", () => {
     expect(body.fields).toEqual({
       clientName: "Jordan Patient",
       address: "9 Patient Way",
+      clientHospitalNumber: "ACC-77",
       hospitalName: "Riverside General",
       billingManagerEmail: "billing@riverside.com",
       hospitalAddress: "2 Care Rd",
@@ -227,6 +228,17 @@ describe("POST /api/dashboard/bills/[id]/extract", () => {
     const body = await (await POST(req(), { params })).json();
 
     expect(body.fields.hospitalName).toBe("Typed By Customer");
+  });
+
+  it("fills hospital details when existing DB columns hold blank whitespace", async () => {
+    ownsBill({ ...BILL, provider_name: "   ", provider_phone: "" });
+    adminMock.queueResult("bill_extractions", { data: { engine_result: ENGINE_RESULT }, error: null });
+    adminMock.queueResult("bills", { data: null, error: null });
+
+    const body = await (await POST(req(), { params })).json();
+
+    expect(body.fields.hospitalName).toBe("Riverside General");
+    expect(body.fields.billingPhone).toBe("555-0100");
   });
 
   it("treats the prompt's own placeholders as nothing found", async () => {

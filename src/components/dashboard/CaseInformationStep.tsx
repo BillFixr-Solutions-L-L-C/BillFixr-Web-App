@@ -4,13 +4,15 @@ import { useEffect, useState } from "react";
 import { describeMissing, missingRequiredInformation, REQUIRED_LABELS } from "@/lib/requiredInformation";
 import { useT } from "@/lib/i18n/client";
 
-// Fields the AI can read straight off the uploaded bill. The two email
-// addresses are deliberately absent — they aren't printed on a bill and
-// are looked up separately via the "Search by AI" buttons.
+// Fields the AI can read straight off the uploaded bill. Support email isn't
+// printed on bills and is looked up via "Search by AI"; billingManagerEmail is
+// populated if printed on the bill and otherwise left for "Search by AI".
 const FROM_BILL = [
   "clientName",
   "address",
+  "clientHospitalNumber",
   "hospitalName",
+  "billingManagerEmail",
   "hospitalAddress",
   "billingPhone",
 ] as const satisfies readonly (keyof CaseInformation)[];
@@ -238,7 +240,7 @@ export default function CaseInformationStep({
   billId: string;
   initial: CaseInformation;
   previews: string[];
-  onContinue: () => void;
+  onContinue: (saved?: CaseInformation) => void;
 }) {
   const t = useT();
   const [values, setValues] = useState(initial);
@@ -247,6 +249,8 @@ export default function CaseInformationStep({
   const [error, setError] = useState<string | null>(null);
   const [savedNote, setSavedNote] = useState(false);
   const [reading, setReading] = useState(true);
+  const [readError, setReadError] = useState<string | null>(null);
+  const [readAttempt, setReadAttempt] = useState(0);
   const [searching, setSearching] = useState<keyof CaseInformation | null>(null);
   // Which email lookups came back with nothing. Per-field, because the
   // billing-manager address and the support address are looked up
@@ -278,7 +282,8 @@ export default function CaseInformationStep({
       // Before this the step gave up on the first failure and left every
       // box blank, which is what a customer saw on 2026-11-22: a form it
       // had read nothing into, and no sign that anything had happened.
-      let body: { fields?: Record<string, string>; stage?: string } | null = null;
+      let body: { fields?: Record<string, string>; stage?: string; error?: string } | null = null;
+      let lastErrorMsg: string | null = null;
       // Four attempts, not three. Together with the route's own backoff
       // this keeps asking for about ninety seconds, which is what it
       // takes to ride out the free instance being recycled -- a ~30s
@@ -289,6 +294,9 @@ export default function CaseInformationStep({
         const res = await fetch(`/api/dashboard/bills/${billId}/extract`, { method: "POST" }).catch(() => null);
         body = await res?.json().catch(() => null);
         if (res?.ok && body?.fields) break;
+        if (typeof body?.error === "string" && body.error.trim()) {
+          lastErrorMsg = body.error.trim();
+        }
         // Only a reader that is coming back is worth waiting for. A
         // document we cannot read will not read any better in a few
         // seconds, so those stop here and the customer types it in.
@@ -301,9 +309,16 @@ export default function CaseInformationStep({
         body = null;
       }
       if (cancelled || !body?.fields) {
-        if (!cancelled) setReading(false);
+        if (!cancelled) {
+          setReadError(
+            lastErrorMsg ??
+              "We couldn't read the hospital details off this bill automatically — click Edit to enter them.",
+          );
+          setReading(false);
+        }
         return;
       }
+      setReadError(null);
       const fields = body.fields;
       setValues((v) => {
         const next = { ...v };
@@ -318,7 +333,13 @@ export default function CaseInformationStep({
     return () => {
       cancelled = true;
     };
-  }, [billId]);
+  }, [billId, readAttempt]);
+
+  function retryReadingBill() {
+    setReadError(null);
+    setReading(true);
+    setReadAttempt((n) => n + 1);
+  }
 
   // What the engine answered, put in the boxes it belongs in.
   //
@@ -453,6 +474,7 @@ export default function CaseInformationStep({
   function change(key: keyof CaseInformation, value: string) {
     setValues((v) => ({ ...v, [key]: value }));
     setSavedNote(false);
+    if (readError) setReadError(null);
     // They are doing exactly what the line suggested, so it has served
     // its purpose and should not sit under an address they just typed.
     if (value.trim()) markNotFound(key, false);
@@ -484,6 +506,21 @@ export default function CaseInformationStep({
           on screen, and it was read as one. */}
       {reading && (
         <p className="text-center text-sm text-gray-500">{t("upload.readingDetails")}</p>
+      )}
+      {!reading && readError && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-center gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-center text-sm text-amber-800"
+        >
+          <span>{readError}</span>
+          <button
+            type="button"
+            onClick={retryReadingBill}
+            className="rounded-full border border-amber-400 bg-white px-3.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+          >
+            Try reading bill again
+          </button>
+        </div>
       )}
 
       <Section
@@ -578,7 +615,7 @@ export default function CaseInformationStep({
         <button
           type="button"
           onClick={async () => {
-            if (await save(true)) onContinue();
+            if (await save(true)) onContinue(values);
           }}
           disabled={saving || missing.length > 0}
           title={missing.length > 0 ? describeMissing(missing) : undefined}
