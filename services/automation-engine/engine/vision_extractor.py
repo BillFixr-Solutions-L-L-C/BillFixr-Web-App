@@ -10,6 +10,7 @@ import json
 import base64
 import io
 import re
+import time
 from typing import Dict, Any, Optional
 import httpx
 from engine.env import load_service_env
@@ -20,17 +21,21 @@ load_service_env()
 
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
 VISION_MODEL = os.getenv("VISION_MODEL", "qwen/qwen2.5-vl-72b-instruct")
-FALLBACK_VISION_MODEL = os.getenv("FALLBACK_VISION_MODEL", "qwen/qwen3-vl-235b-a22b-instruct")
-# A multi-page bill at 8000 output tokens does not fit in the 45s this used
-# to allow; the web app already waits up to 240s for the whole call.
+FALLBACK_VISION_MODEL = os.getenv("FALLBACK_VISION_MODEL", "qwen/qwen3-vl-30b-a3b-instruct")
 # A fixed seed, so the same document asked the same question gets the same
 # answer from a provider that supports it. Overridable only to reproduce an
 # old reading against a changed prompt.
 EXTRACTION_SEED = int(os.getenv("ENGINE_EXTRACTION_SEED", "20261124"))
 
-VISION_TIMEOUT_SECONDS = float(os.getenv("VISION_TIMEOUT_SECONDS", "90"))
+# Keep each OpenRouter call and the overall extraction safely inside the web
+# app's 240s extract timeout (accounting for Render cold starts).
+VISION_TIMEOUT_SECONDS = float(os.getenv("VISION_TIMEOUT_SECONDS", "55"))
+EXTRACTION_TOTAL_BUDGET_SECONDS = float(os.getenv("EXTRACTION_TOTAL_BUDGET_SECONDS", "150"))
+MATH_RETRY_MAX_ELAPSED_SECONDS = float(os.getenv("MATH_RETRY_MAX_ELAPSED_SECONDS", "45"))
+VISION_MAX_TOKENS = int(os.getenv("VISION_MAX_TOKENS", "8192"))
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 CHUNK_PAGE_SIZE = int(os.getenv("VISION_CHUNK_PAGE_SIZE", "5"))
+CHUNK_MAX_CONCURRENCY = int(os.getenv("VISION_CHUNK_MAX_CONCURRENCY", "3"))
 
 # Strict JSON Schema enforced via OpenRouter `response_format: {"type": "json_schema"}`.
 EXTRACTION_JSON_SCHEMA: Dict[str, Any] = {
@@ -169,6 +174,48 @@ class VisionExtractor:
             self.api_key = os.getenv("OPENROUTER_API_KEY", "")
 
     @staticmethod
+    def _normalize_image_bytes(
+        raw_bytes: bytes,
+        *,
+        max_dim: int = 1536,
+        quality: int = 80,
+        fallback_name: str = "",
+    ) -> str:
+        """Converts raw image bytes into a bounded, JPEG-compressed data URL so
+        multi-megabyte phone photos and PDF page scans don't stall vision uploads."""
+        try:
+            pil_img = Image.open(io.BytesIO(raw_bytes))
+            if pil_img.mode != "RGB":
+                pil_img = pil_img.convert("RGB")
+            if max(pil_img.size) > max_dim:
+                pil_img.thumbnail((max_dim, max_dim))
+            buf = io.BytesIO()
+            pil_img.save(buf, format="JPEG", quality=quality)
+            b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
+            return f"data:image/jpeg;base64,{b64}"
+        except Exception:
+            b64 = base64.b64encode(raw_bytes).decode("utf-8")
+            mime = "image/png" if (fallback_name or "").lower().endswith(".png") else "image/jpeg"
+            return f"data:{mime};base64,{b64}"
+
+    @staticmethod
+    def _text_has_provider_header(full_text: str) -> bool:
+        """True when a text-layer PDF already prints provider header clues (hospital/clinic
+        name plus a phone number or US ZIP code), so we can stay on the fast text-only
+        path instead of attaching page-1 letterhead images."""
+        head = (full_text or "")[:1200]
+        has_phone = bool(re.search(r"\b(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}\b", head))
+        has_zip = bool(re.search(r"\b[A-Z]{2}\s+\d{5}(?:-\d{4})?\b", head))
+        has_org = bool(
+            re.search(
+                r"\b(hospital|medical\s+center|health\s+center|clinic|healthcare|health\s+system|memorial|regional|associates|physicians|radiology|laboratory|surgery\s+center)\b",
+                head,
+                re.IGNORECASE,
+            )
+        )
+        return (has_phone and has_zip) or (has_org and (has_phone or has_zip))
+
+    @staticmethod
     def _rasterize_pdf_pages(file_bytes: bytes, max_pages: int = 20) -> list[str]:
         """Renders vector-drawn or Form-XObject PDF pages to JPEG data URLs via pypdfium2."""
         try:
@@ -182,13 +229,14 @@ class VisionExtractor:
             for idx in range(total):
                 page = doc[idx]
                 try:
-                    pil_img = page.render(scale=2.0).to_pil()
+                    # 1.5x (~108 DPI) keeps 8pt CPT codes crisp while halving CPU time on small instances.
+                    pil_img = page.render(scale=1.5).to_pil()
                     if pil_img.mode != "RGB":
                         pil_img = pil_img.convert("RGB")
-                    if max(pil_img.size) > 2048:
-                        pil_img.thumbnail((2048, 2048))
+                    if max(pil_img.size) > 1536:
+                        pil_img.thumbnail((1536, 1536))
                     buf = io.BytesIO()
-                    pil_img.save(buf, format="JPEG", quality=85)
+                    pil_img.save(buf, format="JPEG", quality=80)
                     b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
                     rendered.append(f"data:image/jpeg;base64,{b64}")
                 finally:
@@ -209,44 +257,46 @@ class VisionExtractor:
             reader = pypdf.PdfReader(io.BytesIO(file_bytes))
             pages = reader.pages[:20]
 
-            # Prefer the PDF text layer when meaningful text is present, AND keep
-            # page-1 letterhead/header images (>= 1KB) alongside it so graphical
-            # hospital banners/logos carrying the provider name, address, or phone
-            # are never dropped on text-layer PDFs.
+            # Prefer the PDF text layer when meaningful text is present. If the
+            # text already carries the provider header, stay on the fast text-only
+            # path (~5s). Only attach a compact page-1 letterhead image when the
+            # text is missing header details (graphical logo/banner).
             full_text = "\n".join([page.extract_text() or "" for page in pages]).strip()
             if len(full_text) >= 80:
                 results: list[Any] = [("text", full_text)]
-                first_page_images = [
-                    im for im in (pages[0].images or [])
-                    if len(im.data or b"") >= 1024
-                ]
-                first_page_images.sort(key=lambda im: len(im.data or b""), reverse=True)
-                for im in first_page_images[:2]:
-                    try:
-                        pil_img = Image.open(io.BytesIO(im.data))
-                        if pil_img.mode != "RGB":
-                            pil_img = pil_img.convert("RGB")
-                        if max(pil_img.size) > 1600:
-                            pil_img.thumbnail((1600, 1600))
-                        buf = io.BytesIO()
-                        pil_img.save(buf, format="JPEG", quality=85)
-                        b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
-                        results.append(f"data:image/jpeg;base64,{b64}")
-                    except Exception:
-                        b64 = base64.b64encode(im.data).decode("utf-8")
-                        mime = "image/png" if (im.name or "").lower().endswith(".png") else "image/jpeg"
-                        results.append(f"data:{mime};base64,{b64}")
+                if not self._text_has_provider_header(full_text):
+                    first_page_images = [
+                        im for im in (pages[0].images or [])
+                        if len(im.data or b"") >= 1024
+                    ]
+                    first_page_images.sort(key=lambda im: len(im.data or b""), reverse=True)
+                    if first_page_images:
+                        top_im = first_page_images[0]
+                        results.append(
+                            self._normalize_image_bytes(
+                                top_im.data,
+                                max_dim=1024,
+                                quality=80,
+                                fallback_name=top_im.name or "",
+                            )
+                        )
                 return results
 
-            # Scanned PDF without a usable text layer: extract the largest
-            # embedded image per page so logos do not crowd out the page scan.
+            # Scanned PDF without a usable text layer: extract and compress the
+            # largest embedded image per page so raw multi-MB phone photos never
+            # bloat the OpenRouter payload.
             for page in pages:
                 images = list(page.images or [])
                 if images:
                     largest = max(images, key=lambda im: len(im.data or b""))
-                    b64 = base64.b64encode(largest.data).decode("utf-8")
-                    mime = "image/png" if largest.name.lower().endswith(".png") else "image/jpeg"
-                    b64_images.append(f"data:{mime};base64,{b64}")
+                    b64_images.append(
+                        self._normalize_image_bytes(
+                            largest.data,
+                            max_dim=1536,
+                            quality=80,
+                            fallback_name=largest.name or "",
+                        )
+                    )
 
             if not b64_images:
                 # Vector-drawn or Form-XObject PDF with no usable text layer and
@@ -257,20 +307,14 @@ class VisionExtractor:
                 return [("text", full_text)]
         else:
             # Direct image file (PNG, JPG, WebP)
-            # Normalize with PIL to ensure valid JPEG/PNG format and reasonable dimensions
-            img = Image.open(io.BytesIO(file_bytes))
-            if img.mode != "RGB":
-                img = img.convert("RGB")
-            
-            # Resize if overly massive (>2048px on longest side) to optimize latency & tokens
-            max_dim = 2048
-            if max(img.size) > max_dim:
-                img.thumbnail((max_dim, max_dim))
-
-            buffer = io.BytesIO()
-            img.save(buffer, format="JPEG", quality=85)
-            b64 = base64.b64encode(buffer.getvalue()).decode("utf-8")
-            b64_images.append(f"data:image/jpeg;base64,{b64}")
+            b64_images.append(
+                self._normalize_image_bytes(
+                    file_bytes,
+                    max_dim=1536,
+                    quality=80,
+                    fallback_name=filename,
+                )
+            )
 
         return b64_images
 
@@ -511,53 +555,58 @@ class VisionExtractor:
         client: httpx.AsyncClient,
         headers: Dict[str, str],
         messages: list[Dict[str, Any]],
+        *,
+        deadline: Optional[float] = None,
+        models_override: Optional[list[str]] = None,
+        per_call_timeout: Optional[float] = None,
     ) -> Dict[str, Any]:
         """Runs extraction with strict JSON schema + model fallback chain.
 
-        Every failed attempt is logged and recorded. Until 2026-12-05 this
-        swallowed them: `last_error` was raised only if *every* model failed,
-        so one model failing on every single read produced no log line, no
-        field in the response, and no alert.
-
-        It had been doing exactly that. VISION_MODEL still defaulted to
-        google/gemini-2.5-flash, which OpenRouter had retired, so the primary
-        404'd every time and the chain fell through to the fallback on every
-        read -- measured against production on 2026-12-05, on both the image
-        and the text path. The reported symptom was slow, unreliable autofill,
-        which is what sent us looking at the document parsing instead. A
-        fallback that cannot be observed is a fallback that hides a dead
-        config value for as long as the backup holds out.
-
-        The chain itself used to be [VISION_MODEL, FALLBACK, VISION_MODEL].
-        Retrying the primary as the third attempt is worth nothing: a model
-        that just failed on this exact request is the least likely of the two
-        to answer, and when the failure is the model id rather than the
-        request, that attempt cannot succeed at all -- so a transient fallback
-        failure spent the last chance on a guaranteed loss. Each model is
-        tried once, in order.
+        Every failed attempt is logged and recorded, and every call is bounded by
+        the overall extraction deadline so the engine never hangs past the web
+        app's timeout budget.
         """
-        models = [VISION_MODEL, FALLBACK_VISION_MODEL]
+        models = models_override or [VISION_MODEL, FALLBACK_VISION_MODEL]
+        call_cap = per_call_timeout or VISION_TIMEOUT_SECONDS
         attempts: list[Dict[str, Any]] = []
         last_error: Exception = RuntimeError("no vision model was tried")
         for attempt, model in enumerate(models):
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining < 5.0:
+                    last_error = TimeoutError("extraction time budget exhausted")
+                    break
+                timeout_for_call = min(call_cap, remaining)
+            else:
+                timeout_for_call = call_cap
+
             payload: Dict[str, Any] = {
                 "model": model,
                 "messages": messages,
                 "temperature": 0,
                 "seed": EXTRACTION_SEED,
-                "max_tokens": 16000,
+                "max_tokens": VISION_MAX_TOKENS,
                 "response_format": EXTRACTION_JSON_SCHEMA,
             }
             try:
-                resp = await client.post(OPENROUTER_URL, headers=headers, json=payload)
+                resp = await asyncio.wait_for(
+                    client.post(OPENROUTER_URL, headers=headers, json=payload),
+                    timeout=timeout_for_call,
+                )
                 # Some providers/models reject strict json_schema or high max_tokens
                 # with a generic HTTP 400 (without naming "response_format" verbatim);
                 # retry once without response_format (and safer max_tokens) before failing over.
                 if resp.status_code == 400 and "response_format" in payload:
                     payload.pop("response_format", None)
-                    if "token" in resp.text.lower() and payload.get("max_tokens", 0) > 8192:
-                        payload["max_tokens"] = 8192
-                    resp = await client.post(OPENROUTER_URL, headers=headers, json=payload)
+                    if "token" in resp.text.lower() and payload.get("max_tokens", 0) > 4096:
+                        payload["max_tokens"] = 4096
+                    retry_timeout = timeout_for_call
+                    if deadline is not None:
+                        retry_timeout = min(call_cap, max(5.0, deadline - time.monotonic()))
+                    resp = await asyncio.wait_for(
+                        client.post(OPENROUTER_URL, headers=headers, json=payload),
+                        timeout=retry_timeout,
+                    )
                 if resp.status_code != 200:
                     raise RuntimeError(f"OpenRouter API error (HTTP {resp.status_code}): {resp.text[:300]}")
                 raw_content = resp.json()["choices"][0]["message"]["content"]
@@ -585,32 +634,27 @@ class VisionExtractor:
                 # missing, and the one place it mattered.
                 print(f"[VISION] {model} failed: {str(err)[:300]}", flush=True)
                 if attempt < len(models) - 1:
-                    await asyncio.sleep(min(2.0 * (attempt + 1), 5.0))
+                    sleep_for = min(1.5 * (attempt + 1), 3.0)
+                    if deadline is None or (deadline - time.monotonic()) > sleep_for + 5.0:
+                        await asyncio.sleep(sleep_for)
         raise RuntimeError(
             f"The bill could not be read after {len(models)} attempts: {last_error}"
         )
 
     async def extract_bill_multi(self, files_data: list[tuple[bytes, str]]) -> Dict[str, Any]:
         """
-        Extracts structured medical bill metadata using multimodal AI (Gemini 2.5 Flash / Qwen 2.5 VL).
-        Uses strict JSON schema outputs, chunks long image bills (>5 pages), and runs a
-        math self-verification retry pass when line-item sums disagree with total_billed.
+        Extracts structured medical bill metadata using multimodal AI.
+        Enforces an overall time budget, chunks long image bills (>5 pages) in
+        parallel, and runs a bounded math-verification retry only when time allows.
         """
         if not self.api_key:
             raise ValueError("OPENROUTER_API_KEY is not configured in .env")
 
+        started_at = time.monotonic()
+        deadline = started_at + EXTRACTION_TOTAL_BUDGET_SECONDS
+
         # In a worker thread, because this is synchronous pypdf/PIL work:
         # rasterising up to 20 PDF pages, or decoding and resizing an image.
-        # Called directly it ran on the event loop, and this service is one
-        # uvicorn worker on an instance with no spare one -- so a single read
-        # stalled every other request, /api/health included.
-        #
-        # Measured against production on 2026-12-05: health answered in 1.0s
-        # idle and 11.8s, 16.2s and 13.1s during one read, with a 503 and a
-        # 502 in the middle. Render sheds those, the web app reads a shed as
-        # "the reader is busy", and the information step eventually gives the
-        # customer a blank form. The retries on both sides were absorbing
-        # contention this service was inflicting on itself.
         processed = await asyncio.to_thread(self.process_multiple_files, files_data)
         if not processed:
             raise ValueError("Could not extract readable images or content from uploaded file(s).")
@@ -627,11 +671,13 @@ class VisionExtractor:
 
         async with httpx.AsyncClient(timeout=VISION_TIMEOUT_SECONDS) as client:
             if len(image_parts) > CHUNK_PAGE_SIZE:
-                # Extract long multi-page image bills in batches of CHUNK_PAGE_SIZE pages
-                # so output tokens never truncate and attention stays sharp across all pages.
-                chunk_results: list[Dict[str, Any]] = []
+                # Extract long multi-page image bills in concurrent batches of
+                # CHUNK_PAGE_SIZE pages so a 10-20 page bill finishes in ~1 chunk
+                # duration rather than stacking sequential timeouts.
                 total_pages = len(image_parts)
-                for start in range(0, total_pages, CHUNK_PAGE_SIZE):
+                sem = asyncio.Semaphore(max(1, CHUNK_MAX_CONCURRENCY))
+
+                async def _extract_chunk(start: int) -> Dict[str, Any]:
                     batch = image_parts[start : start + CHUNK_PAGE_SIZE]
                     end = start + len(batch)
                     batch_content: list[Dict[str, Any]] = [
@@ -655,7 +701,13 @@ class VisionExtractor:
                         {"role": "system", "content": EXTRACTION_SYSTEM_PROMPT},
                         {"role": "user", "content": batch_content},
                     ]
-                    chunk_results.append(await self._invoke_extraction_messages(client, headers, chunk_messages))
+                    async with sem:
+                        return await self._invoke_extraction_messages(
+                            client, headers, chunk_messages, deadline=deadline
+                        )
+
+                chunk_starts = list(range(0, total_pages, CHUNK_PAGE_SIZE))
+                chunk_results = list(await asyncio.gather(*(_extract_chunk(s) for s in chunk_starts)))
                 parsed_data = self._merge_chunk_results(chunk_results)
             else:
                 messages: list[Dict[str, Any]] = [
@@ -686,13 +738,22 @@ class VisionExtractor:
                         })
                     messages.append({"role": "user", "content": user_content})
 
-                parsed_data = await self._invoke_extraction_messages(client, headers, messages)
+                parsed_data = await self._invoke_extraction_messages(
+                    client, headers, messages, deadline=deadline
+                )
 
-                # Math self-verification retry pass: if itemized line items disagree with
-                # total_billed by more than max($5, 5%), ask the model once to reconcile
-                # missing or misread rows and keep whichever reading reconciles closer.
+                # Math self-verification retry pass: only run when plenty of time
+                # remains, and cap it to a single fast pass on the winning model so
+                # a discrepancy from adjustments/discounts never causes a timeout.
                 math_check = self.verify_extraction_math(parsed_data)
-                if parsed_data.get("is_itemized") and not math_check["passed"]:
+                elapsed = time.monotonic() - started_at
+                remaining_budget = deadline - time.monotonic()
+                if (
+                    parsed_data.get("is_itemized")
+                    and not math_check["passed"]
+                    and elapsed < MATH_RETRY_MAX_ELAPSED_SECONDS
+                    and remaining_budget >= 30.0
+                ):
                     retry_messages = messages + [
                         {"role": "assistant", "content": json.dumps(parsed_data)},
                         {
@@ -706,8 +767,16 @@ class VisionExtractor:
                             ),
                         },
                     ]
+                    winning_model = parsed_data.get("read_by_model")
                     try:
-                        retried = await self._invoke_extraction_messages(client, headers, retry_messages)
+                        retried = await self._invoke_extraction_messages(
+                            client,
+                            headers,
+                            retry_messages,
+                            deadline=min(deadline, time.monotonic() + 35.0),
+                            models_override=[winning_model] if winning_model else None,
+                            per_call_timeout=35.0,
+                        )
                         retry_check = self.verify_extraction_math(retried)
                         if retry_check["line_delta"] < math_check["line_delta"]:
                             parsed_data = retried

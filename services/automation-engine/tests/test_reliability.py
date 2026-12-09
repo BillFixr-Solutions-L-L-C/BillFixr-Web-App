@@ -450,3 +450,80 @@ def test_inbound_webhook_matches_by_in_reply_to_and_records_unmatched():
     assert wh_missing.json()["status"] == "not_found"
     unmatched = server.NegotiationRepository.list_unmatched_replies()
     assert any(u["tracking_code"] == missing_code for u in unmatched)
+
+
+def test_text_pdf_with_provider_header_stays_fast_text_only(monkeypatch):
+    """When a text-layer PDF already prints the hospital name, address, and phone,
+    keep it text-only so OpenRouter answers in seconds instead of running vision."""
+    import io
+    import random
+    from PIL import Image
+
+    img = Image.frombytes("RGB", (200, 80), random.Random(7).randbytes(200 * 80 * 3))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    fake_img = MagicMock()
+    fake_img.data = buf.getvalue()
+    fake_img.name = "logo.png"
+
+    fake_page = MagicMock()
+    fake_page.extract_text.return_value = (
+        "Riverside Regional Medical Center\n"
+        "4500 Healthcare Blvd, Nashville, TN 37208\n"
+        "Billing Office: (615) 555-0194\n"
+        "Account #884210 Total Billed $2,400.00 CPT 99284 Emergency Dept Visit Level 4"
+    )
+    fake_page.images = [fake_img]
+    fake_reader = MagicMock()
+    fake_reader.pages = [fake_page]
+
+    monkeypatch.setattr("engine.vision_extractor.pypdf.PdfReader", lambda _bio: fake_reader)
+    ex = VisionExtractor(api_key="test-key")
+    items = ex.process_file_to_images(b"%PDF-1.4", "text_with_header.pdf")
+    assert len(items) == 1
+    assert isinstance(items[0], tuple) and items[0][0] == "text"
+
+
+def test_scanned_pdf_images_are_resized_and_compressed(monkeypatch):
+    """Scanned PDFs built from full-res phone photos must be resized and JPEG-compressed."""
+    import base64
+    import io
+    from PIL import Image
+
+    big_img = Image.new("RGB", (2800, 2100), color=(240, 240, 240))
+    buf = io.BytesIO()
+    big_img.save(buf, format="PNG")
+    fake_img = MagicMock()
+    fake_img.data = buf.getvalue()
+    fake_img.name = "photo.png"
+
+    fake_page = MagicMock()
+    fake_page.extract_text.return_value = ""
+    fake_page.images = [fake_img]
+    fake_reader = MagicMock()
+    fake_reader.pages = [fake_page]
+
+    monkeypatch.setattr("engine.vision_extractor.pypdf.PdfReader", lambda _bio: fake_reader)
+    ex = VisionExtractor(api_key="test-key")
+    items = ex.process_file_to_images(b"%PDF-1.4", "phone_scan.pdf")
+    assert len(items) == 1
+    assert items[0].startswith("data:image/jpeg;base64,")
+    decoded = Image.open(io.BytesIO(base64.b64decode(items[0].split(",", 1)[1])))
+    assert max(decoded.size) <= 1536
+
+
+def test_math_retry_is_skipped_when_first_pass_already_slow(monkeypatch):
+    """When the first extraction pass is already slow, skip the math-verification
+    second pass so a discrepancy from adjustments never triggers a 504 timeout."""
+    ex = _extractor(monkeypatch)
+    mismatched = {
+        "provider_name": "General Hospital",
+        "is_itemized": True,
+        "total_billed": 5000.0,
+        "patient_due": 2000.0,
+        "line_items": [{"line_id": "L1", "description": "ER Visit", "cpt_code": "99284", "charge_amount": 1000.0}],
+    }
+    monkeypatch.setattr("engine.vision_extractor.MATH_RETRY_MAX_ELAPSED_SECONDS", 0.0)
+    result, post = _run_with_replies(ex, [_response(200, json.dumps(mismatched))], monkeypatch)
+    assert post.call_count == 1
+    assert result["total_billed"] == 5000.0
