@@ -9,11 +9,22 @@ import {
   mapBillAnalysisFromEngine,
   mapCaseFieldsFromEngine,
 } from "@/lib/engineAnalysisMapping";
-import { isEngineExtraction, storedBillData } from "@/lib/engineBillData";
+import { applyBillOverrides, isEngineExtraction, storedBillData } from "@/lib/engineBillData";
+import { withEngineRetry } from "@/lib/engineRetry";
 import { auditBill, extractBill, generateLetter } from "@/lib/automation-engine";
 import { guessContentType } from "@/lib/contentType";
 import type { AiCaseProcessingResponse } from "@/types/ai";
+import type { EngineExtraction } from "@/types/automation-engine";
 import { MAX_RESCANS, canRescan, remaining, used } from "@/lib/rescan";
+
+const PLACEHOLDERS = new Set(["string", "null", "n/a", "na", "none", "unknown", "yyyy-mm-dd"]);
+
+function cleanExtractedText(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed || PLACEHOLDERS.has(trimmed.toLowerCase())) return null;
+  return trimmed;
+}
 
 // Stands in for the real trigger (an automated pipeline kicking this off
 // right after upload) the same way /api/dev/advance-case stands in for
@@ -51,7 +62,7 @@ export async function POST(request: Request) {
   const { data: caseRow } = await supabase
     .from("cases")
     .select(
-      "id, user_id, bill_id, negotiation_id, rescanned_at, rescan_count, bills(id, filename, storage_url, analysis_result, provider_name, provider_email, provider_phone, provider_address)",
+      "id, user_id, bill_id, negotiation_id, rescanned_at, rescan_count, bills(id, filename, storage_url, analysis_result, provider_name, provider_email, provider_phone, provider_address, service_date, statement_date)",
     )
     .eq("id", caseId)
     .single();
@@ -164,11 +175,18 @@ export async function POST(request: Request) {
         { status: 500 },
       );
     }
+    const deadline = Date.now() + 260_000;
+    const rawBytes = await fileBlob.arrayBuffer();
+    const contentType = guessContentType(bill.filename);
     try {
-      const reread = await extractBill({
-        filename: bill.filename,
-        bytes: new Blob([await fileBlob.arrayBuffer()], { type: guessContentType(bill.filename) }),
-      });
+      const reread = await withEngineRetry(
+        () =>
+          extractBill({
+            filename: bill.filename,
+            bytes: new Blob([rawBytes], { type: contentType }),
+          }),
+        { deadline },
+      );
       if (!isEngineExtraction(reread)) {
         // A 200 carrying something that is not a reading is a failure,
         // and the old reading is still the better of the two.
@@ -252,22 +270,34 @@ export async function POST(request: Request) {
   let billFields: Record<string, unknown> = {};
 
   if (usingEngine && engineBillData) {
+    // Overlay customer-saved edits from CaseInformationStep / HeaderInformationCard
+    // onto the cached extraction so audits and draft letters use corrected details.
+    const effectiveBillData = applyBillOverrides(engineBillData, {
+      providerName: bill.provider_name,
+      serviceDate: bill.service_date,
+      statementDate: bill.statement_date,
+    });
+    const engineDeadline = Date.now() + 260_000;
     // Audited by the engine, from the reading the engine already made.
     // The savings quoted to the customer and the engine's own settlement
     // offer are now two views of one `settlement_options` -- they used to
     // be unrelated numbers that disagreed on the same bill.
     let audit;
     try {
-      audit = await auditBill(engineBillData);
+      audit = await withEngineRetry(() => auditBill(effectiveBillData), { deadline: engineDeadline });
     } catch (err) {
       console.error("Engine audit failed for case", caseId, err);
       return NextResponse.json({ error: "We couldn't audit this bill.", stage: "engine_audit" }, { status: 502 });
     }
     let draftLetter: string | null = null;
     try {
-      const generated = await generateLetter(
-        audit,
-        audit.settlement_options?.aggressive_offer ?? audit.settlement_options?.fair_market_offer ?? 0,
+      const generated = await withEngineRetry(
+        () =>
+          generateLetter(
+            audit,
+            audit.settlement_options?.aggressive_offer ?? audit.settlement_options?.fair_market_offer ?? 0,
+          ),
+        { deadline: engineDeadline },
       );
       draftLetter = generated?.letter_markdown?.trim() || null;
     } catch (err) {
@@ -275,9 +305,29 @@ export async function POST(request: Request) {
       // still builds the first letter deterministically when Proceed runs.
       console.error("Engine letter draft failed for case", caseId, err);
     }
-    billAnalysis = mapBillAnalysisFromEngine(engineBillData, audit);
+    billAnalysis = mapBillAnalysisFromEngine(effectiveBillData, audit);
     ({ errorsDetected, savingsFound, appealLetterText, aiSummaryText } = mapCaseFieldsFromEngine(audit, draftLetter));
-    adminAnalysis = mapAdminCaseAnalysisFromEngine(engineBillData, audit, draftLetter);
+    adminAnalysis = mapAdminCaseAnalysisFromEngine(effectiveBillData, audit, draftLetter);
+
+    // On a re-scan (force), backfill any still-blank provider/date columns on
+    // `bills` from the fresh engine reading without overwriting customer edits.
+    if (force && isEngineExtraction(cached?.engine_result)) {
+      const raw = cached.engine_result as EngineExtraction;
+      const backfill: [string, unknown, unknown][] = [
+        ["provider_name", bill.provider_name, raw.provider_name],
+        ["provider_email", bill.provider_email, raw.provider_email],
+        ["provider_phone", bill.provider_phone, raw.provider_phone],
+        ["provider_address", bill.provider_address, raw.provider_address],
+        ["service_date", bill.service_date, raw.date_of_service],
+        ["statement_date", bill.statement_date, raw.statement_date],
+      ];
+      for (const [col, existing, incoming] of backfill) {
+        if (!cleanExtractedText(existing)) {
+          const val = cleanExtractedText(incoming);
+          if (val) billFields[col] = val;
+        }
+      }
+    }
   } else {
     const extraction = result?.processed_documents?.[0]?.extraction;
     if (!extraction) {

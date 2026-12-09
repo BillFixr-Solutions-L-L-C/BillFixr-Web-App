@@ -38,7 +38,12 @@ export function engineRetryDelayMs(attempt: number): number {
 // negotiation sweep face the same free-tier shedding and must agree on
 // what counts as it.
 export function isEngineUnavailable(err: unknown): boolean {
-  return err instanceof AutomationEngineError && (err.status === 429 || err.status >= 500);
+  if (!err || typeof err !== "object") return false;
+  const status = (err as { status?: unknown }).status;
+  const isEngineErr =
+    (typeof AutomationEngineError === "function" && err instanceof AutomationEngineError) ||
+    (err as { name?: unknown }).name === "AutomationEngineError";
+  return isEngineErr && typeof status === "number" && (status === 429 || status >= 500);
 }
 
 /**

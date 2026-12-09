@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { findProviderContact, preferredBackend } from "@/lib/aiStack";
+import { withEngineRetry } from "@/lib/engineRetry";
 
 // Live web search + NPI lookup behind a free-tier cold start can take up to
 // a minute; keep the route budget above the client's 90s timeout.
@@ -82,7 +83,10 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
 
   let contact;
   try {
-    contact = await findProviderContact({ name: searchName, address: searchAddress });
+    contact = await withEngineRetry(
+      () => findProviderContact({ name: searchName, address: searchAddress }),
+      { deadline: Date.now() + 100_000 },
+    );
   } catch (err) {
     console.error("Provider contact lookup failed for bill", id, err);
     return NextResponse.json(

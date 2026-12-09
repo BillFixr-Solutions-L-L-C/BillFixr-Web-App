@@ -240,14 +240,16 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
     statement_date: str(extraction.statement_date),
   };
 
-  // Never overwrite something the customer has already typed.
+  // Never overwrite something the customer has already typed. Use str() on
+  // existing bill columns too so an empty/whitespace string stored in the DB
+  // never blocks extracted hospital details from filling in.
   const merged = {
-    provider_name: bill.provider_name ?? found.provider_name,
-    provider_email: bill.provider_email ?? found.provider_email,
-    provider_phone: bill.provider_phone ?? found.provider_phone,
-    provider_address: bill.provider_address ?? found.provider_address,
-    service_date: bill.service_date ?? found.service_date,
-    statement_date: bill.statement_date ?? found.statement_date,
+    provider_name: str(bill.provider_name) ?? found.provider_name,
+    provider_email: str(bill.provider_email) ?? found.provider_email,
+    provider_phone: str(bill.provider_phone) ?? found.provider_phone,
+    provider_address: str(bill.provider_address) ?? found.provider_address,
+    service_date: str(bill.service_date) ?? found.service_date,
+    statement_date: str(bill.statement_date) ?? found.statement_date,
   };
   const { error: updateError } = await admin.from("bills").update(merged).eq("id", id);
   if (updateError) {
@@ -269,6 +271,7 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
     fields: {
       clientName: str(extraction.patient_name) ?? "",
       address: str(extraction.patient_address) ?? "",
+      clientHospitalNumber: str(extraction.account_number) ?? "",
       hospitalName: merged.provider_name ?? "",
       billingManagerEmail: merged.provider_email ?? "",
       hospitalAddress: merged.provider_address ?? "",

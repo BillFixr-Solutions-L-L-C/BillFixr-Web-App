@@ -56,6 +56,30 @@ class InboundEmailPoller:
         cleaned = "\n".join(lines).strip()
         return cleaned or raw_body.strip()
 
+    def resolve_negotiation_for_reply(
+        self,
+        tracking_code: Optional[str],
+        in_reply_to: str = "",
+        references: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        """Resolves a negotiation by tracking code first, falling back to RFC 5322
+        In-Reply-To / References headers when a hospital portal strips the subject tag."""
+        if tracking_code:
+            neg = NegotiationRepository.get_negotiation(tracking_code)
+            if neg:
+                return neg
+        header_tokens: List[str] = []
+        for header_val in (in_reply_to, references):
+            if header_val:
+                header_tokens.extend(re.findall(r"<[^>]+>", header_val))
+                stripped = header_val.strip()
+                if stripped and stripped not in header_tokens:
+                    header_tokens.append(stripped)
+        matched_id = NegotiationRepository.find_id_by_message_id(header_tokens)
+        if matched_id:
+            return NegotiationRepository.get_negotiation(matched_id)
+        return None
+
     def _extract_tracking_code(self, subject: str, body: str) -> Optional[str]:
         # Pattern: BFX-XXXXX-XXXXXX
         match = re.search(r"BFX-[A-Z0-9]{4,10}-[A-Z0-9]{4,10}", subject, re.IGNORECASE)
@@ -168,18 +192,22 @@ class InboundEmailPoller:
                         if pdf_payload:
                             attachments.append({"filename": filename or "attachment.pdf", "content": pdf_payload})
 
-                tracking_code = self._extract_tracking_code(subject, body)
-                if not tracking_code:
-                    continue
-
-                # Extract RFC 5322 threading headers
+                # Extract RFC 5322 threading headers before matching so replies
+                # that dropped the tracking tag from the subject can still match
+                # by In-Reply-To / References.
                 inbound_msg_id = (msg.get("Message-ID") or "").strip()
                 inbound_in_reply_to = (msg.get("In-Reply-To") or "").strip()
                 inbound_references = (msg.get("References") or "").strip()
 
-                # Find associated negotiation
-                neg = NegotiationRepository.get_negotiation(tracking_code)
+                tracking_code = self._extract_tracking_code(subject, body)
+                neg = self.resolve_negotiation_for_reply(
+                    tracking_code,
+                    in_reply_to=inbound_in_reply_to,
+                    references=inbound_references,
+                )
                 if not neg:
+                    if not tracking_code:
+                        continue
                     # A BFX- code in a reply means this engine sent that
                     # letter, so having no negotiation for it is never
                     # normal: either the store was wiped, or it was
@@ -219,6 +247,7 @@ class InboundEmailPoller:
                             sender,
                         )
                     continue
+                tracking_code = tracking_code or neg.get("tracking_code") or ""
 
                 # Check if this exact text is already in the negotiation timeline
                 clean_text = self._clean_body(body)

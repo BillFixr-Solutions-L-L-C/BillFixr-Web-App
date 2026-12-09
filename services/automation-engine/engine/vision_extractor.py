@@ -19,8 +19,8 @@ import pypdf
 load_service_env()
 
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
-VISION_MODEL = os.getenv("VISION_MODEL", "google/gemini-2.5-flash")
-FALLBACK_VISION_MODEL = "qwen/qwen2.5-vl-72b-instruct"
+VISION_MODEL = os.getenv("VISION_MODEL", "qwen/qwen2.5-vl-72b-instruct")
+FALLBACK_VISION_MODEL = os.getenv("FALLBACK_VISION_MODEL", "qwen/qwen3-vl-235b-a22b-instruct")
 # A multi-page bill at 8000 output tokens does not fit in the 45s this used
 # to allow; the web app already waits up to 240s for the whole call.
 # A fixed seed, so the same document asked the same question gets the same
@@ -109,7 +109,7 @@ EXTRACTION_SYSTEM_PROMPT = """You are an expert US Medical Billing Auditor and M
 Your job is to examine images or documents of hospital, clinic, or physician medical bills and extract complete, verbatim structured data with maximum accuracy so downstream billing audit rules can detect every overcharge, duplicate, unbundled supply, upcode, and statutory protection.
 
 Strict Extraction Rules:
-1. Provider Details: Provider/Hospital/Clinic name, full mailing/billing address, billing phone, and billing email or dispute address (leave empty string "" if not printed—never invent).
+1. Provider Details: Provider/Hospital/Clinic name, full mailing/billing address, billing phone, and billing email or dispute address. Read these carefully from the top letterhead, logo banner, remit-to stub, return-address box, or page footer (checking both text and any header image). Leave empty string "" only if genuinely not printed—never invent.
 2. Patient & Statement Details: Patient name, patient/guarantor mailing address as printed, account or invoice number, statement date, and date(s) of service (format all dates as YYYY-MM-DD when possible).
 3. Classification: Set "is_itemized": true ONLY if the bill lists individual procedures/services with per-line charges; set false if it only shows departmental summary totals (e.g. "Lab: $500").
 4. Financials: Extract exact total_billed (gross charges), insurance_paid (insurer payments + contractual adjustments if shown), and patient_due (final balance demanded from patient). Never confuse total_billed with patient_due.
@@ -168,6 +168,35 @@ class VisionExtractor:
             load_service_env(override=True)
             self.api_key = os.getenv("OPENROUTER_API_KEY", "")
 
+    @staticmethod
+    def _rasterize_pdf_pages(file_bytes: bytes, max_pages: int = 20) -> list[str]:
+        """Renders vector-drawn or Form-XObject PDF pages to JPEG data URLs via pypdfium2."""
+        try:
+            import pypdfium2 as pdfium  # type: ignore
+        except ImportError:
+            return []
+        rendered: list[str] = []
+        doc = pdfium.PdfDocument(file_bytes)
+        try:
+            total = min(len(doc), max_pages)
+            for idx in range(total):
+                page = doc[idx]
+                try:
+                    pil_img = page.render(scale=2.0).to_pil()
+                    if pil_img.mode != "RGB":
+                        pil_img = pil_img.convert("RGB")
+                    if max(pil_img.size) > 2048:
+                        pil_img.thumbnail((2048, 2048))
+                    buf = io.BytesIO()
+                    pil_img.save(buf, format="JPEG", quality=85)
+                    b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
+                    rendered.append(f"data:image/jpeg;base64,{b64}")
+                finally:
+                    page.close()
+        finally:
+            doc.close()
+        return rendered
+
     def process_file_to_images(self, file_bytes: bytes, filename: str) -> list[str]:
         """
         Converts uploaded file (image or PDF) into base64 image data URLs.
@@ -180,13 +209,34 @@ class VisionExtractor:
             reader = pypdf.PdfReader(io.BytesIO(file_bytes))
             pages = reader.pages[:20]
 
-            # Prefer the PDF text layer when meaningful text is present: a
-            # text-based statement often embeds a tiny hospital logo image on
-            # page 1, and grabbing that logo instead of the text would drop the
-            # entire bill.
+            # Prefer the PDF text layer when meaningful text is present, AND keep
+            # page-1 letterhead/header images (>= 1KB) alongside it so graphical
+            # hospital banners/logos carrying the provider name, address, or phone
+            # are never dropped on text-layer PDFs.
             full_text = "\n".join([page.extract_text() or "" for page in pages]).strip()
             if len(full_text) >= 80:
-                return [("text", full_text)]
+                results: list[Any] = [("text", full_text)]
+                first_page_images = [
+                    im for im in (pages[0].images or [])
+                    if len(im.data or b"") >= 1024
+                ]
+                first_page_images.sort(key=lambda im: len(im.data or b""), reverse=True)
+                for im in first_page_images[:2]:
+                    try:
+                        pil_img = Image.open(io.BytesIO(im.data))
+                        if pil_img.mode != "RGB":
+                            pil_img = pil_img.convert("RGB")
+                        if max(pil_img.size) > 1600:
+                            pil_img.thumbnail((1600, 1600))
+                        buf = io.BytesIO()
+                        pil_img.save(buf, format="JPEG", quality=85)
+                        b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
+                        results.append(f"data:image/jpeg;base64,{b64}")
+                    except Exception:
+                        b64 = base64.b64encode(im.data).decode("utf-8")
+                        mime = "image/png" if (im.name or "").lower().endswith(".png") else "image/jpeg"
+                        results.append(f"data:{mime};base64,{b64}")
+                return results
 
             # Scanned PDF without a usable text layer: extract the largest
             # embedded image per page so logos do not crowd out the page scan.
@@ -197,6 +247,11 @@ class VisionExtractor:
                     b64 = base64.b64encode(largest.data).decode("utf-8")
                     mime = "image/png" if largest.name.lower().endswith(".png") else "image/jpeg"
                     b64_images.append(f"data:{mime};base64,{b64}")
+
+            if not b64_images:
+                # Vector-drawn or Form-XObject PDF with no usable text layer and
+                # no direct embedded images: rasterize pages before giving up.
+                b64_images.extend(self._rasterize_pdf_pages(file_bytes, max_pages=20))
 
             if not b64_images and full_text:
                 return [("text", full_text)]
@@ -266,10 +321,12 @@ class VisionExtractor:
         text_parts = [item[1].strip() for item in processed if isinstance(item, tuple) and item[0] == "text" and (item[1] or "").strip()]
         image_parts = [item for item in processed if isinstance(item, str) and item.startswith("data:image")]
 
-        # Text-only PDF(s): already transcribed -- exact, free, and better than
-        # asking a model to read a picture of it.
-        if text_parts and not image_parts:
-            return "\n\n".join(text_parts)
+        # Text-based PDF(s): already transcribed -- exact, free, and better than
+        # asking a model to read a picture of it (even if page 1 also carries a
+        # letterhead logo image).
+        combined_text = "\n\n".join(text_parts)
+        if len(combined_text) >= 80 or (text_parts and not image_parts):
+            return combined_text
 
         if not image_parts:
             return ""
@@ -300,31 +357,29 @@ class VisionExtractor:
             "HTTP-Referer": "https://billfixr.com",
             "X-Title": "BillFixr AI Negotiator",
         }
-        payload = {
-            "model": VISION_MODEL,
-            "messages": [{"role": "user", "content": user_content}],
-            # A transcription, so no room for invention.
-            "temperature": 0,
-            "max_tokens": 4000,
-        }
-
-        async with httpx.AsyncClient(timeout=45.0) as client:
-            try:
-                resp = await client.post(OPENROUTER_URL, headers=headers, json=payload)
-                if resp.status_code != 200:
-                    payload["model"] = FALLBACK_VISION_MODEL
+        models = [VISION_MODEL, FALLBACK_VISION_MODEL]
+        last_error: Exception = RuntimeError("no vision model was tried")
+        async with httpx.AsyncClient(timeout=VISION_TIMEOUT_SECONDS) as client:
+            for model in models:
+                payload = {
+                    "model": model,
+                    "messages": [{"role": "user", "content": user_content}],
+                    # A transcription, so no room for invention.
+                    "temperature": 0,
+                    "max_tokens": 4000,
+                }
+                try:
                     resp = await client.post(OPENROUTER_URL, headers=headers, json=payload)
-            except Exception:
-                payload["model"] = FALLBACK_VISION_MODEL
-                resp = await client.post(OPENROUTER_URL, headers=headers, json=payload)
-
-            if resp.status_code != 200:
-                raise RuntimeError(
-                    f"OpenRouter API error (HTTP {resp.status_code}): {resp.text}"
-                )
-            result = resp.json()
-
-        return (result["choices"][0]["message"]["content"] or "").strip()
+                    if resp.status_code != 200:
+                        raise RuntimeError(
+                            f"OpenRouter API error (HTTP {resp.status_code}): {resp.text[:300]}"
+                        )
+                    result = resp.json()
+                    return (result["choices"][0]["message"]["content"] or "").strip()
+                except Exception as err:  # noqa: BLE001 -- try fallback model
+                    last_error = err
+                    print(f"[VISION] read_document_text {model} failed: {str(err)[:300]}", flush=True)
+        raise RuntimeError(f"Could not transcribe document after {len(models)} attempts: {last_error}")
 
     @staticmethod
     def _parse_model_json(raw_content: str) -> Dict[str, Any]:
@@ -412,7 +467,8 @@ class VisionExtractor:
         merged: Dict[str, Any] = {}
         all_items: list[Dict[str, Any]] = []
         notes_parts: list[str] = []
-        for chunk in chunks:
+        all_attempts: list[Dict[str, Any]] = []
+        for chunk_idx, chunk in enumerate(chunks, start=1):
             for field in (
                 "provider_name", "provider_address", "provider_phone", "provider_email",
                 "patient_name", "patient_address", "account_number", "statement_date", "date_of_service",
@@ -434,6 +490,9 @@ class VisionExtractor:
                     all_items.append(dict(item))
             if not merged.get("read_by_model") and chunk.get("read_by_model"):
                 merged["read_by_model"] = chunk["read_by_model"]
+            for att in chunk.get("read_attempts") or []:
+                if isinstance(att, dict):
+                    all_attempts.append({"chunk": chunk_idx, **att})
 
         for idx, item in enumerate(all_items, start=1):
             item["line_id"] = f"L{idx}"
@@ -443,6 +502,8 @@ class VisionExtractor:
         merged.setdefault("is_itemized", len(all_items) > 0)
         merged["line_items"] = all_items
         merged["notes"] = " ".join(notes_parts)
+        if all_attempts:
+            merged["read_attempts"] = all_attempts
         return merged
 
     async def _invoke_extraction_messages(
@@ -489,9 +550,13 @@ class VisionExtractor:
             }
             try:
                 resp = await client.post(OPENROUTER_URL, headers=headers, json=payload)
-                # Some providers/models do not support strict json_schema; retry once without response_format.
-                if resp.status_code == 400 and "response_format" in resp.text.lower():
+                # Some providers/models reject strict json_schema or high max_tokens
+                # with a generic HTTP 400 (without naming "response_format" verbatim);
+                # retry once without response_format (and safer max_tokens) before failing over.
+                if resp.status_code == 400 and "response_format" in payload:
                     payload.pop("response_format", None)
+                    if "token" in resp.text.lower() and payload.get("max_tokens", 0) > 8192:
+                        payload["max_tokens"] = 8192
                     resp = await client.post(OPENROUTER_URL, headers=headers, json=payload)
                 if resp.status_code != 200:
                     raise RuntimeError(f"OpenRouter API error (HTTP {resp.status_code}): {resp.text[:300]}")
