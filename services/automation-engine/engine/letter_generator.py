@@ -18,8 +18,8 @@ from engine.config import ADVOCATE_EMAIL
 load_service_env()
 
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
-REASONING_MODEL = os.getenv("LETTER_MODEL", "google/gemini-2.5-flash")
-FALLBACK_REASONING_MODEL = "deepseek/deepseek-chat"
+REASONING_MODEL = os.getenv("LETTER_MODEL", "deepseek/deepseek-v4-pro")
+FALLBACK_REASONING_MODEL = os.getenv("LETTER_FALLBACK_MODEL", "deepseek/deepseek-v3.2")
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 
 ALLOWED_CITATIONS = list(CITATIONS.values())

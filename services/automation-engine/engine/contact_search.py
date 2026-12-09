@@ -52,8 +52,8 @@ API_URL = "https://openrouter.ai/api/v1/chat/completions"
 # credential and no new vendor. The search itself is OpenRouter's
 # `openrouter:web_search` server tool -- the older `web` plugin and the
 # `:online` model suffix are deprecated.
-MODEL = os.getenv("CONTACT_SEARCH_MODEL", "google/gemini-2.5-flash")
-FALLBACK_MODEL = os.getenv("CONTACT_SEARCH_FALLBACK_MODEL", "openai/gpt-4o-mini")
+MODEL = os.getenv("CONTACT_SEARCH_MODEL", "deepseek/deepseek-v4.1-flash")
+FALLBACK_MODEL = os.getenv("CONTACT_SEARCH_FALLBACK_MODEL", "deepseek/deepseek-v3.2")
 MAX_RESULTS = int(os.getenv("CONTACT_SEARCH_MAX_RESULTS", "5"))
 
 # A customer is watching a spinner while this runs, and the search plus the
