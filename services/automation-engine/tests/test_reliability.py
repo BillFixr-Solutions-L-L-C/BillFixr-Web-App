@@ -331,13 +331,12 @@ def test_text_pdf_keeps_page_one_letterhead_image_alongside_text(monkeypatch):
     """A text-layer PDF often keeps hospital name/address inside a letterhead
     banner image on page 1; dropping images leaves provider fields blank."""
     import io
+    import random
     from PIL import Image
 
-    buf = io.BytesIO()
-    Image.new("RGB", (600, 120), color=(20, 80, 50)).save(buf, format="PNG")
-    # Pad image payload past 1KB threshold cleanly via non-uniform noise if needed
-    img = Image.new("RGB", (600, 120))
-    img.putdata([((x * 7) % 256, (y * 13) % 256, ((x + y) * 5) % 256) for y in range(120) for x in range(600)])
+    # Deterministic random RGB bytes do not compress below the 1KB threshold on any Pillow version.
+    rng = random.Random(42)
+    img = Image.frombytes("RGB", (200, 80), rng.randbytes(200 * 80 * 3))
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     letterhead_bytes = buf.getvalue()
