@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createSupabaseMock } from "@/test/supabaseMock";
 
 import { negotiationSummary, startNegotiationForCase } from "@/lib/startNegotiation";
-import { AutomationEngineTimeoutError } from "@/lib/automation-engine";
+import { AutomationEngineError, AutomationEngineTimeoutError } from "@/lib/automation-engine";
 
 const adminMock = createSupabaseMock();
 const auditBill = vi.fn();
@@ -444,5 +444,49 @@ describe("a start that times out", () => {
     const result = await startNegotiationForCase(adminMock.client as never, CASE);
 
     expect(result).toMatchObject({ started: false, failed: "engine_refused" });
+  });
+});
+
+describe("customer edits and transient engine retries", () => {
+  it("applies customer-saved hospital name, account number, and edited letter before starting", async () => {
+    readyToStart({
+      bill: {
+        id: "bill-1",
+        provider_name: "Corrected General Hospital",
+        provider_email: "billing@hospital.test",
+        provider_support_email: null,
+        analysis_result: { accountNumber: "ACCT-EDITED-9", memberName: "Ada Corrected" },
+      },
+    });
+
+    const result = await startNegotiationForCase(adminMock.client as never, {
+      ...CASE,
+      appeal_letter_text: "Customer reviewed dispute letter body.",
+    });
+
+    expect(result).toMatchObject({ started: true });
+    expect(auditBill).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider_name: "Corrected General Hospital",
+        patient_name: "Ada Corrected",
+        account_number: "ACCT-EDITED-9",
+      }),
+    );
+    expect(startNegotiation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        disputeLetter: "Customer reviewed dispute letter body.",
+      }),
+    );
+  });
+
+  it("retries a transient 503 engine shed before giving up", async () => {
+    vi.stubEnv("AUTOMATION_ENGINE_RETRY_DELAY_MS", "0");
+    readyToStart();
+    auditBill.mockRejectedValueOnce(new AutomationEngineError("busy", 503, "")).mockResolvedValueOnce(AUDIT);
+
+    const result = await startNegotiationForCase(adminMock.client as never, CASE);
+
+    expect(result).toMatchObject({ started: true });
+    expect(auditBill).toHaveBeenCalledTimes(2);
   });
 });

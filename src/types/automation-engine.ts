@@ -288,6 +288,8 @@ export type AutomationNegotiation = {
 export type StartNegotiationInput = {
   auditResult: AutomationAuditResult;
   initialOffer: number;
+  // Optional customer-reviewed/edited dispute letter markdown.
+  disputeLetter?: string;
   // This case's id, tagged onto every letter the engine sends through
   // Resend so its webhook can attribute delivery events back to the case.
   // Without it a letter is sent untracked.

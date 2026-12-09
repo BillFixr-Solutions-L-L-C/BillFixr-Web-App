@@ -98,7 +98,36 @@ export function storedExtraction(result: unknown): AiMedicalBillExtraction | nul
 
 /** The prompt's own placeholders, echoed back when the model found nothing.
  *  Treated as absent rather than passed on as a provider called "string". */
-const PLACEHOLDERS = new Set(["string", "null", "n/a", "na", "none", "unknown", "yyyy-mm-dd"]);
+const PLACEHOLDERS = new Set(["string", "null", "n/a", "na", "none", "unknown", "yyyy-mm-dd", "not found"]);
+
+export type BillDataOverrides = {
+  providerName?: unknown;
+  patientName?: unknown;
+  accountNumber?: unknown;
+  serviceDate?: unknown;
+  statementDate?: unknown;
+};
+
+/** Applies customer-saved edits from `bills` / `HeaderInformationCard` on top
+ *  of the cached extraction so audits and dispute letters never send stale or
+ *  uncorrected provider/patient/account values. */
+export function applyBillOverrides(data: EngineBillData, overrides?: BillDataOverrides | null): EngineBillData {
+  if (!overrides) return data;
+  const provider = text(overrides.providerName);
+  const patient = text(overrides.patientName);
+  const account = text(overrides.accountNumber);
+  const serviceDate = text(overrides.serviceDate);
+  const statementDate = text(overrides.statementDate);
+  if (!provider && !patient && !account && !serviceDate && !statementDate) return data;
+  return {
+    ...data,
+    ...(provider ? { provider_name: provider } : {}),
+    ...(patient ? { patient_name: patient } : {}),
+    ...(account ? { account_number: account } : {}),
+    ...(serviceDate ? { date_of_service: serviceDate } : {}),
+    ...(statementDate ? { statement_date: statementDate } : {}),
+  };
+}
 
 function text(value: unknown): string {
   if (typeof value !== "string") return "";
