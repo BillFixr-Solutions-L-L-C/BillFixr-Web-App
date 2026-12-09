@@ -2,8 +2,9 @@
 
 Most US hospitals do not publish a billing email address, but nearly every US
 facility has a fax number or remit-to postal address in NPPES or on its site.
-This module provides real Phaxio e-Fax and Lob certified-mail delivery with a
-safe TESTING / dry-run fallback when API keys are unset.
+This module provides real Phaxio e-Fax and Lob certified-mail delivery, fails
+loudly when credentials or return-address settings are missing outside test
+mode, and uses a dry-run receipt only when PYTEST_CURRENT_TEST or TESTING is set.
 """
 
 import html as html_lib
@@ -21,6 +22,10 @@ PHAXIO_API_URL = "https://api.phaxio.com/v2.1/faxes"
 LOB_LETTERS_URL = "https://api.lob.com/v1/letters"
 
 
+class MultiChannelNotConfiguredError(RuntimeError):
+    """Raised when live e-Fax or Certified Mail dispatch is requested without credentials."""
+
+
 def _clean_fax(fax: str) -> str:
     digits = re.sub(r"\D+", "", fax or "")
     if len(digits) == 10:
@@ -30,17 +35,26 @@ def _clean_fax(fax: str) -> str:
     return f"+{digits}" if digits else ""
 
 
-def _parse_us_address(address: str) -> Dict[str, str]:
+def _parse_us_address(address: str, strict: bool = False) -> Dict[str, str]:
     """Splits a single-line US address into Lob-compatible fields."""
     raw = " ".join((address or "").split())
     zip_m = re.search(r"\b(\d{5})(?:-\d{4})?\b", raw)
-    zip_code = zip_m.group(1) if zip_m else "00000"
     state_m = re.search(r"\b([A-Z]{2})\b\s*\d{5}", raw)
+    if strict and (not zip_m or not state_m):
+        raise ValueError(
+            "Enter a complete US billing address including street, city, 2-letter state, and 5-digit ZIP code."
+        )
+    zip_code = zip_m.group(1) if zip_m else "00000"
     state = state_m.group(1) if state_m else "TN"
     parts = [p.strip() for p in raw.split(",") if p.strip()]
     line1 = parts[0] if parts else raw[:64]
-    city = parts[1] if len(parts) >= 2 else "Unknown"
-    city = re.sub(r"\b[A-Z]{2}\b.*$", "", city).strip() or "Unknown"
+    city = parts[1] if len(parts) >= 2 else ""
+    city = re.sub(r"\b[A-Z]{2}\b.*$", "", city).strip()
+    if strict and (not line1 or not city):
+        raise ValueError(
+            "Enter a complete US billing address including street, city, 2-letter state, and 5-digit ZIP code."
+        )
+    city = city or "Unknown"
     return {
         "address_line1": line1[:64],
         "address_city": city[:50],
@@ -70,17 +84,21 @@ class MultiChannelDispatcher:
         api_secret = os.getenv("PHAXIO_API_SECRET", "").strip()
         ts = datetime.now(timezone.utc).isoformat()
 
-        if self._is_testing() or not (api_key and api_secret):
+        if self._is_testing():
             return {
                 "channel": "efax",
-                "mode": "TESTING_EFAX" if self._is_testing() else "UNCONFIGURED_DRY_RUN",
+                "mode": "TESTING_EFAX",
                 "to": clean,
                 "provider_name": provider_name,
                 "tracking_code": tracking_code,
                 "delivered": True,
                 "timestamp": ts,
-                "status_note": f"e-Fax queued to {clean} (dry-run / testing mode).",
+                "status_note": f"e-Fax queued to {clean} (testing mode).",
             }
+        if not (api_key and api_secret):
+            raise MultiChannelNotConfiguredError(
+                "e-Fax is not configured. Set PHAXIO_API_KEY and PHAXIO_API_SECRET before dispatching."
+            )
 
         safe_text = html_lib.escape(letter_markdown)
         html_doc = f"<html><body><pre style='font-family:sans-serif;white-space:pre-wrap'>{safe_text}</pre></body></html>"
@@ -118,30 +136,46 @@ class MultiChannelDispatcher:
             raise ValueError("A billing or mailing address is required for certified mail dispatch.")
 
         api_key = os.getenv("LOB_API_KEY", "").strip()
-        parsed = _parse_us_address(mailing_address)
         ts = datetime.now(timezone.utc).isoformat()
 
-        if self._is_testing() or not api_key:
+        if self._is_testing():
+            _parse_us_address(mailing_address, strict=False)
             return {
                 "channel": "certified_mail",
-                "mode": "TESTING_MAIL" if self._is_testing() else "UNCONFIGURED_DRY_RUN",
+                "mode": "TESTING_MAIL",
                 "to": mailing_address.strip(),
                 "recipient_name": recipient_name,
                 "tracking_code": tracking_code,
                 "delivered": True,
                 "timestamp": ts,
-                "status_note": f"Certified postal letter queued to {mailing_address.strip()} (dry-run / testing mode).",
+                "status_note": f"Certified postal letter queued to {mailing_address.strip()} (testing mode).",
             }
+        if not api_key:
+            raise MultiChannelNotConfiguredError(
+                "Certified mail is not configured. Set LOB_API_KEY before dispatching."
+            )
+
+        ret_line1 = os.getenv("RETURN_ADDRESS_LINE1", "").strip()
+        ret_city = os.getenv("RETURN_ADDRESS_CITY", "").strip()
+        ret_state = os.getenv("RETURN_ADDRESS_STATE", "").strip()
+        ret_zip = os.getenv("RETURN_ADDRESS_ZIP", "").strip()
+        if not (ret_line1 and ret_city and ret_state and ret_zip):
+            raise MultiChannelNotConfiguredError(
+                "Certified mail return address is not configured. Set RETURN_ADDRESS_LINE1, "
+                "RETURN_ADDRESS_CITY, RETURN_ADDRESS_STATE, and RETURN_ADDRESS_ZIP before dispatching."
+            )
+
+        parsed = _parse_us_address(mailing_address, strict=True)
 
         payload = {
             "description": f"BillFixr Dispute Letter [{tracking_code}]",
             "to": {"name": recipient_name[:40], **parsed},
             "from": {
                 "name": from_name[:40],
-                "address_line1": os.getenv("RETURN_ADDRESS_LINE1", "100 Main St"),
-                "address_city": os.getenv("RETURN_ADDRESS_CITY", "Nashville"),
-                "address_state": os.getenv("RETURN_ADDRESS_STATE", "TN"),
-                "address_zip": os.getenv("RETURN_ADDRESS_ZIP", "37208"),
+                "address_line1": ret_line1,
+                "address_city": ret_city,
+                "address_state": ret_state,
+                "address_zip": ret_zip,
                 "address_country": "US",
             },
             "file": f"<html><body style='font-family:sans-serif;padding:36px'><pre style='white-space:pre-wrap'>{html_lib.escape(letter_markdown)}</pre></body></html>",

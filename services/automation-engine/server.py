@@ -403,7 +403,9 @@ class CloseCaseRequest(BaseModel):
 class StartNegotiationRequest(BaseModel):
     audit_result: Dict[str, Any]
     initial_offer: float
-    dispute_letter: str = ""  # Ignored: the server builds the first letter.
+    # Customer-reviewed/edited draft letter when valid (>= 120 chars and clean
+    # statutory citations); otherwise the server builds the letter from audit_result.
+    dispute_letter: str = ""
     hospital_email: Optional[str] = ""
     support_email: Optional[str] = ""
     patient_dob: Optional[str] = "On File"
@@ -482,8 +484,16 @@ async def start_negotiation(payload: StartNegotiationRequest):
         target_patient_email = ""
         target_sender_email = ADVOCATE_EMAIL
 
-        # The server builds the first letter. The browser's dispute_letter is ignored.
-        letter_md = letter_generator.build_first_letter(audit, payload.initial_offer or 175.0)
+        # Honor a substantive customer-reviewed/edited dispute letter when it
+        # passes the closed statutory citation allowlist; otherwise build the
+        # deterministic first letter from the verified audit result.
+        from engine.letter_generator import has_unknown_citation
+
+        provided_letter = (payload.dispute_letter or "").strip()
+        if len(provided_letter) >= 120 and not has_unknown_citation(provided_letter):
+            letter_md = provided_letter
+        else:
+            letter_md = letter_generator.build_first_letter(audit, payload.initial_offer or 175.0)
 
         record = NegotiationRepository.create_negotiation(
             provider_name=provider_name,
@@ -1112,19 +1122,54 @@ async def inbound_email_webhook(request: Request):
             text = inbound_poller._html_to_text(str(data.get("html") or ""))
         from_email = data.get("from", data.get("From", "billing@hospital.example"))
 
-        # Look for tracking code pattern
-        match = re.search(r"BFX-[A-Za-z0-9]+-[A-Za-z0-9]+", f"{subject} {text}")
-        if not match:
-            return {"status": "unmatched", "reason": "No BillFixr tracking code found in message header or body."}
-
-        tracking_code = match.group(0).upper()
-        neg = NegotiationRepository.get_negotiation(tracking_code)
-        if not neg:
-            return {"status": "not_found", "tracking_code": tracking_code}
-
         inbound_mid = (data.get("message_id", data.get("Message-ID", "")) or "").strip()
         inbound_irt = (data.get("in_reply_to", data.get("In-Reply-To", "")) or "").strip()
         inbound_refs = (data.get("references", data.get("References", "")) or "").strip()
+
+        # Look for tracking code first, then fall back to RFC 5322 thread headers
+        # (In-Reply-To / References) so hospital portals that strip the subject tag
+        # still route to the right negotiation.
+        match = re.search(r"BFX-[A-Za-z0-9]+-[A-Za-z0-9]+", f"{subject} {text}")
+        tracking_code = match.group(0).upper() if match else None
+        neg = inbound_poller.resolve_negotiation_for_reply(
+            tracking_code,
+            in_reply_to=inbound_irt,
+            references=inbound_refs,
+        )
+        if not neg:
+            if tracking_code:
+                NegotiationRepository.record_unmatched_reply(
+                    tracking_code=tracking_code,
+                    sender=str(from_email),
+                    subject=str(subject or ""),
+                    message_id=inbound_mid,
+                )
+                return {"status": "not_found", "tracking_code": tracking_code}
+            return {"status": "unmatched", "reason": "No matching tracking code or thread header found."}
+
+        resolved_code = tracking_code or neg.get("tracking_code") or ""
+
+        # Decode base64 PDF attachments when present (Resend / Postmark / SendGrid JSON shape).
+        import base64 as _b64
+
+        attachments = []
+        raw_attachments = data.get("attachments")
+        if isinstance(raw_attachments, list):
+            for att in raw_attachments:
+                if not isinstance(att, dict):
+                    continue
+                fname = str(att.get("filename") or att.get("name") or "")
+                ctype = str(att.get("content_type") or att.get("type") or "").lower()
+                raw_content = att.get("content")
+                if not raw_content:
+                    continue
+                if ctype == "application/pdf" or fname.lower().endswith(".pdf"):
+                    try:
+                        pdf_bytes = raw_content if isinstance(raw_content, bytes) else _b64.b64decode(str(raw_content))
+                        if pdf_bytes:
+                            attachments.append({"filename": fname or "attachment.pdf", "content": pdf_bytes})
+                    except Exception:
+                        continue
 
         clean_text = inbound_poller._clean_body(text or "") or "Response received without plain text body."
         already_recorded = any(
@@ -1133,7 +1178,7 @@ async def inbound_email_webhook(request: Request):
             for m in neg.get("messages", [])
         )
         if already_recorded:
-            return {"status": "deduped", "tracking_code": tracking_code}
+            return {"status": "deduped", "tracking_code": resolved_code}
 
         result = await negotiation_service.analyze_hospital_response(
             negotiation_id=neg["id"],
@@ -1142,9 +1187,10 @@ async def inbound_email_webhook(request: Request):
             subject=subject,
             inbound_message_id=inbound_mid,
             inbound_in_reply_to=inbound_irt,
-            inbound_references=inbound_refs
+            inbound_references=inbound_refs,
+            attachments=attachments,
         )
-        return {"status": "processed", "tracking_code": tracking_code, "category": result["analysis"]["category"]}
+        return {"status": "processed", "tracking_code": resolved_code, "category": result["analysis"]["category"]}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -1159,7 +1205,7 @@ class FallbackDispatchRequest(BaseModel):
 async def dispatch_fallback_channel(negotiation_id: str, payload: FallbackDispatchRequest):
     """Dispatches the dispute letter via e-Fax (Phaxio) or Certified Postal Mail (Lob)
     when a hospital publishes no billing email."""
-    from engine.multi_channel import multi_channel_dispatcher
+    from engine.multi_channel import MultiChannelNotConfiguredError, multi_channel_dispatcher
 
     neg = NegotiationRepository.get_negotiation(negotiation_id)
     if not neg:
@@ -1192,6 +1238,8 @@ async def dispatch_fallback_channel(negotiation_id: str, payload: FallbackDispat
             )
         else:
             raise HTTPException(status_code=400, detail="channel must be 'efax' or 'certified_mail'.")
+    except MultiChannelNotConfiguredError as err:
+        raise HTTPException(status_code=503, detail=str(err))
     except ValueError as err:
         raise HTTPException(status_code=400, detail=str(err))
     except HTTPException:

@@ -526,6 +526,35 @@ class NegotiationRepository:
             conn.close()
 
     @staticmethod
+    def find_id_by_message_id(message_ids: List[str]) -> Optional[str]:
+        """Resolves a negotiation by RFC 5322 Message-ID tokens (In-Reply-To / References)
+        when a provider replies without preserving the BFX tracking code in the subject/body."""
+        cleaned = [m.strip() for m in message_ids if m and m.strip()]
+        if not cleaned:
+            return None
+        conn = get_connection()
+        try:
+            cursor = conn.cursor()
+            for mid in cleaned:
+                cursor.execute(
+                    "SELECT id FROM negotiations WHERE root_message_id = ? OR last_message_id = ? LIMIT 1",
+                    (mid, mid),
+                )
+                row = cursor.fetchone()
+                if row:
+                    return dict(row)["id"]
+                cursor.execute(
+                    "SELECT negotiation_id FROM negotiation_messages WHERE message_id_header = ? LIMIT 1",
+                    (mid,),
+                )
+                row = cursor.fetchone()
+                if row:
+                    return dict(row)["negotiation_id"]
+            return None
+        finally:
+            conn.close()
+
+    @staticmethod
     def list_negotiations() -> List[Dict[str, Any]]:
         conn = get_connection()
         cursor = conn.cursor()
