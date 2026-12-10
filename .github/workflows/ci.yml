@@ -322,7 +322,68 @@ jobs:
           echo "HTTP $code"
           cat body.json || true
           echo
-          case "$code" in 200|201) ;; *) exit 1 ;; esac
+          # Any 2xx. This was 200|201, and on 2026-12-05 Render answered 202
+          # Accepted with an empty body, so the job failed a deploy that had
+          # in fact been accepted and did land -- proven by the commit on
+          # /api/health. 202 is the correct status for an accepted
+          # asynchronous request, so pinning two of them was the bug.
+          case "$code" in 2[0-9][0-9]) ;; *) exit 1 ;; esac
+
+      # Whether the hook was accepted and whether the new code is running are
+      # different questions, and this job only ever answered the first.
+      #
+      # It fires the hook and exits, so it reported success when Render had
+      # merely taken the request: a failed build left a green pipeline with
+      # the previous process still serving, which is exactly what PR #38
+      # hit on 2026-11-18. Then on 2026-12-05 it did the opposite and
+      # failed a deploy that worked. Both directions came from reading the
+      # hook's response as the deploy's outcome.
+      #
+      # So ask the service. /api/health reports the commit it is running
+      # (RENDER_GIT_COMMIT, see engine/build_info.py), and Render builds the
+      # commit this workflow is running for, so the two are comparable
+      # directly.
+      - name: Verify the automation-engine is running this commit
+        if: steps.changed.outputs.engine == 'true'
+        env:
+          HEALTH: ${{ secrets.AUTOMATION_ENGINE_BASE_URL }}
+          WANT: ${{ github.sha }}
+        run: |
+          set -uo pipefail
+          if [ -z "${HEALTH:-}" ]; then
+            # A warning, not a failure: the deploy itself may well have
+            # worked, and failing here would put main red for a missing
+            # secret. Loud enough to show in the run summary, because a
+            # quiet "unverified" is how the old false green went unnoticed
+            # for weeks.
+            echo "::warning title=Deploy not verified::AUTOMATION_ENGINE_BASE_URL is not set, so this run could not confirm the engine is running ${WANT}. The deploy hook was accepted, which is not the same thing. Add it under Settings > Secrets and variables > Actions."
+            exit 0
+          fi
+          # /api/health is open even when ENGINE_API_KEY is set, so this
+          # needs no credential.
+          #
+          # Ten minutes: a Docker build plus a restart, and on the free
+          # instance a cold boot of ~20s on top. During the restart the host
+          # answers 502/503 with an empty body, so an unreadable answer is a
+          # reason to keep waiting rather than to fail.
+          deadline=$(( $(date +%s) + 600 ))
+          seen=""
+          while [ "$(date +%s)" -lt "$deadline" ]; do
+            got=$(curl -sS --max-time 30 "${HEALTH%/}/api/health"               | python3 -c 'import json,sys; print(json.load(sys.stdin).get("commit") or "")' 2>/dev/null || true)
+            if [ "$got" = "$WANT" ]; then
+              echo "automation-engine is running $WANT"
+              exit 0
+            fi
+            [ -n "$got" ] && seen="$got"
+            echo "waiting -- health reports ${got:-no answer yet}"
+            sleep 15
+          done
+          if [ -z "$seen" ]; then
+            echo "::error title=Engine never reported a commit::The engine answered but never reported which commit it runs, so this deploy could not be verified. Either it is running a build from before health carried the commit, or RENDER_GIT_COMMIT is not reaching the process. See services/DEPLOY-RENDER.md."
+          else
+            echo "::error title=Engine is running the wrong commit::Ten minutes after the deploy hook was accepted, the engine still reports $seen, not $WANT. The build almost certainly failed -- its log is in the Render dashboard, not here."
+          fi
+          exit 1
 
       - name: Deploy ai-service
         if: steps.changed.outputs.ai == 'true'
@@ -338,4 +399,13 @@ jobs:
           echo "HTTP $code"
           cat body.json || true
           echo
-          case "$code" in 200|201) ;; *) exit 1 ;; esac
+          # Any 2xx, for the reason on the engine step above.
+          case "$code" in 2[0-9][0-9]) ;; *) exit 1 ;; esac
+          # Deliberately NOT verified the way the engine is. ai-service is a
+          # private Render service with no public hostname, so nothing here
+          # can reach its /health -- it reports its commit too (see
+          # app/build_info.py), but only from inside Render's network. This
+          # step therefore still means "Render took the request" and nothing
+          # more. Said out loud rather than left to look like the engine's
+          # check.
+          echo "::notice title=ai-service deploy not verified::The hook was accepted. Nothing here can reach a private service to confirm the build succeeded -- check /health reports ${{ github.sha }} from inside Render, or the deploy log in the dashboard."

@@ -48,11 +48,29 @@ by hand after each deploy.
 
 ### Did the deploy actually land?
 
-The `Deploy Render services` CI job fires Render's deploy hook, checks for
-HTTP 200 and exits. That 200 means the hook was **accepted**, not that the
-build succeeded — so a failed build shows a green pipeline while the
-previous process keeps serving. Treat a green job as "Render was told",
-and confirm separately.
+Since 2026-12-05 the `Deploy Render services` job answers this for the
+**engine**: after firing the deploy hook it polls `/api/health` for up to
+ten minutes and fails unless the commit reported there is the one the
+workflow ran for. A green engine deploy now means the new code is serving,
+not just that Render took the request.
+
+That needs the `AUTOMATION_ENGINE_BASE_URL` secret (Settings → Secrets and
+variables → Actions). Without it the job prints a warning and stays green,
+because a missing secret is not a reason to redden `main` — but the deploy
+is then unverified, exactly as it used to be. `/api/health` is open even
+when `ENGINE_API_KEY` is set, so no credential is involved.
+
+**ai-service is still unverified.** It is a private service with no public
+hostname, so nothing in CI can reach its `/health`. Its step means "the hook
+was accepted" and nothing more, and it says so in the log. Its `/health`
+does report the commit — from inside Render's network only.
+
+Two history notes, because this job has been wrong in both directions. It
+used to accept only HTTP 200 or 201; on 2026-12-05 Render answered **202
+Accepted** with an empty body and the job failed a deploy that had in fact
+landed. Before that, on 2026-11-18 (PR #38), it reported success while the
+engine carried on running the old code. Both came from reading the hook's
+response as the deploy's outcome.
 
 Both health routes report the running commit:
 
