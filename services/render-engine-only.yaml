@@ -36,7 +36,15 @@ services:
         value: "0"
       - key: ENGINE_CORS_ORIGINS
         value: ""
+      # "0" since 2026-12-10: see services/render.yaml for why.
       - key: AUTOPILOT_HOLD_FOR_REVIEW
+        value: "0"
+      # MUST be set explicitly beside it. Unset, this follows
+      # AUTOPILOT_HOLD_FOR_REVIEW -- so flipping that to "0" alone
+      # would quietly put every finding the audit made into a letter
+      # to a hospital, including the ones the engine itself grades
+      # as unverified. That is the opposite of what the flip is for.
+      - key: LETTER_HIGH_CONFIDENCE_ONLY
         value: "1"
       # server.py binds os.getenv("HOST") and defaults to 127.0.0.1, which
       # would make the service unreachable. The Dockerfile sets it, but it

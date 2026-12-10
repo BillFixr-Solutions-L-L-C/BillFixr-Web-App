@@ -242,6 +242,7 @@ async def health_check(check: str = ""):
     # the *fallbacks*; the models actually called are these, and either can
     # be overridden by environment variable. The one endpoint used to check
     # a deployment should not be the one that describes it wrongly.
+    from engine.audit_engine import autopilot_holds_for_review, letter_high_confidence_only
     from engine.build_info import deployed_commit
     from engine.letter_generator import REASONING_MODEL
     from engine.vision_extractor import VISION_MODEL
@@ -283,6 +284,21 @@ async def health_check(check: str = ""):
         "openrouter_configured": bool(os.getenv("OPENROUTER_API_KEY", "").strip()),
         "vision_model": VISION_MODEL,
         "reasoning_model": REASONING_MODEL,
+        # The two autopilot flags, as booleans.
+        #
+        # Reported because nothing did, and that is what made the 18-day
+        # stall invisible: cases sat at awaiting_response and the only way
+        # to learn that a flag was holding them was to read the code and
+        # guess at the dashboard. These are the questions "why is nothing
+        # moving?" and "what are we claiming to hospitals?", and both are
+        # now answerable from outside without a Render login.
+        #
+        # Booleans, like everything else here -- this route is outside the
+        # API key check, so it says what is configured and never what any
+        # value is set to. Read per call via audit_engine, so what is
+        # reported is what the next decision will actually use.
+        "autopilot_holds_for_review": autopilot_holds_for_review(),
+        "letter_high_confidence_only": letter_high_confidence_only(),
         # Booleans only. This route is deliberately outside the API key
         # check, so it says what is configured and never what it is set to.
         "ready": state["ready"],
