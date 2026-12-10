@@ -97,11 +97,23 @@ services:
       # Two separate questions, and they used to share this one key.
       #
       # This one is the freeze: autopilot will not send while any finding
-      # is still below `high` confidence, rather than writing to a hospital
-      # off an unreviewed audit. A held case now says so -- it records the
-      # reason and notifies an admin -- instead of stopping in silence.
+      # is still below `high` confidence. A held case says so -- it records
+      # the reason and notifies an admin -- instead of stopping in silence.
+      #
+      # Set to "0" on 2026-12-10. At "1" it stopped cases that nothing was
+      # actually wrong with: the FQHC sliding-fee rule fires on every FQHC
+      # and grades itself `needs_review`, so ordinary cases parked waiting
+      # for a human who had nothing to decide. One sat 18 days that way.
+      # With a human in the loop on every case, launch would be a queue
+      # rather than a product.
+      #
+      # This does NOT loosen what a letter claims -- that is the key below,
+      # deliberately left at "1". The two were one key until they were
+      # split, which is the whole point of having split them: cases keep
+      # moving, and the hospital still only hears the findings the engine
+      # is sure of.
       - key: AUTOPILOT_HOLD_FOR_REVIEW
-        value: "1"
+        value: "0"
       # And this one is what a letter may claim. "1" puts only
       # high-confidence findings in writing to a provider; "0" includes
       # every finding the audit made.
