@@ -36,6 +36,7 @@ const billIds = (bills ?? []).map((b) => b.id);
 const { data: cases } = await db.from("cases").select("*").eq("user_id", userId);
 const caseIds = (cases ?? []).map((c) => c.id);
 const { data: pays } = await db.from("payment_records").select("*").in("bill_id", billIds.length ? billIds : ["none"]);
+const { data: notifications } = await db.from("notifications").select("*").eq("user_id", userId);
 const { data: extractions } = await db
   .from("bill_extractions")
   .select("bill_id")
@@ -45,13 +46,14 @@ console.log(`  bills            ${billIds.length}`);
 console.log(`  cases            ${caseIds.length}  (negotiations: ${(cases ?? []).filter((c) => c.negotiation_id).length})`);
 console.log(`  payment_records  ${(pays ?? []).length}`);
 console.log(`  bill_extractions ${(extractions ?? []).length}`);
+console.log(`  notifications    ${(notifications ?? []).length}`);
 for (const c of cases ?? []) {
   console.log(`    case ${String(c.id).slice(0, 8)} status=${c.status} negotiation=${c.negotiation_id ?? "none"}`);
 }
 
 writeFileSync(
   `${SP}/qa-deleted-record.json`,
-  JSON.stringify({ userId, email, bills, cases, pays, extractions }, null, 2),
+  JSON.stringify({ userId, email, bills, cases, pays, extractions, notifications }, null, 2),
   "utf8",
 );
 console.log(`\nrecorded everything to ${SP}/qa-deleted-record.json`);
@@ -74,6 +76,14 @@ const steps = [
   ["bill_extractions", () => db.from("bill_extractions").delete({ count: "exact" }).in("bill_id", billIds)],
   ["cases", () => db.from("cases").delete({ count: "exact" }).eq("user_id", userId)],
   ["bills", () => db.from("bills").delete({ count: "exact" }).eq("user_id", userId)],
+  // notifications references profiles.id with ON DELETE NO ACTION, and
+  // profiles.id references auth.users with ON DELETE CASCADE -- so one
+  // notification left behind makes the cascade fail and the auth user
+  // survives. On 2026-12-10 a single `letter_sent` row did exactly that:
+  // every table above reported "deleted", and the last line said
+  // "auth user: FAILED: Database error deleting user", which names
+  // neither the table nor the constraint.
+  ["notifications", () => db.from("notifications").delete({ count: "exact" }).eq("user_id", userId)],
 ];
 for (const [name, run] of steps) {
   if (billIds.length === 0 && name !== "cases") continue;
@@ -83,6 +93,22 @@ for (const [name, run] of steps) {
 
 const { error: userError } = await db.auth.admin.deleteUser(userId);
 console.log(`auth user: ${userError ? "FAILED: " + userError.message : "deleted"}`);
+if (userError) {
+  // Supabase reports any cascade failure as the same opaque sentence, so
+  // say where to look rather than leaving the next person to find it the
+  // slow way. Anything referencing profiles with ON DELETE NO ACTION and
+  // a row for this user will do it; notifications was the one that did.
+  console.log(
+    "  something still references this user. List the culprits with:\n" +
+    "    select src.relname, att.attname, con.confdeltype from pg_constraint con\n" +
+    "    join pg_class src on src.oid=con.conrelid\n" +
+    "    join pg_class tgt on tgt.oid=con.confrelid\n" +
+    "    join unnest(con.conkey) k(attnum) on true\n" +
+    "    join pg_attribute att on att.attrelid=src.oid and att.attnum=k.attnum\n" +
+    "    where con.contype='f' and tgt.relname='profiles';\n" +
+    "  then add the table above, before the deleteUser call.",
+  );
+}
 
 const { data: left } = await db.from("bills").select("id").eq("user_id", userId);
 console.log(`\nbills remaining for that user: ${(left ?? []).length}`);
