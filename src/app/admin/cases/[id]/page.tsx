@@ -21,6 +21,7 @@ import CloseNoResponsePanel from "@/components/admin/CloseNoResponsePanel";
 import AcceptSettlementPanel from "@/components/admin/AcceptSettlementPanel";
 import PaperReplyPanel from "@/components/admin/PaperReplyPanel";
 import CounterOfferPanel from "@/components/admin/CounterOfferPanel";
+import FallbackDispatchPanel from "@/components/admin/FallbackDispatchPanel";
 import CaseDocumentsPanel from "@/components/admin/CaseDocumentsPanel";
 import { getDomainAccess, hasDomainAccess, hasFullDomainAccess } from "@/lib/domainAccess";
 import AccessRestricted from "@/components/admin/AccessRestricted";
@@ -46,7 +47,7 @@ export default async function CaseDetailPage({ params }: { params: Promise<{ id:
   const { data: caseRow } = await supabase
     .from("cases")
     .select(
-      "id, status, created_at, letter_sent_at, appeal_letter_text, admin_analysis, manual_notes, override_reason, approval_chain, manual_review_status, negotiation_id, profiles!cases_user_id_fkey(name), bills(id, filename, storage_url, status, uploaded_at, analysis_result)",
+      "id, status, created_at, letter_sent_at, appeal_letter_text, admin_analysis, manual_notes, override_reason, approval_chain, manual_review_status, negotiation_id, profiles!cases_user_id_fkey(name), bills(id, filename, storage_url, status, uploaded_at, analysis_result, provider_address)",
     )
     .eq("id", id)
     .single();
@@ -337,6 +338,14 @@ export default async function CaseDetailPage({ params }: { params: Promise<{ id:
               rather than at one stage. */}
           {negotiation && !isCaseCompleted(caseRow.status) && (
             <PaperReplyPanel caseId={id} canSubmit={canOverride} />
+          )}
+
+          {negotiation && negotiation.settled_amount == null && !isCaseCompleted(caseRow.status) && (
+            <FallbackDispatchPanel
+              caseId={id}
+              defaultAddress={bill?.provider_address ?? null}
+              canDispatch={canOverride}
+            />
           )}
 
           {silent && (

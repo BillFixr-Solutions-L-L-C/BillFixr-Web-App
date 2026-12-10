@@ -145,6 +145,64 @@ def test_multi_channel_efax_and_certified_mail_endpoints():
     assert mail_resp.json()["receipt"]["channel"] == "certified_mail"
 
 
+def test_multi_channel_fails_loudly_with_503_when_unconfigured_outside_testing(monkeypatch):
+    from engine.multi_channel import multi_channel_dispatcher
+
+    client = TestClient(server.app)
+    neg = NegotiationRepository.create_negotiation(
+        provider_name="No-Email Hospital",
+        patient_name="Jane Doe",
+        account_number="ACC-MC-PROD",
+        total_billed=1200.0,
+        patient_due=1200.0,
+        initial_offer=400.0,
+        audit_result={"issues": []},
+        initial_letter="Dear Billing, please review Account #ACC-MC-PROD.",
+        hipaa_auth_text="HIPAA",
+        hospital_email="billing@hospital.example",
+    )
+
+    monkeypatch.setattr(multi_channel_dispatcher, "_is_testing", lambda: False)
+    monkeypatch.delenv("PHAXIO_API_KEY", raising=False)
+    monkeypatch.delenv("PHAXIO_API_SECRET", raising=False)
+    monkeypatch.delenv("LOB_API_KEY", raising=False)
+    monkeypatch.delenv("RETURN_ADDRESS_LINE1", raising=False)
+
+    fax_resp = client.post(
+        f"/api/negotiations/{neg['id']}/dispatch-fallback",
+        json={"channel": "efax", "fax_number": "615-555-0199"},
+    )
+    assert fax_resp.status_code == 503
+    assert "PHAXIO_API_KEY" in fax_resp.json()["detail"]
+
+    mail_resp = client.post(
+        f"/api/negotiations/{neg['id']}/dispatch-fallback",
+        json={"channel": "certified_mail", "mailing_address": "100 Billing Way, Nashville, TN 37208"},
+    )
+    assert mail_resp.status_code == 503
+    assert "LOB_API_KEY" in mail_resp.json()["detail"]
+
+    # Even with LOB_API_KEY set, missing RETURN_ADDRESS_* must fail with 503 rather than use a fake address.
+    monkeypatch.setenv("LOB_API_KEY", "test_lob_key")
+    no_return_resp = client.post(
+        f"/api/negotiations/{neg['id']}/dispatch-fallback",
+        json={"channel": "certified_mail", "mailing_address": "100 Billing Way, Nashville, TN 37208"},
+    )
+    assert no_return_resp.status_code == 503
+    assert "RETURN_ADDRESS" in no_return_resp.json()["detail"]
+
+    # With return address set, an incomplete destination address must fail with 400 (not default to TN/00000).
+    monkeypatch.setenv("RETURN_ADDRESS_LINE1", "200 Real Ave")
+    monkeypatch.setenv("RETURN_ADDRESS_CITY", "Austin")
+    monkeypatch.setenv("RETURN_ADDRESS_STATE", "TX")
+    monkeypatch.setenv("RETURN_ADDRESS_ZIP", "78701")
+    bad_addr_resp = client.post(
+        f"/api/negotiations/{neg['id']}/dispatch-fallback",
+        json={"channel": "certified_mail", "mailing_address": "Somewhere"},
+    )
+    assert bad_addr_resp.status_code == 400
+
+
 def test_multi_round_negotiation_policy_guardrails():
     neg_round1 = {"messages": [{"direction": "OUTBOUND", "analysis": {}}]}
     # Settlement above $5,000 threshold holds for human approval

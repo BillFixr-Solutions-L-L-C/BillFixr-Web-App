@@ -288,6 +288,7 @@ export async function startNegotiation(input: StartNegotiationInput): Promise<Au
     jsonRequest("POST", {
       audit_result: input.auditResult,
       initial_offer: input.initialOffer,
+      dispute_letter: input.disputeLetter ?? "",
       hospital_email: input.hospitalEmail,
       support_email: input.supportEmail ?? "",
       commitment_paid: true,
@@ -535,4 +536,27 @@ export async function confirmCompletionPayment(
 // answers 402 until the completion fee is paid, and 404 when the hospital sent no PDF.
 export async function fetchRevisedBillPdf(negotiationId: string): Promise<Response> {
   return automationEngineFetch(`/api/negotiations/${negotiationId}/revised-bill/pdf`);
+}
+
+// POST /api/negotiations/{id}/dispatch-fallback — sends the dispute letter via
+// e-Fax (Phaxio) or Certified Mail (Lob) when email bounces or is unavailable.
+export async function dispatchFallbackChannel(
+  negotiationId: string,
+  input: {
+    channel: "efax" | "certified_mail";
+    faxNumber?: string;
+    mailingAddress?: string;
+    letterMarkdown?: string;
+  },
+): Promise<{ status: string; receipt: Record<string, unknown>; negotiation: AutomationNegotiation }> {
+  const response = await automationEngineFetch(
+    `/api/negotiations/${negotiationId}/dispatch-fallback`,
+    jsonRequest("POST", {
+      channel: input.channel,
+      fax_number: input.faxNumber ?? null,
+      mailing_address: input.mailingAddress ?? null,
+      letter_markdown: input.letterMarkdown ?? null,
+    }),
+  );
+  return readJson(response, "fallback channel dispatch");
 }

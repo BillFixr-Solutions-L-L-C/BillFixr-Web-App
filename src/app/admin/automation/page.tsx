@@ -7,6 +7,7 @@ import { getDomainAccess, hasDomainAccess, hasFullDomainAccess } from "@/lib/dom
 import AccessRestricted from "@/components/admin/AccessRestricted";
 import { COMPLETED_STATUSES } from "@/lib/caseStatus";
 import { getAiServiceConfig } from "@/lib/ai-service";
+import { isBackendConfigured } from "@/lib/aiStack";
 import {
   bucketCountByMonth,
   isStalled,
@@ -78,7 +79,7 @@ export default async function AutomationMonitoringPage() {
   });
   const rate = successRate(successCount ?? 0, stalled.length);
   const months = bucketCountByMonth(throughput ?? [], THROUGHPUT_MONTHS);
-  const aiConnected = Boolean(getAiServiceConfig());
+  const aiConnected = isBackendConfigured("automation-engine") || Boolean(getAiServiceConfig());
   // Starting an analysis on someone else's case needs full access to
   // this domain, which is what the route enforces too.
   const canRetry = aiConnected && hasFullDomainAccess(aiPipelineAccess);

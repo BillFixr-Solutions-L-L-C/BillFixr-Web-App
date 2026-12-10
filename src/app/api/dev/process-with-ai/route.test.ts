@@ -54,7 +54,18 @@ function makeRequest(body: unknown) {
 }
 
 const USER = { id: "user-1" };
-const BILL: { id: string; filename: string; storage_url: string | null; analysis_result: unknown } = {
+const BILL: {
+  id: string;
+  filename: string;
+  storage_url: string | null;
+  analysis_result: unknown;
+  provider_name?: string | null;
+  provider_email?: string | null;
+  provider_phone?: string | null;
+  provider_address?: string | null;
+  service_date?: string | null;
+  statement_date?: string | null;
+} = {
   id: "bill-1",
   filename: "bill.pdf",
   storage_url: "user-1/bill.pdf",
@@ -633,6 +644,32 @@ describe("POST /api/dev/process-with-ai - reading the bill with the engine", () 
 
     const billUpdate = updatesTo("bills")[0][0] as Record<string, unknown>;
     expect(Object.keys(billUpdate)).toEqual(["analysis_result"]);
+  });
+
+  it("backfills blank provider details on a forced re-scan without overwriting existing ones", async () => {
+    serverMock.getUser.mockResolvedValue({ data: { user: USER } });
+    queueCaseRow({
+      analysis_result: { old: true },
+      provider_name: null,
+      provider_address: "Saved By Customer",
+      provider_phone: "",
+    });
+    adminMock.queueResult("bill_extractions", { data: { engine_result: ENGINE_RESULT, result: null }, error: null });
+    extractBill.mockResolvedValue({
+      ...ENGINE_RESULT,
+      provider_name: "North Valley Hospital",
+      provider_address: "999 Extracted Way",
+      provider_phone: "615-555-0199",
+    });
+    auditBill.mockResolvedValue(AUDIT);
+
+    const res = await POST(makeRequest({ caseId: "case-1", force: true }));
+    expect(res.status).toBe(200);
+
+    const billUpdate = updatesTo("bills")[0][0] as Record<string, unknown>;
+    expect(billUpdate.provider_name).toBe("North Valley Hospital");
+    expect(billUpdate.provider_phone).toBe("615-555-0199");
+    expect(billUpdate.provider_address).toBeUndefined();
   });
 
   it("works with no ai-service configured at all", async () => {

@@ -8,7 +8,8 @@ import {
   getNegotiation,
   startNegotiation,
 } from "@/lib/automation-engine";
-import { storedBillData } from "@/lib/engineBillData";
+import { applyBillOverrides, storedBillData } from "@/lib/engineBillData";
+import { withEngineRetry } from "@/lib/engineRetry";
 import type { AutomationNegotiation } from "@/types/automation-engine";
 import { notifyCustomer } from "@/lib/customerNotifications";
 
@@ -40,7 +41,12 @@ export type StartNegotiationResult =
   | { started: false; failed: "engine_timeout"; cause: unknown }
   | { started: false; failed: "link_lost"; negotiationId: string; cause: unknown };
 
-export type StartableCase = { id: string; bill_id: string | null; negotiation_id: string | null };
+export type StartableCase = {
+  id: string;
+  bill_id: string | null;
+  negotiation_id: string | null;
+  appeal_letter_text?: string | null;
+};
 
 export async function startNegotiationForCase(
   admin: SupabaseClient,
@@ -58,7 +64,7 @@ export async function startNegotiationForCase(
 
   const { data: bill } = await admin
     .from("bills")
-    .select("id, provider_email, provider_support_email")
+    .select("id, provider_name, provider_email, provider_support_email, service_date, statement_date, analysis_result")
     .eq("id", caseRow.bill_id ?? "")
     .maybeSingle();
   if (!bill?.provider_email) {
@@ -88,10 +94,20 @@ export async function startNegotiationForCase(
   // Prefers the engine's own reading, which carries the CPT and revenue
   // codes several audit rules are built on; falls back to the older
   // ai-service reading so a bill read before 2026-11-10 still negotiates.
-  const billData = storedBillData(stored);
-  if (!billData) {
+  const rawBillData = storedBillData(stored);
+  if (!rawBillData) {
     return { started: false, blocked: "bill_not_read" };
   }
+  const analysisHeader = (bill.analysis_result ?? null) as
+    | { accountNumber?: unknown; memberName?: unknown }
+    | null;
+  const billData = applyBillOverrides(rawBillData, {
+    providerName: bill.provider_name,
+    patientName: analysisHeader?.memberName,
+    accountNumber: analysisHeader?.accountNumber,
+    serviceDate: bill.service_date,
+    statementDate: bill.statement_date,
+  });
 
   const { data: settings } = await admin
     .from("app_settings")
@@ -100,6 +116,7 @@ export async function startNegotiationForCase(
     .maybeSingle();
   const feeRate = Number(settings?.success_fee_percentage);
 
+  const deadline = Date.now() + 240_000;
   let negotiation: AutomationNegotiation;
   try {
     // Already in the engine's own shape -- flat `total_billed`, `cpt_code`
@@ -114,22 +131,28 @@ export async function startNegotiationForCase(
     // Without this check the customer presses Proceed again and the
     // provider gets a second letter about the same bill. That is the one
     // mistake in this flow nobody can take back.
-    const existing = await findNegotiationForCase(caseRow.id);
+    const existing = await withEngineRetry(() => findNegotiationForCase(caseRow.id), { deadline });
     if (existing) {
-      negotiation = await getNegotiation(existing.id);
+      negotiation = await withEngineRetry(() => getNegotiation(existing.id), { deadline });
     } else {
-      const audit = await auditBill(billData);
-      negotiation = await startNegotiation({
-        auditResult: audit,
-        // The opening position, not the one we expect to settle at — the
-        // engine negotiates up from here.
-        initialOffer: audit.settlement_options.aggressive_offer,
-        hospitalEmail: bill.provider_email,
-        supportEmail: bill.provider_support_email ?? undefined,
-        caseId: caseRow.id,
-        commitmentPaymentRef: paidFee.processor_ref ?? caseRow.id,
-        completionFeeRate: Number.isFinite(feeRate) ? feeRate / 100 : undefined,
-      });
+      const audit = await withEngineRetry(() => auditBill(billData), { deadline });
+      const editedLetter = typeof caseRow.appeal_letter_text === "string" ? caseRow.appeal_letter_text.trim() : "";
+      negotiation = await withEngineRetry(
+        () =>
+          startNegotiation({
+            auditResult: audit,
+            // The opening position, not the one we expect to settle at — the
+            // engine negotiates up from here.
+            initialOffer: audit.settlement_options.aggressive_offer,
+            ...(editedLetter ? { disputeLetter: editedLetter } : {}),
+            hospitalEmail: bill.provider_email,
+            supportEmail: bill.provider_support_email ?? undefined,
+            caseId: caseRow.id,
+            commitmentPaymentRef: paidFee.processor_ref ?? caseRow.id,
+            completionFeeRate: Number.isFinite(feeRate) ? feeRate / 100 : undefined,
+          }),
+        { deadline },
+      );
     }
   } catch (cause) {
     // A timeout is not a refusal. The engine may be waking up, or simply

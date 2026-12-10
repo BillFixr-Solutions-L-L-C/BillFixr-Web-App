@@ -23,8 +23,8 @@ from engine.audit_engine import CITATIONS, autopilot_holds_for_review, findings_
 load_service_env()
 
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
-REASONING_MODEL = os.getenv("NEGOTIATOR_MODEL", "deepseek/deepseek-chat")
-FALLBACK_REASONING_MODEL = os.getenv("NEGOTIATOR_FALLBACK_MODEL", "google/gemini-2.5-flash")
+REASONING_MODEL = os.getenv("NEGOTIATOR_MODEL", "deepseek/deepseek-v4-pro")
+FALLBACK_REASONING_MODEL = os.getenv("NEGOTIATOR_FALLBACK_MODEL", "deepseek/deepseek-v3.2")
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 
 INBOUND_ANALYSIS_SYSTEM_PROMPT = """You are an expert Healthcare Financial Advocate and Inbound Hospital Communications Negotiator.

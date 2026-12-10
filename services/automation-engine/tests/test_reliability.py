@@ -309,3 +309,221 @@ def test_a_reading_records_which_model_produced_it():
     assert '"read_by_model"' in inspect.getsource(vision_extractor) or "read_by_model" in inspect.getsource(
         vision_extractor
     )
+
+
+def test_generic_400_retries_without_response_format(monkeypatch):
+    """Providers often reject strict json_schema or high max_tokens with a
+    generic HTTP 400 that does not literally contain 'response_format'."""
+    ex = _extractor(monkeypatch)
+    bad_400 = _response(400)
+    bad_400.text = "Provider returned error: structured outputs max_tokens exceeded"
+    result, post = _run_with_replies(
+        ex, [bad_400, _response(200, json.dumps(GOOD))], monkeypatch
+    )
+    assert result["provider_name"] == "H"
+    assert post.call_count == 2
+    second_payload = post.call_args_list[1].kwargs["json"]
+    assert "response_format" not in second_payload
+    assert second_payload["max_tokens"] <= 8192
+
+
+def test_text_pdf_keeps_page_one_letterhead_image_alongside_text(monkeypatch):
+    """A text-layer PDF often keeps hospital name/address inside a letterhead
+    banner image on page 1; dropping images leaves provider fields blank."""
+    import io
+    import random
+    from PIL import Image
+
+    # Deterministic random RGB bytes do not compress below the 1KB threshold on any Pillow version.
+    rng = random.Random(42)
+    img = Image.frombytes("RGB", (200, 80), rng.randbytes(200 * 80 * 3))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    letterhead_bytes = buf.getvalue()
+    assert len(letterhead_bytes) >= 1024
+
+    fake_img = MagicMock()
+    fake_img.data = letterhead_bytes
+    fake_img.name = "header.png"
+
+    fake_page = MagicMock()
+    fake_page.extract_text.return_value = "Itemized Statement Account #12345 Total Billed $1,250.00 CPT 99284 Emergency Dept Visit Level 4"
+    fake_page.images = [fake_img]
+
+    fake_reader = MagicMock()
+    fake_reader.pages = [fake_page]
+
+    monkeypatch.setattr("engine.vision_extractor.pypdf.PdfReader", lambda _bio: fake_reader)
+    ex = VisionExtractor(api_key="test-key")
+    items = ex.process_file_to_images(b"%PDF-1.4", "statement.pdf")
+
+    assert any(isinstance(i, tuple) and i[0] == "text" for i in items)
+    assert any(isinstance(i, str) and i.startswith("data:image/jpeg;base64,") for i in items)
+
+    # read_document_text still returns the PDF text directly without calling OpenRouter.
+    text = asyncio.run(ex.read_document_text([(b"%PDF-1.4", "reply.pdf")]))
+    assert "Account #12345" in text
+
+
+def test_vector_pdf_falls_back_to_rasterizer(monkeypatch):
+    """A vector-drawn PDF with no text layer and no embedded images falls back
+    to _rasterize_pdf_pages instead of returning an empty list."""
+    fake_page = MagicMock()
+    fake_page.extract_text.return_value = ""
+    fake_page.images = []
+    fake_reader = MagicMock()
+    fake_reader.pages = [fake_page]
+
+    monkeypatch.setattr("engine.vision_extractor.pypdf.PdfReader", lambda _bio: fake_reader)
+    ex = VisionExtractor(api_key="test-key")
+    monkeypatch.setattr(ex, "_rasterize_pdf_pages", lambda _b, max_pages=20: ["data:image/jpeg;base64,RASTER"])
+
+    items = ex.process_file_to_images(b"%PDF-1.4", "vector.pdf")
+    assert items == ["data:image/jpeg;base64,RASTER"]
+
+
+def test_merge_chunk_results_preserves_read_attempts():
+    merged = VisionExtractor._merge_chunk_results([
+        {"provider_name": "General", "total_billed": 100.0, "line_items": [], "read_by_model": "m1", "read_attempts": [{"model": "m1", "ok": True}]},
+        {"provider_name": "", "total_billed": 200.0, "line_items": [], "read_by_model": "m2", "read_attempts": [{"model": "m1", "ok": False, "error": "500"}, {"model": "m2", "ok": True}]},
+    ])
+    assert len(merged["read_attempts"]) == 3
+    assert merged["read_attempts"][0]["chunk"] == 1
+    assert merged["read_attempts"][1]["chunk"] == 2
+
+
+def test_start_negotiation_uses_valid_edited_letter_and_rejects_bad_citations():
+    valid_edited = (
+        "Dear Billing Department,\n\n"
+        "I am formally disputing the itemized charges on Account REL-1 for Reliable Community Hospital. "
+        "Under the No Surprises Act (42 U.S.C. § 300gg-111), I request an itemized review and offer $120.00 in full settlement."
+    )
+    resp = _start(str(uuid.uuid4()), dispute_letter=valid_edited)
+    assert resp.status_code == 200
+    assert resp.json()["messages"][0]["content_markdown"] == valid_edited
+
+    bad_citation_letter = (
+        "Dear Billing Department,\n\n"
+        "I am formally disputing the itemized charges on Account REL-1 for Reliable Community Hospital. "
+        "Under 99 U.S.C. § 999999 (totally fabricated statute), cancel the entire bill immediately and confirm in writing."
+    )
+    resp_bad = _start(str(uuid.uuid4()), dispute_letter=bad_citation_letter)
+    assert resp_bad.status_code == 200
+    assert "99 U.S.C." not in resp_bad.json()["messages"][0]["content_markdown"]
+
+
+def test_inbound_webhook_matches_by_in_reply_to_and_records_unmatched():
+    started = _start(str(uuid.uuid4()))
+    assert started.status_code == 200
+    neg = started.json()
+    root_mid = neg["root_message_id"]
+    assert root_mid
+
+    # Reply stripped the [BFX-...] tracking code from subject and body, but kept In-Reply-To.
+    wh = client.post(
+        "/api/webhooks/inbound-email",
+        json={
+            "subject": "Re: Billing Account Inquiry",
+            "text": "We accept your offer of $120.00 to resolve this account in full.",
+            "from": "billing@hospital.example",
+            "message_id": f"<reply-{uuid.uuid4()}@hospital.example>",
+            "in_reply_to": root_mid,
+        },
+    )
+    assert wh.status_code == 200
+    body = wh.json()
+    assert body["status"] == "processed"
+    assert body["tracking_code"] == neg["tracking_code"]
+
+    # Unknown tracking code is recorded in unmatched_replies.
+    missing_code = f"BFX-GONE-{uuid.uuid4().hex[:6].upper()}"
+    wh_missing = client.post(
+        "/api/webhooks/inbound-email",
+        json={
+            "subject": f"Re: Dispute [{missing_code}]",
+            "text": "Please call our office.",
+            "from": "billing@hospital.example",
+            "message_id": f"<missing-{uuid.uuid4()}@hospital.example>",
+        },
+    )
+    assert wh_missing.status_code == 200
+    assert wh_missing.json()["status"] == "not_found"
+    unmatched = server.NegotiationRepository.list_unmatched_replies()
+    assert any(u["tracking_code"] == missing_code for u in unmatched)
+
+
+def test_text_pdf_with_provider_header_stays_fast_text_only(monkeypatch):
+    """When a text-layer PDF already prints the hospital name, address, and phone,
+    keep it text-only so OpenRouter answers in seconds instead of running vision."""
+    import io
+    import random
+    from PIL import Image
+
+    img = Image.frombytes("RGB", (200, 80), random.Random(7).randbytes(200 * 80 * 3))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    fake_img = MagicMock()
+    fake_img.data = buf.getvalue()
+    fake_img.name = "logo.png"
+
+    fake_page = MagicMock()
+    fake_page.extract_text.return_value = (
+        "Riverside Regional Medical Center\n"
+        "4500 Healthcare Blvd, Nashville, TN 37208\n"
+        "Billing Office: (615) 555-0194\n"
+        "Account #884210 Total Billed $2,400.00 CPT 99284 Emergency Dept Visit Level 4"
+    )
+    fake_page.images = [fake_img]
+    fake_reader = MagicMock()
+    fake_reader.pages = [fake_page]
+
+    monkeypatch.setattr("engine.vision_extractor.pypdf.PdfReader", lambda _bio: fake_reader)
+    ex = VisionExtractor(api_key="test-key")
+    items = ex.process_file_to_images(b"%PDF-1.4", "text_with_header.pdf")
+    assert len(items) == 1
+    assert isinstance(items[0], tuple) and items[0][0] == "text"
+
+
+def test_scanned_pdf_images_are_resized_and_compressed(monkeypatch):
+    """Scanned PDFs built from full-res phone photos must be resized and JPEG-compressed."""
+    import base64
+    import io
+    from PIL import Image
+
+    big_img = Image.new("RGB", (2800, 2100), color=(240, 240, 240))
+    buf = io.BytesIO()
+    big_img.save(buf, format="PNG")
+    fake_img = MagicMock()
+    fake_img.data = buf.getvalue()
+    fake_img.name = "photo.png"
+
+    fake_page = MagicMock()
+    fake_page.extract_text.return_value = ""
+    fake_page.images = [fake_img]
+    fake_reader = MagicMock()
+    fake_reader.pages = [fake_page]
+
+    monkeypatch.setattr("engine.vision_extractor.pypdf.PdfReader", lambda _bio: fake_reader)
+    ex = VisionExtractor(api_key="test-key")
+    items = ex.process_file_to_images(b"%PDF-1.4", "phone_scan.pdf")
+    assert len(items) == 1
+    assert items[0].startswith("data:image/jpeg;base64,")
+    decoded = Image.open(io.BytesIO(base64.b64decode(items[0].split(",", 1)[1])))
+    assert max(decoded.size) <= 1536
+
+
+def test_math_retry_is_skipped_when_first_pass_already_slow(monkeypatch):
+    """When the first extraction pass is already slow, skip the math-verification
+    second pass so a discrepancy from adjustments never triggers a 504 timeout."""
+    ex = _extractor(monkeypatch)
+    mismatched = {
+        "provider_name": "General Hospital",
+        "is_itemized": True,
+        "total_billed": 5000.0,
+        "patient_due": 2000.0,
+        "line_items": [{"line_id": "L1", "description": "ER Visit", "cpt_code": "99284", "charge_amount": 1000.0}],
+    }
+    monkeypatch.setattr("engine.vision_extractor.MATH_RETRY_MAX_ELAPSED_SECONDS", 0.0)
+    result, post = _run_with_replies(ex, [_response(200, json.dumps(mismatched))], monkeypatch)
+    assert post.call_count == 1
+    assert result["total_billed"] == 5000.0
