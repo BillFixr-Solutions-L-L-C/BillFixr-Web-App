@@ -31,7 +31,13 @@ const db = createClient(env.NEXT_PUBLIC_SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_
 
 // A Resend sink, so even a stray notification cannot reach a real inbox.
 const EMAIL = "qa-e2e+bill@resend.dev";
-const PASSWORD = `Qa-${randomBytes(12).toString("base64url")}`;
+// The prefix carries one of each character class Supabase's password
+// policy requires -- upper, lower, digit. base64url happens to contain a
+// digit most of the time, which is why this worked until it did not: on
+// 2026-12-10 the account could not be created at all ("Password should
+// contain at least one character of each..."). The randomness is in the
+// 12 bytes, so pinning three leading characters costs nothing.
+const PASSWORD = `Qa1-${randomBytes(12).toString("base64url")}`;
 
 // Remove any leftover from a previous run so this is repeatable.
 const { data: list } = await db.auth.admin.listUsers({ perPage: 200 });
