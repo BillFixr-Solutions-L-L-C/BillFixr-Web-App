@@ -101,6 +101,16 @@ describe("prepareBillFile", () => {
     expect(result.name).toBe("bill.pdf");
   });
 
+  it("merges 15 photos into a single PDF under the 10MB limit", async () => {
+    const pages = Array.from({ length: 15 }, (_, i) =>
+      fixtureFile(`page${i + 1}.jpg`, "image/jpeg", JPEG_BASE64),
+    );
+    const result = await prepareBillFile(fileList(pages));
+    expect(result.type).toBe("application/pdf");
+    expect(result.name).toBe("bill.pdf");
+    expect(result.size).toBeLessThanOrEqual(MAX_BILL_BYTES);
+  });
+
   it("only allows pdf/png/jpeg, matching the server-side bucket allowlist", () => {
     expect(ALLOWED_BILL_MIME_TYPES).toEqual(["application/pdf", "image/png", "image/jpeg"]);
   });

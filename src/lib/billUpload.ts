@@ -28,9 +28,13 @@ function loadImage(file: File): Promise<HTMLImageElement> {
   });
 }
 
-async function compressImage(file: File): Promise<Blob> {
+async function compressImage(
+  file: File,
+  maxDimension = MAX_IMAGE_DIMENSION,
+  quality = IMAGE_QUALITY,
+): Promise<Blob> {
   const img = await loadImage(file);
-  const scale = Math.min(1, MAX_IMAGE_DIMENSION / Math.max(img.width, img.height));
+  const scale = Math.min(1, maxDimension / Math.max(img.width, img.height));
   const canvas = document.createElement("canvas");
   canvas.width = Math.round(img.width * scale);
   canvas.height = Math.round(img.height * scale);
@@ -40,7 +44,7 @@ async function compressImage(file: File): Promise<Blob> {
   ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
   const blob = await new Promise<Blob | null>((resolve) =>
-    canvas.toBlob(resolve, "image/jpeg", IMAGE_QUALITY),
+    canvas.toBlob(resolve, "image/jpeg", quality),
   );
   // If compression somehow produced a larger file (rare, e.g. a tiny
   // already-optimized PNG), keep the original instead.
@@ -89,8 +93,16 @@ export async function prepareBillFile(selection: File[] | FileList): Promise<Fil
     const compressed = await compressImage(images[0]);
     result = new File([compressed], images[0].name, { type: "image/jpeg" });
   } else {
-    const compressed = await Promise.all(images.map(compressImage));
-    result = new File([await mergeImagesToPdf(compressed)], "bill.pdf", {
+    // For large multi-page photo uploads (e.g. 10-15+ pages), start with standard
+    // compression and step down once if the merged PDF exceeds the 10MB storage
+    // bucket limit so 15-page hospital statements upload cleanly.
+    const compressed = await Promise.all(images.map((img) => compressImage(img)));
+    let merged = await mergeImagesToPdf(compressed);
+    if (merged.size > MAX_BILL_BYTES) {
+      const tighter = await Promise.all(images.map((img) => compressImage(img, 1400, 0.65)));
+      merged = await mergeImagesToPdf(tighter);
+    }
+    result = new File([merged], "bill.pdf", {
       type: "application/pdf",
     });
   }

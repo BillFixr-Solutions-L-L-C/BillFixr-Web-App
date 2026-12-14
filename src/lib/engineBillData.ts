@@ -98,7 +98,7 @@ export function storedExtraction(result: unknown): AiMedicalBillExtraction | nul
 
 /** The prompt's own placeholders, echoed back when the model found nothing.
  *  Treated as absent rather than passed on as a provider called "string". */
-const PLACEHOLDERS = new Set(["string", "null", "n/a", "na", "none", "unknown", "yyyy-mm-dd", "not found"]);
+const PLACEHOLDERS = new Set(["string", "null", "n/a", "na", "none", "unknown", "nil", "yyyy-mm-dd", "not found"]);
 
 export type BillDataOverrides = {
   providerName?: unknown;

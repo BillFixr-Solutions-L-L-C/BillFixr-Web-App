@@ -166,8 +166,8 @@ describe("POST /api/dashboard/bills/[id]/extract", () => {
       billingManagerEmail: "billing@riverside.com",
       hospitalAddress: "2 Care Rd",
       // the bill carries one provider contact, so there's no separate
-      // support address to offer; the hospital lookup fills this
-      supportEmail: "",
+      // support address to offer; marked NIL until the hospital lookup fills it
+      supportEmail: "NIL",
       billingPhone: "555-0100",
     });
     const serialized = JSON.stringify(body);
@@ -259,13 +259,66 @@ describe("POST /api/dashboard/bills/[id]/extract", () => {
 
     const body = await (await POST(req(), { params })).json();
 
-    expect(body.fields.hospitalName).toBe("");
-    expect(body.fields.billingManagerEmail).toBe("");
-    expect(body.fields.address).toBe("");
+    expect(body.fields.hospitalName).toBe("NIL");
+    expect(body.fields.billingManagerEmail).toBe("NIL");
+    expect(body.fields.address).toBe("NIL");
     // and nothing unreadable is written to the bill either
     expect(callsTo("update")).toEqual([
       [expect.objectContaining({ provider_name: null, service_date: null })],
     ]);
+  });
+
+  it("re-reads the bill when force=true or when cached extraction has no hospital details", async () => {
+    ownsBill();
+    adminMock.queueResult("bill_extractions", {
+      data: { engine_result: { provider_name: "", line_items: [{ description: "ER", charge_amount: 500 }] } },
+      error: null,
+    });
+    extractBill.mockResolvedValue(ENGINE_RESULT);
+    adminMock.queueResult("bill_extractions", { data: null, error: null });
+    adminMock.queueResult("bills", { data: null, error: null });
+
+    const body = await (await POST(req(), { params })).json();
+    expect(extractBill).toHaveBeenCalledTimes(1);
+    expect(body.fields.hospitalName).toBe("Riverside General");
+    expect(body.hospitalDetailsFound).toBe(true);
+
+    // Explicit force: true skips cache even when a valid reading exists.
+    ownsBill();
+    extractBill.mockResolvedValue(ENGINE_RESULT);
+    adminMock.queueResult("bill_extractions", { data: null, error: null });
+    adminMock.queueResult("bills", { data: null, error: null });
+
+    const forcedReq = new Request("http://localhost/x", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ force: true }),
+    });
+    const forcedRes = await POST(forcedReq, { params });
+    expect(forcedRes.status).toBe(200);
+    expect(extractBill).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports hospitalDetailsFound=false and NIL fields when no hospital details appear on the bill", async () => {
+    ownsBill();
+    adminMock.queueResult("bill_extractions", { data: null, error: null });
+    extractBill.mockResolvedValue({
+      ...ENGINE_RESULT,
+      provider_name: "",
+      provider_address: "",
+      provider_phone: "",
+      provider_email: "",
+    });
+    adminMock.queueResult("bill_extractions", { data: null, error: null });
+    adminMock.queueResult("bills", { data: null, error: null });
+
+    const body = await (await POST(req(), { params })).json();
+    expect(body.hospitalDetailsFound).toBe(false);
+    expect(body.fields.hospitalName).toBe("NIL");
+    expect(body.fields.hospitalAddress).toBe("NIL");
+    expect(body.fields.billingPhone).toBe("NIL");
+    expect(body.fields.billingManagerEmail).toBe("NIL");
+    expect(body.fields.supportEmail).toBe("NIL");
   });
 
   it("says try again on a timeout, and does not on a refusal", async () => {

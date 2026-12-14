@@ -99,13 +99,13 @@ describe("CaseInformationStep", () => {
     expect(screen.getByLabelText(/^Client Name/)).toHaveValue("AI Patient");
   });
 
-  it("leaves the two email fields for the lookup, not the bill read", async () => {
+  it("marks the two unprinted email fields as NIL until the lookup or customer fills them", async () => {
     mockFetch({ extract: BILL_READ });
     renderStep();
 
     await waitFor(() => expect(screen.getByLabelText(/^Hospital Name/)).toHaveValue("Riverside General"));
-    expect(screen.getByLabelText(/^Billing Department Email/)).toHaveValue("");
-    expect(screen.getByLabelText(/^Hospital Support Email/)).toHaveValue("");
+    expect(screen.getByLabelText(/^Billing Department Email/)).toHaveValue("NIL");
+    expect(screen.getByLabelText(/^Hospital Support Email/)).toHaveValue("NIL");
   });
 
   it("never overwrites a value the customer already has when reading the bill", async () => {
@@ -379,9 +379,8 @@ describe("CaseInformationStep", () => {
     await waitFor(() => expect(screen.queryByText(/Searching/i)).not.toBeInTheDocument());
     expect(screen.queryByText(/No match for that hospital/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/doesn't publish a billing email/i)).not.toBeInTheDocument();
-    // The box is left for them to type into, which is the only thing left
-    // to do.
-    expect(screen.getByLabelText(/^Billing Department Email/)).toHaveValue("");
+    // The box stays marked NIL until they type an email in.
+    expect(screen.getByLabelText(/^Billing Department Email/)).toHaveValue("NIL");
   });
 
   it("still lets them type it in when the lookup isn't available", async () => {
@@ -472,6 +471,64 @@ describe("CaseInformationStep", () => {
     await user.click(screen.getByRole("button", { name: /Try reading bill again/i }));
     await waitFor(() => expect(screen.getByLabelText(/^Hospital Name/)).toHaveValue("Riverside General"));
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    const retryCall = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[1];
+    expect(JSON.parse(retryCall[1].body)).toEqual({ force: true });
+  });
+
+  it("fills missing hospital fields with NIL and shows retry notice when hospitalDetailsFound is false", async () => {
+    mockFetch({
+      extract: {
+        ok: true,
+        body: {
+          ok: true,
+          hospitalDetailsFound: false,
+          fields: {
+            clientName: "Jane Doe",
+            address: "1 Main St",
+            clientHospitalNumber: "NIL",
+            hospitalName: "NIL",
+            billingManagerEmail: "NIL",
+            hospitalAddress: "NIL",
+            supportEmail: "NIL",
+            billingPhone: "NIL",
+          },
+        },
+      },
+    });
+    renderStep();
+
+    expect(await screen.findByRole("status")).toHaveTextContent(/marked NIL/i);
+    expect(screen.getByLabelText(/^Hospital Name/)).toHaveValue("NIL");
+    expect(screen.getByLabelText(/^Hospital Address/)).toHaveValue("NIL");
+    expect(screen.getByLabelText(/^Billing Phone Number/)).toHaveValue("NIL");
+    // Search by AI stays disabled when address is NIL
+    expect(screen.getAllByRole("button", { name: /Search by AI/ })[0]).toBeDisabled();
+  });
+
+  it("strips NIL placeholders when saving so untouched NIL email fields never block saving", async () => {
+    mockFetch({ extract: BILL_READ });
+    const user = userEvent.setup();
+    renderStep();
+
+    await waitFor(() => expect(screen.getByLabelText(/^Hospital Name/)).toHaveValue("Riverside General"));
+    await user.click(screen.getAllByRole("button", { name: "Edit" })[0]);
+    await user.click(screen.getAllByRole("button", { name: "Save" })[0]);
+
+    await waitFor(() =>
+      expect(
+        (global.fetch as ReturnType<typeof vi.fn>).mock.calls.some(([u]) =>
+          String(u).endsWith("/information"),
+        ),
+      ).toBe(true),
+    );
+    const saveCall = (global.fetch as ReturnType<typeof vi.fn>).mock.calls.find(([u]) =>
+      String(u).endsWith("/information"),
+    )!;
+    expect(JSON.parse(saveCall[1].body)).toMatchObject({
+      hospitalName: "Riverside General",
+      billingManagerEmail: "",
+      supportEmail: "",
+    });
   });
 
   it("lets a blank field be typed in and unblocks", async () => {
