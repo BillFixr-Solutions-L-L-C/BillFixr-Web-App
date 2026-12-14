@@ -167,14 +167,18 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   const deadline = Date.now() + 100_000;
   let draftLetter: string | null = null;
   try {
-    const audit = await withEngineRetry(() => auditBill(effectiveBillData), { deadline });
+    const audit = await withEngineRetry(() => auditBill(effectiveBillData), {
+      deadline,
+      attempts: 4,
+      retryTransient: true,
+    });
     const generated = await withEngineRetry(
       () =>
         generateLetter(
           audit,
           audit.settlement_options?.aggressive_offer ?? audit.settlement_options?.fair_market_offer ?? 0,
         ),
-      { deadline },
+      { deadline, attempts: 3, retryTransient: true },
     );
     draftLetter = generated?.letter_markdown?.trim() || null;
   } catch (err) {

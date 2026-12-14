@@ -11,7 +11,7 @@ import {
 } from "@/lib/engineAnalysisMapping";
 import { applyBillOverrides, isEngineExtraction, storedBillData } from "@/lib/engineBillData";
 import { withEngineRetry } from "@/lib/engineRetry";
-import { auditBill, extractBill, generateLetter } from "@/lib/automation-engine";
+import { auditBill, extractBill, generateLetter, wakeAutomationEngine } from "@/lib/automation-engine";
 import { guessContentType } from "@/lib/contentType";
 import type { AiCaseProcessingResponse } from "@/types/ai";
 import type { EngineExtraction } from "@/types/automation-engine";
@@ -285,13 +285,23 @@ export async function POST(request: Request) {
       statementDate: bill.statement_date,
     });
     const engineDeadline = Date.now() + 260_000;
+    // Nudge the engine awake before auditing (best-effort; never blocks on a
+    // failed health check) and span a full ~42s Render restart/cold-boot window
+    // including transient socket resets during deploys.
+    if (!(await wakeAutomationEngine())) {
+      console.warn(`Engine health check did not answer before auditing case ${caseId}; auditing anyway`);
+    }
     // Audited by the engine, from the reading the engine already made.
     // The savings quoted to the customer and the engine's own settlement
     // offer are now two views of one `settlement_options` -- they used to
     // be unrelated numbers that disagreed on the same bill.
     let audit;
     try {
-      audit = await withEngineRetry(() => auditBill(effectiveBillData), { deadline: engineDeadline });
+      audit = await withEngineRetry(() => auditBill(effectiveBillData), {
+        deadline: engineDeadline,
+        attempts: 4,
+        retryTransient: true,
+      });
     } catch (err) {
       console.error("Engine audit failed for case", caseId, err);
       return NextResponse.json({ error: "We couldn't audit this bill.", stage: "engine_audit" }, { status: 502 });

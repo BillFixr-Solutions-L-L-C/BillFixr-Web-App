@@ -1,4 +1,4 @@
-import { AutomationEngineError } from "@/lib/automation-engine";
+import { AutomationEngineError, AutomationEngineTimeoutError } from "@/lib/automation-engine";
 
 // How long to wait before asking the engine to read a bill again.
 //
@@ -46,6 +46,33 @@ export function isEngineUnavailable(err: unknown): boolean {
   return isEngineErr && typeof status === "number" && (status === 429 || status >= 500);
 }
 
+/** True for transient connection/timeout failures emitted when Render restarts
+ *  or wakes a container (socket resets, `TypeError: fetch failed`, timeouts),
+ *  in addition to HTTP 429/5xx sheds. Safe to retry on idempotent calls such as
+ *  `/api/audit` and `/api/generate-letter`. */
+export function isTransientEngineFailure(err: unknown): boolean {
+  if (isEngineUnavailable(err)) return true;
+  if (!err || typeof err !== "object") return false;
+  if (
+    (typeof AutomationEngineTimeoutError === "function" && err instanceof AutomationEngineTimeoutError) ||
+    (err as { name?: unknown }).name === "AutomationEngineTimeoutError"
+  ) {
+    return true;
+  }
+  if (err instanceof TypeError) {
+    return true;
+  }
+  const code = (err as { code?: unknown; cause?: { code?: unknown } }).code ??
+    (err as { cause?: { code?: unknown } }).cause?.code;
+  if (
+    typeof code === "string" &&
+    ["ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "UND_ERR_SOCKET", "UND_ERR_CONNECT_TIMEOUT"].includes(code)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Runs one engine call, riding out the shed requests a free instance
  * throws at us.
@@ -64,8 +91,13 @@ export function isEngineUnavailable(err: unknown): boolean {
  */
 export async function withEngineRetry<T>(
   call: () => Promise<T>,
-  { deadline, attempts = 3 }: { deadline: number; attempts?: number },
+  {
+    deadline,
+    attempts = 3,
+    retryTransient = false,
+  }: { deadline: number; attempts?: number; retryTransient?: boolean },
 ): Promise<T> {
+  const shouldRetry = retryTransient ? isTransientEngineFailure : isEngineUnavailable;
   let lastError: unknown;
   for (let attempt = 0; attempt < attempts; attempt++) {
     try {
@@ -73,7 +105,7 @@ export async function withEngineRetry<T>(
     } catch (err) {
       lastError = err;
       // Not the engine being unavailable: fail now, unchanged.
-      if (!isEngineUnavailable(err)) throw err;
+      if (!shouldRetry(err)) throw err;
       if (attempt === attempts - 1) break;
       const delay = engineRetryDelayMs(attempt);
       // Better to report this one as failed than to sleep through the

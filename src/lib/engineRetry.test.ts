@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { engineRetryDelayMs, isEngineUnavailable, withEngineRetry } from "./engineRetry";
-import { AutomationEngineError } from "./automation-engine";
+import { engineRetryDelayMs, isEngineUnavailable, isTransientEngineFailure, withEngineRetry } from "./engineRetry";
+import { AutomationEngineError, AutomationEngineTimeoutError } from "./automation-engine";
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -69,6 +69,23 @@ describe("withEngineRetry", () => {
     await expect(withEngineRetry(call, { deadline: Date.now() + 1_000 })).rejects.toThrow();
     expect(call).toHaveBeenCalledTimes(1);
     expect(Date.now() - startedAt).toBeLessThan(1_000);
+  });
+
+  it("retries transient fetch socket drops and timeouts when retryTransient is enabled", async () => {
+    vi.stubEnv("AUTOMATION_ENGINE_RETRY_DELAY_MS", "0");
+    expect(isTransientEngineFailure(new TypeError("fetch failed"))).toBe(true);
+    expect(isTransientEngineFailure(new AutomationEngineTimeoutError("/api/audit", 60_000))).toBe(true);
+
+    const call = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError("fetch failed"))
+      .mockRejectedValueOnce(new AutomationEngineTimeoutError("/api/audit", 60_000))
+      .mockResolvedValue("audited");
+
+    await expect(
+      withEngineRetry(call, { deadline: far(), attempts: 4, retryTransient: true }),
+    ).resolves.toBe("audited");
+    expect(call).toHaveBeenCalledTimes(3);
   });
 });
 
