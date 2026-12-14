@@ -10,6 +10,7 @@ import {
 import { isEngineExtraction } from "@/lib/engineBillData";
 import { engineRetryDelayMs, isEngineUnavailable } from "@/lib/engineRetry";
 import { guessContentType } from "@/lib/contentType";
+import { NIL_VALUE } from "@/lib/requiredInformation";
 import type { EngineExtraction } from "@/types/automation-engine";
 
 // Reads the identifying fields off the uploaded bill so the information
@@ -42,9 +43,11 @@ export const maxDuration = 300;
 // the request without one.
 const BUDGET_MS = 280_000;
 
-export async function POST(_request: Request, { params }: { params: Promise<{ id: string }> }) {
+export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const startedAt = Date.now();
   const { id } = await params;
+  const reqBody = await request.json().catch(() => null);
+  const force = Boolean(reqBody && typeof reqBody === "object" && (reqBody as { force?: unknown }).force === true);
 
   const supabase = await createClient();
   const {
@@ -77,19 +80,28 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
 
   const admin = createAdminClient();
 
-  // Reuse an earlier reading of the same document rather than re-paying.
-  // Only the engine's own reading counts as a hit: a row holding just the
-  // ai-service's older reading is the blank-form case this route was
-  // changed to fix, so it is re-read rather than served again.
-  const { data: cached } = await admin
-    .from("bill_extractions")
-    .select("engine_result")
-    .eq("bill_id", id)
-    .maybeSingle();
+  // Reuse an earlier reading of the same document rather than re-paying,
+  // unless the caller explicitly requested a fresh read (`force: true`) or the
+  // cached reading captured no hospital details at all (which would otherwise
+  // poison the form with empty hospital fields forever).
+  let extraction: EngineExtraction | undefined;
+  if (!force) {
+    const { data: cached } = await admin
+      .from("bill_extractions")
+      .select("engine_result")
+      .eq("bill_id", id)
+      .maybeSingle();
 
-  let extraction: EngineExtraction | undefined = isEngineExtraction(cached?.engine_result)
-    ? (cached.engine_result as EngineExtraction)
-    : undefined;
+    if (isEngineExtraction(cached?.engine_result)) {
+      const candidate = cached.engine_result as EngineExtraction;
+      const billHasHospital = Boolean(
+        str(bill.provider_name) || str(bill.provider_address) || str(bill.provider_phone) || str(bill.provider_email),
+      );
+      if (hasHospitalDetails(candidate) || billHasHospital) {
+        extraction = candidate;
+      }
+    }
+  }
 
   if (!extraction) {
     // Nudge the engine, but do not let its answer decide anything.
@@ -263,20 +275,23 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
   // the account's own name/address shouldn't be silently rewritten from a
   // document; that only happens when the customer saves the step.
   //
-  // supportEmail has no counterpart in the reading (a bill carries one
-  // provider contact), so it stays empty here and is filled by the
-  // hospital lookup instead.
+  // Any field not found on the document is returned explicitly as "NIL" so
+  // the UI never looks silently broken/blank (while DB columns remain null).
+  const hospitalDetailsFound = Boolean(
+    merged.provider_name || merged.provider_address || merged.provider_phone || merged.provider_email,
+  );
   return NextResponse.json({
     ok: true,
+    hospitalDetailsFound,
     fields: {
-      clientName: str(extraction.patient_name) ?? "",
-      address: str(extraction.patient_address) ?? "",
-      clientHospitalNumber: str(extraction.account_number) ?? "",
-      hospitalName: merged.provider_name ?? "",
-      billingManagerEmail: merged.provider_email ?? "",
-      hospitalAddress: merged.provider_address ?? "",
-      supportEmail: "",
-      billingPhone: merged.provider_phone ?? "",
+      clientName: str(extraction.patient_name) ?? NIL_VALUE,
+      address: str(extraction.patient_address) ?? NIL_VALUE,
+      clientHospitalNumber: str(extraction.account_number) ?? NIL_VALUE,
+      hospitalName: merged.provider_name ?? NIL_VALUE,
+      billingManagerEmail: merged.provider_email ?? NIL_VALUE,
+      hospitalAddress: merged.provider_address ?? NIL_VALUE,
+      supportEmail: NIL_VALUE,
+      billingPhone: merged.provider_phone ?? NIL_VALUE,
     },
   });
 }
@@ -290,7 +305,16 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
 // `bill.provider_name ?? found.provider_name` has to be able to tell "not
 // found" from a value, or an empty string would count as something typed
 // and block the next reading from filling it.
-const PLACEHOLDERS = new Set(["string", "null", "n/a", "na", "none", "unknown", "yyyy-mm-dd"]);
+const PLACEHOLDERS = new Set(["string", "null", "n/a", "na", "none", "unknown", "nil", "not found", "yyyy-mm-dd"]);
+
+function hasHospitalDetails(extraction: EngineExtraction): boolean {
+  return Boolean(
+    str(extraction.provider_name) ||
+      str(extraction.provider_address) ||
+      str(extraction.provider_phone) ||
+      str(extraction.provider_email),
+  );
+}
 
 function str(value: unknown): string | null {
   if (typeof value !== "string") return null;

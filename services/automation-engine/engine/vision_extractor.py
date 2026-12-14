@@ -1,5 +1,5 @@
 """
-Multimodal Vision Extraction for BillFixr using OpenRouter and Qwen 2.5 VL 72B.
+Multimodal Vision Extraction for BillFixr using OpenRouter multimodal models.
 Extracts structured medical bill metadata, CPT/HCPCS codes, revenue codes,
 and line-item amounts from images and PDF documents.
 """
@@ -20,22 +20,38 @@ import pypdf
 load_service_env()
 
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
-VISION_MODEL = os.getenv("VISION_MODEL", "qwen/qwen2.5-vl-72b-instruct")
-FALLBACK_VISION_MODEL = os.getenv("FALLBACK_VISION_MODEL", "qwen/qwen3-vl-30b-a3b-instruct")
+VISION_MODEL = os.getenv("VISION_MODEL", "qwen/qwen4-35b-a3b")
+FALLBACK_VISION_MODEL = os.getenv("FALLBACK_VISION_MODEL", "google/gemma-4-26b-a4b-it")
 # A fixed seed, so the same document asked the same question gets the same
 # answer from a provider that supports it. Overridable only to reproduce an
 # old reading against a changed prompt.
 EXTRACTION_SEED = int(os.getenv("ENGINE_EXTRACTION_SEED", "20261124"))
 
 # Keep each OpenRouter call and the overall extraction safely inside the web
-# app's 240s extract timeout (accounting for Render cold starts).
-VISION_TIMEOUT_SECONDS = float(os.getenv("VISION_TIMEOUT_SECONDS", "55"))
-EXTRACTION_TOTAL_BUDGET_SECONDS = float(os.getenv("EXTRACTION_TOTAL_BUDGET_SECONDS", "150"))
+# app's 240s extract timeout (accounting for Render cold starts and up to 15-20
+# page multi-chunk bills).
+VISION_TIMEOUT_SECONDS = float(os.getenv("VISION_TIMEOUT_SECONDS", "75"))
+EXTRACTION_TOTAL_BUDGET_SECONDS = float(os.getenv("EXTRACTION_TOTAL_BUDGET_SECONDS", "210"))
 MATH_RETRY_MAX_ELAPSED_SECONDS = float(os.getenv("MATH_RETRY_MAX_ELAPSED_SECONDS", "45"))
 VISION_MAX_TOKENS = int(os.getenv("VISION_MAX_TOKENS", "8192"))
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
-CHUNK_PAGE_SIZE = int(os.getenv("VISION_CHUNK_PAGE_SIZE", "5"))
-CHUNK_MAX_CONCURRENCY = int(os.getenv("VISION_CHUNK_MAX_CONCURRENCY", "3"))
+# Chunk bills over 3 pages in parallel so 5-to-15+ page statements run
+# concurrently (up to 5 chunks = 15 pages in a single parallel wave) without
+# piling thousands of tokens and dozens of line items into one slow call.
+CHUNK_PAGE_SIZE = int(os.getenv("VISION_CHUNK_PAGE_SIZE", "3"))
+CHUNK_MAX_CONCURRENCY = int(os.getenv("VISION_CHUNK_MAX_CONCURRENCY", "5"))
+
+_PLACEHOLDER_STRINGS = frozenset({
+    "string",
+    "null",
+    "n/a",
+    "na",
+    "none",
+    "unknown",
+    "nil",
+    "not found",
+    "yyyy-mm-dd",
+})
 
 # Strict JSON Schema enforced via OpenRouter `response_format: {"type": "json_schema"}`.
 EXTRACTION_JSON_SCHEMA: Dict[str, Any] = {
@@ -199,21 +215,23 @@ class VisionExtractor:
             return f"data:{mime};base64,{b64}"
 
     @staticmethod
-    def _text_has_provider_header(full_text: str) -> bool:
-        """True when a text-layer PDF already prints provider header clues (hospital/clinic
-        name plus a phone number or US ZIP code), so we can stay on the fast text-only
-        path instead of attaching page-1 letterhead images."""
-        head = (full_text or "")[:1200]
-        has_phone = bool(re.search(r"\b(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}\b", head))
-        has_zip = bool(re.search(r"\b[A-Z]{2}\s+\d{5}(?:-\d{4})?\b", head))
-        has_org = bool(
-            re.search(
-                r"\b(hospital|medical\s+center|health\s+center|clinic|healthcare|health\s+system|memorial|regional|associates|physicians|radiology|laboratory|surgery\s+center)\b",
-                head,
-                re.IGNORECASE,
-            )
+    def _meaningful_text(value: Any) -> str:
+        """Returns trimmed text when a field holds real content, else empty string."""
+        if not isinstance(value, str):
+            return ""
+        trimmed = value.strip()
+        if not trimmed or trimmed.lower() in _PLACEHOLDER_STRINGS:
+            return ""
+        return trimmed
+
+    @staticmethod
+    def _has_metadata_fields(data: Dict[str, Any]) -> bool:
+        """True when a chunk carries identifying hospital/patient metadata (e.g. a
+        cover or remit-to page with no itemized charges of its own)."""
+        return any(
+            VisionExtractor._meaningful_text(data.get(k))
+            for k in ("provider_name", "provider_address", "provider_phone", "patient_name", "account_number")
         )
-        return (has_phone and has_zip) or (has_org and (has_phone or has_zip))
 
     @staticmethod
     def _rasterize_pdf_pages(file_bytes: bytes, max_pages: int = 20) -> list[str]:
@@ -257,21 +275,20 @@ class VisionExtractor:
             reader = pypdf.PdfReader(io.BytesIO(file_bytes))
             pages = reader.pages[:20]
 
-            # Prefer the PDF text layer when meaningful text is present. If the
-            # text already carries the provider header, stay on the fast text-only
-            # path (~5s). Only attach a compact page-1 letterhead image when the
-            # text is missing header details (graphical logo/banner).
+            # Keep the PDF text layer when meaningful text is present AND always
+            # attach page-1 visual context so hospital letterhead logos, remit-to
+            # boxes, and graphical headers are NEVER dropped — even when patient
+            # addresses/phones also appear in the text layer.
             full_text = "\n".join([page.extract_text() or "" for page in pages]).strip()
             if len(full_text) >= 80:
                 results: list[Any] = [("text", full_text)]
-                if not self._text_has_provider_header(full_text):
-                    first_page_images = [
-                        im for im in (pages[0].images or [])
-                        if len(im.data or b"") >= 1024
-                    ]
-                    first_page_images.sort(key=lambda im: len(im.data or b""), reverse=True)
-                    if first_page_images:
-                        top_im = first_page_images[0]
+                first_page_images = [
+                    im for im in (pages[0].images or [])
+                    if len(im.data or b"") >= 1024
+                ]
+                first_page_images.sort(key=lambda im: len(im.data or b""), reverse=True)
+                if first_page_images:
+                    for top_im in first_page_images[:3]:
                         results.append(
                             self._normalize_image_bytes(
                                 top_im.data,
@@ -280,21 +297,29 @@ class VisionExtractor:
                                 fallback_name=top_im.name or "",
                             )
                         )
+                else:
+                    # Vector-drawn or Form-XObject letterhead with no embedded
+                    # raster image: rasterize page 1 so nothing in the header is lost.
+                    page1_raster = self._rasterize_pdf_pages(file_bytes, max_pages=1)
+                    if page1_raster:
+                        results.extend(page1_raster)
                 return results
 
-            # Scanned PDF without a usable text layer: extract and compress the
-            # largest embedded image per page so raw multi-MB phone photos never
-            # bloat the OpenRouter payload.
+            # Scanned PDF without a usable text layer: extract and compress embedded
+            # images per page without dropping split-strip header/footer images.
             for page in pages:
-                images = list(page.images or [])
-                if images:
-                    largest = max(images, key=lambda im: len(im.data or b""))
+                images = [im for im in (page.images or []) if len(im.data or b"") >= 1024]
+                if not images:
+                    continue
+                substantial = [im for im in images if len(im.data or b"") >= 4096]
+                selected = substantial[:4] if len(substantial) > 1 else [max(images, key=lambda im: len(im.data or b""))]
+                for im in selected:
                     b64_images.append(
                         self._normalize_image_bytes(
-                            largest.data,
+                            im.data,
                             max_dim=1536,
                             quality=80,
-                            fallback_name=largest.name or "",
+                            fallback_name=im.name or "",
                         )
                     )
 
@@ -506,6 +531,19 @@ class VisionExtractor:
         }
 
     @staticmethod
+    def _address_score(value: str) -> int:
+        """Scores postal address completeness so a full street+city+state+ZIP on
+        a remit-to/cover page beats a partial city or header fragment on another page."""
+        score = len(value)
+        if re.search(r"\b\d{5}(?:-\d{4})?\b", value):
+            score += 100
+        if re.search(r"\b[A-Z]{2}\b", value):
+            score += 40
+        if re.search(r"\d", value):
+            score += 25
+        return score
+
+    @staticmethod
     def _merge_chunk_results(chunks: list[Dict[str, Any]]) -> Dict[str, Any]:
         """Merges multi-page extraction chunks into one unified bill record."""
         merged: Dict[str, Any] = {}
@@ -513,12 +551,20 @@ class VisionExtractor:
         notes_parts: list[str] = []
         all_attempts: list[Dict[str, Any]] = []
         for chunk_idx, chunk in enumerate(chunks, start=1):
+            for addr_field in ("provider_address", "patient_address"):
+                incoming = VisionExtractor._meaningful_text(chunk.get(addr_field))
+                if not incoming:
+                    continue
+                existing = VisionExtractor._meaningful_text(merged.get(addr_field))
+                if not existing or VisionExtractor._address_score(incoming) > VisionExtractor._address_score(existing):
+                    merged[addr_field] = incoming
             for field in (
-                "provider_name", "provider_address", "provider_phone", "provider_email",
-                "patient_name", "patient_address", "account_number", "statement_date", "date_of_service",
+                "provider_name", "provider_phone", "provider_email",
+                "patient_name", "account_number", "statement_date", "date_of_service",
             ):
-                if not merged.get(field) and chunk.get(field):
-                    merged[field] = chunk[field]
+                incoming = VisionExtractor._meaningful_text(chunk.get(field))
+                if not VisionExtractor._meaningful_text(merged.get(field)) and incoming:
+                    merged[field] = incoming
             for num_field in ("total_billed", "insurance_paid", "patient_due"):
                 val = float(chunk.get(num_field) or 0)
                 if val > float(merged.get(num_field) or 0):
@@ -559,6 +605,7 @@ class VisionExtractor:
         deadline: Optional[float] = None,
         models_override: Optional[list[str]] = None,
         per_call_timeout: Optional[float] = None,
+        allow_empty_chunk: bool = False,
     ) -> Dict[str, Any]:
         """Runs extraction with strict JSON schema + model fallback chain.
 
@@ -607,11 +654,31 @@ class VisionExtractor:
                         client.post(OPENROUTER_URL, headers=headers, json=payload),
                         timeout=retry_timeout,
                     )
+                # If OpenRouter returns HTTP 402 solely because requested max_tokens
+                # exceeds remaining credit allowance, clamp max_tokens and retry once.
+                if resp.status_code == 402:
+                    afford_match = re.search(r"can only afford\s+(\d+)", resp.text or "", re.IGNORECASE)
+                    if afford_match:
+                        affordable = int(afford_match.group(1))
+                        if affordable >= 1024 and affordable < payload.get("max_tokens", 0):
+                            payload["max_tokens"] = max(1024, affordable - 100)
+                            retry_timeout = timeout_for_call
+                            if deadline is not None:
+                                retry_timeout = min(call_cap, max(5.0, deadline - time.monotonic()))
+                            resp = await asyncio.wait_for(
+                                client.post(OPENROUTER_URL, headers=headers, json=payload),
+                                timeout=retry_timeout,
+                            )
                 if resp.status_code != 200:
                     raise RuntimeError(f"OpenRouter API error (HTTP {resp.status_code}): {resp.text[:300]}")
                 raw_content = resp.json()["choices"][0]["message"]["content"]
                 candidate = self._parse_model_json(raw_content)
-                if not self._looks_like_a_bill(candidate):
+                # Individual chunks on a 10-15 page bill can consist purely of
+                # cover/letterhead pages or HIPAA/payment-instructions boilerplate
+                # with no charges of their own; accept valid JSON per chunk and
+                # enforce _looks_like_a_bill on the merged multi-page result.
+                usable = self._looks_like_a_bill(candidate) or allow_empty_chunk
+                if not usable:
                     raise ValueError("the reading contained no charges and no total")
                 candidate["read_by_model"] = model
                 # The attempts before this one, so a silent fallback is
@@ -626,13 +693,14 @@ class VisionExtractor:
                     )
                 return candidate
             except Exception as err:  # noqa: BLE001 -- try the next model
-                last_error = err
-                attempts.append({"model": model, "ok": False, "error": str(err)[:300]})
+                err_msg = str(err).strip() or f"{type(err).__name__} (timed out after {timeout_for_call:.0f}s)"
+                last_error = err if str(err).strip() else RuntimeError(err_msg)
+                attempts.append({"model": model, "ok": False, "error": err_msg[:300]})
                 # Logged per attempt, not only when the whole chain fails.
                 # engine/letter_generator.py has always done this for the
                 # same situation; the extractor was the one place it was
                 # missing, and the one place it mattered.
-                print(f"[VISION] {model} failed: {str(err)[:300]}", flush=True)
+                print(f"[VISION] {model} failed: {err_msg[:300]}", flush=True)
                 if attempt < len(models) - 1:
                     sleep_for = min(1.5 * (attempt + 1), 3.0)
                     if deadline is None or (deadline - time.monotonic()) > sleep_for + 5.0:
@@ -703,12 +771,18 @@ class VisionExtractor:
                     ]
                     async with sem:
                         return await self._invoke_extraction_messages(
-                            client, headers, chunk_messages, deadline=deadline
+                            client,
+                            headers,
+                            chunk_messages,
+                            deadline=deadline,
+                            allow_empty_chunk=True,
                         )
 
                 chunk_starts = list(range(0, total_pages, CHUNK_PAGE_SIZE))
                 chunk_results = list(await asyncio.gather(*(_extract_chunk(s) for s in chunk_starts)))
                 parsed_data = self._merge_chunk_results(chunk_results)
+                if not self._looks_like_a_bill(parsed_data):
+                    raise RuntimeError("The bill could not be read: no charges or totals were found across all pages.")
             else:
                 messages: list[Dict[str, Any]] = [
                     {"role": "system", "content": EXTRACTION_SYSTEM_PROMPT}

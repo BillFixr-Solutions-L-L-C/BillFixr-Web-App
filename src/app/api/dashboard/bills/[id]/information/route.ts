@@ -14,7 +14,10 @@ function text(body: Payload, key: string, max = MAX_FIELD): string | null | fals
   if (typeof raw !== "string") return false;
   const value = raw.trim();
   if (value.length > max) return false;
-  return value === "" ? null : value;
+  // "NIL" is the visual placeholder for a field not found on the bill; treat it
+  // identically to blank so saving one section never fails email validation on
+  // another section's untouched "NIL" field or stores literal "NIL" in the DB.
+  return value === "" || value.toUpperCase() === "NIL" ? null : value;
 }
 
 // Saves the "Personal Information" + "Hospital Information" step of the

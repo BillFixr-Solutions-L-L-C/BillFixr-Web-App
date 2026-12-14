@@ -452,9 +452,10 @@ def test_inbound_webhook_matches_by_in_reply_to_and_records_unmatched():
     assert any(u["tracking_code"] == missing_code for u in unmatched)
 
 
-def test_text_pdf_with_provider_header_stays_fast_text_only(monkeypatch):
-    """When a text-layer PDF already prints the hospital name, address, and phone,
-    keep it text-only so OpenRouter answers in seconds instead of running vision."""
+def test_text_pdf_with_provider_header_still_keeps_page_one_letterhead(monkeypatch):
+    """Never drop page-1 images on text-layer PDFs, even when the text layer
+    already contains a phone number, ZIP code, or org name (which often belong
+    to the patient or only partially describe the hospital)."""
     import io
     import random
     from PIL import Image
@@ -480,8 +481,152 @@ def test_text_pdf_with_provider_header_stays_fast_text_only(monkeypatch):
     monkeypatch.setattr("engine.vision_extractor.pypdf.PdfReader", lambda _bio: fake_reader)
     ex = VisionExtractor(api_key="test-key")
     items = ex.process_file_to_images(b"%PDF-1.4", "text_with_header.pdf")
-    assert len(items) == 1
+    assert len(items) == 2
     assert isinstance(items[0], tuple) and items[0][0] == "text"
+    assert isinstance(items[1], str) and items[1].startswith("data:image/jpeg;base64,")
+
+
+def test_text_pdf_without_embedded_images_rasterizes_page_one_letterhead(monkeypatch):
+    """When a text-layer PDF draws its hospital letterhead as vectors or Form
+    XObjects (no embedded raster images), rasterize page 1 so nothing is lost."""
+    fake_page = MagicMock()
+    fake_page.extract_text.return_value = (
+        "Patient: Jane Doe, 205 Heritage Cir E, La Vergne, TN 37086 (615) 555-0100\n"
+        "Account #121935 Total Billed $1,818.13 CPT 99214 Office Visit $315.00"
+    )
+    fake_page.images = []
+    fake_reader = MagicMock()
+    fake_reader.pages = [fake_page]
+
+    monkeypatch.setattr("engine.vision_extractor.pypdf.PdfReader", lambda _bio: fake_reader)
+    ex = VisionExtractor(api_key="test-key")
+    monkeypatch.setattr(ex, "_rasterize_pdf_pages", lambda _b, max_pages=20: ["data:image/jpeg;base64,PAGE1"][:max_pages])
+
+    items = ex.process_file_to_images(b"%PDF-1.4", "vector_letterhead.pdf")
+    assert len(items) == 2
+    assert isinstance(items[0], tuple) and items[0][0] == "text"
+    assert items[1] == "data:image/jpeg;base64,PAGE1"
+
+
+def test_merge_chunk_results_skips_placeholders_so_later_page_hospital_info_wins():
+    """On multi-page bills (e.g. real-bill where the remit-to address and phone
+    appear on page 5), placeholder or empty strings in chunk 1 must not shadow
+    real hospital info extracted from chunk 2."""
+    merged = VisionExtractor._merge_chunk_results([
+        {
+            "provider_name": "MATTHEW WALKER Comprehensive Health Center, Inc.",
+            "provider_address": "N/A",
+            "provider_phone": "NIL",
+            "provider_email": "string",
+            "total_billed": 315.0,
+            "line_items": [{"description": "Office Visit", "charge_amount": 315.0}],
+        },
+        {
+            "provider_name": "MATTHEW WALKER Comprehensive Health Center, Inc.",
+            "provider_address": "1035 14th Ave N, Nashville, TN 37208",
+            "provider_phone": "855-621-8952",
+            "provider_email": "",
+            "total_billed": 1818.13,
+            "patient_due": 428.53,
+            "line_items": [],
+        },
+    ])
+    assert merged["provider_address"] == "1035 14th Ave N, Nashville, TN 37208"
+    assert merged["provider_phone"] == "855-621-8952"
+    assert merged.get("provider_email", "") == ""
+    assert merged["total_billed"] == 1818.13
+    assert merged["patient_due"] == 428.53
+
+
+def test_merge_chunk_results_prefers_full_postal_address_over_fragment():
+    """If chunk 1 yields only a short city/header fragment while chunk 2 yields
+    the full street + city + state + ZIP remit-to address, keep the full address."""
+    merged = VisionExtractor._merge_chunk_results([
+        {
+            "provider_name": "MATTHEW WALKER Comprehensive Health Center, Inc.",
+            "provider_address": "Nashville",
+            "patient_address": "La Vergne",
+            "total_billed": 315.0,
+            "line_items": [{"description": "Office Visit", "charge_amount": 315.0}],
+        },
+        {
+            "provider_name": "MATTHEW WALKER Comprehensive Health Center, Inc.",
+            "provider_address": "1035 14th Ave N, Nashville, TN 37208",
+            "patient_address": "205 HERITAGE CIR E, LA VERGNE TN 37086-2671",
+            "total_billed": 1818.13,
+            "patient_due": 428.53,
+            "line_items": [],
+        },
+    ])
+    assert merged["provider_address"] == "1035 14th Ave N, Nashville, TN 37208"
+    assert merged["patient_address"] == "205 HERITAGE CIR E, LA VERGNE TN 37086-2671"
+
+
+def test_fifteen_page_bill_splits_into_five_chunks_and_tolerates_boilerplate_chunk(monkeypatch):
+    """A 15-page bill splits into 5 parallel chunks (CHUNK_PAGE_SIZE=3) and
+    survives a boilerplate/terms chunk that has no charges or metadata."""
+    ex = VisionExtractor(api_key="test-key")
+    fake_images = [f"data:image/jpeg;base64,page{i}" for i in range(15)]
+    monkeypatch.setattr(ex, "process_multiple_files", lambda _files: fake_images)
+
+    replies = [
+        {
+            "provider_name": "Metro General Hospital",
+            "patient_name": "Sam Patient",
+            "account_number": "ACCT-15P",
+            "is_itemized": True,
+            "total_billed": 5000.0,
+            "patient_due": 1200.0,
+            "line_items": [{"line_id": "L1", "date": "2026-06-01", "cpt_code": "99285", "description": "ER Level 5", "quantity": 1, "charge_amount": 2000.0}],
+        },
+        {
+            "provider_name": "",
+            "is_itemized": True,
+            "total_billed": 0.0,
+            "patient_due": 0.0,
+            "line_items": [{"line_id": "L1", "date": "2026-06-01", "cpt_code": "70450", "description": "CT Head", "quantity": 1, "charge_amount": 1500.0}],
+        },
+        {
+            "provider_name": "",
+            "is_itemized": True,
+            "total_billed": 0.0,
+            "patient_due": 0.0,
+            "line_items": [{"line_id": "L1", "date": "2026-06-01", "cpt_code": "80053", "description": "Metabolic Panel", "quantity": 1, "charge_amount": 1500.0}],
+        },
+        {
+            # Boilerplate / HIPAA notice pages with no charges and no metadata
+            "provider_name": "",
+            "is_itemized": False,
+            "total_billed": 0.0,
+            "patient_due": 0.0,
+            "line_items": [],
+        },
+        {
+            # Final remit-to page carrying the hospital address and phone
+            "provider_name": "Metro General Hospital",
+            "provider_address": "500 Care Blvd, Nashville, TN 37208",
+            "provider_phone": "800-555-0199",
+            "is_itemized": False,
+            "total_billed": 5000.0,
+            "patient_due": 1200.0,
+            "line_items": [],
+        },
+    ]
+
+    async def fake_post(_url, headers=None, json=None):
+        body = replies.pop(0)
+        return _response(200, __import__("json").dumps(body))
+
+    with patch("engine.vision_extractor.httpx.AsyncClient") as client_cls:
+        client_cls.return_value.__aenter__.return_value.post = AsyncMock(side_effect=fake_post)
+        result = asyncio.run(ex.extract_bill(b"%PDF-1.4", "15page.pdf"))
+
+    assert result["provider_name"] == "Metro General Hospital"
+    assert result["provider_address"] == "500 Care Blvd, Nashville, TN 37208"
+    assert result["provider_phone"] == "800-555-0199"
+    assert len(result["line_items"]) == 3
+    assert [item["line_id"] for item in result["line_items"]] == ["L1", "L2", "L3"]
+    assert result["math_verification"]["passed"] is True
 
 
 def test_scanned_pdf_images_are_resized_and_compressed(monkeypatch):

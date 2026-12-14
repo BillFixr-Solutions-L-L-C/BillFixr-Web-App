@@ -103,4 +103,15 @@ describe("HeaderInformationCard", () => {
     expect(screen.getByText("General Hospital")).toBeInTheDocument();
     expect(screen.queryByText(/EXTRA/)).not.toBeInTheDocument();
   });
+
+  it("updates displayed values when fields prop refreshes after a re-scan", () => {
+    const { rerender } = render(<HeaderInformationCard fields={FIELDS} billId="bill-1" />);
+    expect(screen.getByText("General Hospital")).toBeInTheDocument();
+
+    const updated = FIELDS.map((f) =>
+      f.key === "providerName" ? { ...f, value: "Matthew Walker Health Center" } : f,
+    );
+    rerender(<HeaderInformationCard fields={updated} billId="bill-1" />);
+    expect(screen.getByText("Matthew Walker Health Center")).toBeInTheDocument();
+  });
 });

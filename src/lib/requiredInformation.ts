@@ -28,9 +28,18 @@ export const REQUIRED_LABELS: Record<keyof RequiredInformation, string> = {
   billingPhone: "Billing Phone Number",
 };
 
+export const NIL_VALUE = "NIL";
+
+/** True when a field is empty or holds the "NIL" not-found sentinel. */
+export function isBlankOrNil(value: string | null | undefined): boolean {
+  if (!value) return true;
+  const trimmed = value.trim();
+  return !trimmed || trimmed.toUpperCase() === NIL_VALUE;
+}
+
 export function missingRequiredInformation(values: Partial<RequiredInformation>): string[] {
   return (Object.keys(REQUIRED_LABELS) as (keyof RequiredInformation)[])
-    .filter((key) => !values[key]?.trim())
+    .filter((key) => isBlankOrNil(values[key]))
     .map((key) => REQUIRED_LABELS[key]);
 }
 

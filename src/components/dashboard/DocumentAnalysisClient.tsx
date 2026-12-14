@@ -204,7 +204,11 @@ export default function DocumentAnalysisClient({
       </div>
 
       <div className="mt-6 grid gap-6 lg:grid-cols-[1.4fr_1fr]">
-        <HeaderInformationCard fields={headerInfo} billId={headerEditBillId} />
+        <HeaderInformationCard
+          key={headerInfo.map((f) => `${f.key}:${f.value}`).join("|")}
+          fields={headerInfo}
+          billId={headerEditBillId}
+        />
 
         <div className="rounded-2xl bg-white p-6 shadow-sm">
           <p className="text-sm font-semibold uppercase tracking-wide text-primary-700">{t("analysis.files")}</p>

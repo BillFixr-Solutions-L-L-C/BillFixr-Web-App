@@ -1,12 +1,18 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { describeMissing, missingRequiredInformation, REQUIRED_LABELS } from "@/lib/requiredInformation";
+import {
+  describeMissing,
+  isBlankOrNil,
+  missingRequiredInformation,
+  NIL_VALUE,
+  REQUIRED_LABELS,
+} from "@/lib/requiredInformation";
 import { useT } from "@/lib/i18n/client";
 
-// Fields the AI can read straight off the uploaded bill. Support email isn't
-// printed on bills and is looked up via "Search by AI"; billingManagerEmail is
-// populated if printed on the bill and otherwise left for "Search by AI".
+// Editable fields on the step. Anything printed on the bill is filled in by
+// /extract; anything not found on the document is visually marked "NIL" so
+// the user never sees a silently blank form.
 const FROM_BILL = [
   "clientName",
   "address",
@@ -14,19 +20,19 @@ const FROM_BILL = [
   "hospitalName",
   "billingManagerEmail",
   "hospitalAddress",
+  "supportEmail",
   "billingPhone",
 ] as const satisfies readonly (keyof CaseInformation)[];
 
 // Stages that mean "ask again", as opposed to "this document is not
-// going to read". The engine is a single worker on a free instance, and
-// the host in front of it sheds a request in about a second when that
-// worker is already mid-read; coming back is the whole answer.
+// going to read". Includes extract_timeout so a cold-start or transient slow
+// vision call retries automatically instead of giving up on the first attempt.
 //
 // engine_waking is still listed although the route no longer sends it. A
 // deploy is not atomic: while one is rolling out, a browser holding the
 // new bundle can be answered by the old route, and dropping the stage
 // would turn that into the blank form this whole chain of fixes is about.
-const RETRYABLE = new Set(["engine_busy", "engine_waking"]);
+const RETRYABLE = new Set(["engine_busy", "engine_waking", "extract_timeout"]);
 
 function SparkIcon() {
   return (
@@ -163,6 +169,9 @@ function Section({
                 rows={3}
                 value={values[f.key]}
                 readOnly={!editing || f.readOnly}
+                onFocus={() => {
+                  if (editing && !f.readOnly && isBlankOrNil(values[f.key])) onChange(f.key, "");
+                }}
                 onChange={(e) => onChange(f.key, e.target.value)}
                 className="mt-1 w-full rounded-xl border border-primary-200 px-4 py-2.5 text-sm text-primary-800 read-only:bg-gray-50 read-only:text-gray-500 focus:border-primary-400 focus:outline-none"
               />
@@ -175,6 +184,9 @@ function Section({
                   type="text"
                   value={values[f.key]}
                   readOnly={!editing || f.readOnly}
+                  onFocus={() => {
+                    if (editing && !f.readOnly && isBlankOrNil(values[f.key])) onChange(f.key, "");
+                  }}
                   onChange={(e) => onChange(f.key, e.target.value)}
                   className="w-full min-w-0 rounded-xl border border-primary-200 px-4 py-2.5 text-sm text-primary-800 read-only:bg-gray-50 read-only:text-gray-500 focus:border-primary-400 focus:outline-none"
                 />
@@ -282,8 +294,14 @@ export default function CaseInformationStep({
       // Before this the step gave up on the first failure and left every
       // box blank, which is what a customer saw on 2026-11-22: a form it
       // had read nothing into, and no sign that anything had happened.
-      let body: { fields?: Record<string, string>; stage?: string; error?: string } | null = null;
+      let body: {
+        fields?: Record<string, string>;
+        hospitalDetailsFound?: boolean;
+        stage?: string;
+        error?: string;
+      } | null = null;
       let lastErrorMsg: string | null = null;
+      const forceRead = readAttempt > 0;
       // Four attempts, not three. Together with the route's own backoff
       // this keeps asking for about ninety seconds, which is what it
       // takes to ride out the free instance being recycled -- a ~30s
@@ -291,16 +309,22 @@ export default function CaseInformationStep({
       // 2026-11-25 lost one upload in ten to exactly that, having given
       // up after 46s.
       for (let attempt = 0; attempt < 4 && !cancelled; attempt++) {
-        const res = await fetch(`/api/dashboard/bills/${billId}/extract`, { method: "POST" }).catch(() => null);
+        const res = await fetch(`/api/dashboard/bills/${billId}/extract`, {
+          method: "POST",
+          ...(forceRead
+            ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ force: true }) }
+            : {}),
+        }).catch(() => null);
         body = await res?.json().catch(() => null);
         if (res?.ok && body?.fields) break;
         if (typeof body?.error === "string" && body.error.trim()) {
           lastErrorMsg = body.error.trim();
         }
-        // Only a reader that is coming back is worth waiting for. A
-        // document we cannot read will not read any better in a few
-        // seconds, so those stop here and the customer types it in.
-        if (!RETRYABLE.has(body?.stage ?? "")) break;
+        // Retry when the engine is busy/waking/timed out or when a gateway
+        // (Vercel/Render) returned a non-JSON 502/503/504 or dropped the socket.
+        const stage = body?.stage ?? "";
+        const transientGateway = !res || !body || res.status === 504;
+        if (!RETRYABLE.has(stage) && !transientGateway) break;
         // Ten seconds between attempts. This was 12s when the route gave
         // up in 8s, then 5s when the waiting moved server-side; neither
         // covered a restart, because the route now returns in ~30s and
@@ -318,16 +342,23 @@ export default function CaseInformationStep({
         }
         return;
       }
-      setReadError(null);
       const fields = body.fields;
       setValues((v) => {
         const next = { ...v };
         for (const key of FROM_BILL) {
-          const found = String(fields[key] ?? "").trim();
-          if (found && !next[key]?.trim()) next[key] = found;
+          if (!isBlankOrNil(next[key])) continue;
+          const raw = String(fields[key] ?? "").trim();
+          next[key] = !isBlankOrNil(raw) ? raw : NIL_VALUE;
         }
         return next;
       });
+      if (body.hospitalDetailsFound === false) {
+        setReadError(
+          "We couldn't find the hospital details on this bill (marked NIL) — click Edit to enter them or try reading again.",
+        );
+      } else {
+        setReadError(null);
+      }
       setReading(false);
     })();
     return () => {
@@ -380,9 +411,10 @@ export default function CaseInformationStep({
     const changed: string[] = [];
     const patch: Partial<CaseInformation> = {};
     for (const [field, incomingValue, label] of incoming) {
-      if (!incomingValue) continue;
+      if (isBlankOrNil(incomingValue)) continue;
       const current = String(values[field] ?? "").trim();
-      if (current && !trusted) continue;
+      const hasRealCurrent = !isBlankOrNil(current);
+      if (hasRealCurrent && !trusted) continue;
       if (current === incomingValue) continue;
       patch[field] = incomingValue;
       changed.push(label);
@@ -413,8 +445,8 @@ export default function CaseInformationStep({
       // and not saved yet, and that's what the lookup searches on.
       body: JSON.stringify({
         field: key,
-        hospitalName: values.hospitalName,
-        hospitalAddress: values.hospitalAddress,
+        hospitalName: isBlankOrNil(values.hospitalName) ? "" : values.hospitalName,
+        hospitalAddress: isBlankOrNil(values.hospitalAddress) ? "" : values.hospitalAddress,
       }),
     }).catch(() => null);
     const body = await res?.json().catch(() => null);
@@ -448,7 +480,7 @@ export default function CaseInformationStep({
       applyEngineRecord(body?.fallback);
       return;
     }
-    setValues((v) => (v[key]?.trim() ? v : { ...v, [key]: found }));
+    setValues((v) => (!isBlankOrNil(v[key]) ? v : { ...v, [key]: found }));
     // An email does not mean the rest of the record is uninteresting: the
     // same answer carries the registry's phone and billing address.
     applyEngineRecord(body?.fallback);
@@ -477,16 +509,19 @@ export default function CaseInformationStep({
     if (readError) setReadError(null);
     // They are doing exactly what the line suggested, so it has served
     // its purpose and should not sit under an address they just typed.
-    if (value.trim()) markNotFound(key, false);
+    if (!isBlankOrNil(value)) markNotFound(key, false);
   }
 
   async function save(closeSection: boolean) {
     setSaving(true);
     setError(null);
+    const payload = Object.fromEntries(
+      Object.entries(values).map(([k, v]) => [k, isBlankOrNil(v) ? "" : v]),
+    );
     const res = await fetch(`/api/dashboard/bills/${billId}/information`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(values),
+      body: JSON.stringify(payload),
     });
     setSaving(false);
     if (!res.ok) {
@@ -535,7 +570,7 @@ export default function CaseInformationStep({
         onSearch={searchByAi}
         searchingKey={searching}
         notFound={notFound}
-        canSearch={Boolean(values.hospitalAddress.trim())}
+        canSearch={!isBlankOrNil(values.hospitalAddress)}
       />
 
       <hr className="border-gray-200" />
@@ -552,7 +587,7 @@ export default function CaseInformationStep({
         onSearch={searchByAi}
         searchingKey={searching}
         notFound={notFound}
-        canSearch={Boolean(values.hospitalAddress.trim())}
+        canSearch={!isBlankOrNil(values.hospitalAddress)}
       />
 
       {otherMatches.length > 0 && (

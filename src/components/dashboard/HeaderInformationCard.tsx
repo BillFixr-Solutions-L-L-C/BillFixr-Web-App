@@ -15,9 +15,14 @@ export default function HeaderInformationCard({
   billId?: string | null;
 }) {
   const t = useT();
-  const [saved, setSaved] = useState<Record<HeaderKey, string>>(
-    () => Object.fromEntries(fields.map((f) => [f.key, f.value])) as Record<HeaderKey, string>,
-  );
+  const fieldsSignature = fields.map((f) => `${f.key}:${f.value}`).join("\u0000");
+  const propValues = Object.fromEntries(fields.map((f) => [f.key, f.value])) as Record<HeaderKey, string>;
+  // Local edits win until the parent supplies refreshed props (e.g. after Re-scan).
+  const [savedState, setSavedState] = useState<{
+    signature: string;
+    values: Record<HeaderKey, string>;
+  }>(() => ({ signature: fieldsSignature, values: propValues }));
+  const saved = savedState.signature === fieldsSignature ? savedState.values : propValues;
   const [draft, setDraft] = useState<Record<HeaderKey, string> | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -49,11 +54,12 @@ export default function HeaderInformationCard({
       setError(body?.error ?? "We couldn't save your changes. Please try again.");
       return;
     }
-    setSaved(
-      Object.fromEntries(
+    setSavedState({
+      signature: fieldsSignature,
+      values: Object.fromEntries(
         fields.map((f) => [f.key, draft[f.key].trim() || EMPTY_VALUE[f.key]]),
       ) as Record<HeaderKey, string>,
-    );
+    });
     setDraft(null);
     setJustSaved(true);
   }

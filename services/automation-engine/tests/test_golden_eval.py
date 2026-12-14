@@ -75,9 +75,9 @@ def test_extraction_sends_strict_json_schema_and_retries_math_mismatch():
     assert result["math_verification"]["passed"] is True
 
 
-def test_long_image_bill_chunks_in_batches_of_five_and_merges_line_items():
+def test_long_image_bill_chunks_and_merges_line_items_and_hospital_info():
     ex = VisionExtractor(api_key="test-key")
-    # 7 image pages -> 2 chunks (5 + 2)
+    # 7 image pages -> 3 chunks (3 + 3 + 1) at default CHUNK_PAGE_SIZE=3
     fake_images = [f"data:image/jpeg;base64,page{i}" for i in range(7)]
     chunk_replies = [
         {
@@ -95,6 +95,16 @@ def test_long_image_bill_chunks_in_batches_of_five_and_merges_line_items():
             "total_billed": 1000.0,
             "patient_due": 400.0,
             "line_items": [{"line_id": "L1", "date": "2026-07-01", "cpt_code": "70450", "description": "CT", "quantity": 1, "charge_amount": 400.0}],
+        },
+        {
+            # Cover/remit-to page with hospital address/phone and no line items
+            "provider_name": "Big Hospital",
+            "provider_address": "100 Medical Center Dr, Nashville, TN 37208",
+            "provider_phone": "855-621-8952",
+            "is_itemized": False,
+            "total_billed": 0.0,
+            "patient_due": 0.0,
+            "line_items": [],
         },
     ]
 
@@ -116,4 +126,6 @@ def test_long_image_bill_chunks_in_batches_of_five_and_merges_line_items():
 
     assert len(result["line_items"]) == 2
     assert [i["line_id"] for i in result["line_items"]] == ["L1", "L2"]
+    assert result["provider_address"] == "100 Medical Center Dr, Nashville, TN 37208"
+    assert result["provider_phone"] == "855-621-8952"
     assert result["math_verification"]["passed"] is True
