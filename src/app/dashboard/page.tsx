@@ -14,9 +14,17 @@ import { pollPaymentStatus } from "@/lib/pollPaymentStatus";
 import { stepAfterPayment } from "@/lib/postPaymentStep";
 import { prepareBillFile } from "@/lib/billUpload";
 import CaseInformationStep, { type CaseInformation } from "@/components/dashboard/CaseInformationStep";
+import LiveProgressSteps, { type ProgressStage } from "@/components/dashboard/LiveProgressSteps";
 import { useT } from "@/lib/i18n/client";
 import TableScroller from "@/components/TableScroller";
 import LegalTranslationNotice from "@/components/legal/LegalTranslationNotice";
+
+const SCANNING_STAGES: readonly ProgressStage[] = [
+  { label: "Loading extracted bill data...", afterMs: 0 },
+  { label: "Scanning charges for billing errors...", afterMs: 1_200 },
+  { label: "Finding disputable claims & savings...", afterMs: 2_800 },
+  { label: "Preparing your analysis report...", afterMs: 5_000 },
+];
 
 const EMPTY_CASE_INFORMATION: CaseInformation = {
   clientName: "",
@@ -339,15 +347,19 @@ export default function DashboardHome() {
       severity?: string | null;
     }[];
   } | null>(null);
+  const [letterStatus, setLetterStatus] = useState<"idle" | "drafting" | "ready">("idle");
 
   // useCallback because it now reads the lifetime stats, which is itself
   // memoised — that makes runScan a reactive value, so the effect below
   // has to depend on it rather than silently closing over an old copy.
   const runScan = useCallback(async function runScan(forCaseId: string) {
+    // Decouple LLM letter drafting (`skipLetter: true`) from the scan spinner
+    // so deterministic audit results and line items appear in seconds while the
+    // dispute letter drafts in the background.
     const analysisRes = await fetch("/api/dev/process-with-ai", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ caseId: forCaseId }),
+      body: JSON.stringify({ caseId: forCaseId, skipLetter: true }),
     });
     const analysisBody = await analysisRes.json().catch(() => ({}));
     if (!analysisRes.ok) {
@@ -376,6 +388,24 @@ export default function DashboardHome() {
     const refreshed = await loadLifetimeStats();
     if (refreshed) setLifetime(refreshed);
     setStage("negotiating");
+
+    if (analysisBody?.letterPending) {
+      setLetterStatus("drafting");
+      void fetch(`/api/dashboard/cases/${forCaseId}/appeal-letter`, { method: "POST" })
+        .then((res) => {
+          setLetterStatus(res.ok ? "ready" : "idle");
+          if (res.ok) {
+            void loadLifetimeStats().then((statsAfterLetter) => {
+              if (statsAfterLetter) setLifetime(statsAfterLetter);
+            });
+          }
+        })
+        .catch(() => {
+          setLetterStatus("idle");
+        });
+    } else {
+      setLetterStatus("ready");
+    }
   }, [loadLifetimeStats]);
 
   useEffect(() => {
@@ -446,7 +476,10 @@ export default function DashboardHome() {
                 </button>
               </>
             ) : (
-              <p className="mt-5 text-base text-[#a6b1bb]">{t("upload.analyzing")}</p>
+              <>
+                <p className="mt-5 text-base text-[#a6b1bb]">{t("upload.analyzing")}</p>
+                <LiveProgressSteps steps={SCANNING_STAGES} />
+              </>
             )}
           </FlowCard>
         ) : (
@@ -580,9 +613,25 @@ export default function DashboardHome() {
                   letter, and a lie now that nothing leaves until Proceed.
                   The link goes to the analysis, which is where Re-scan
                   and Proceed live. */}
-              <p className="text-sm text-primary-800">
-                {t("dash.analysisReady")}
-              </p>
+              <div>
+                <p className="text-sm text-primary-800">
+                  {t("dash.analysisReady")}
+                </p>
+                {letterStatus === "drafting" && (
+                  <p className="mt-1 flex items-center gap-2 text-xs text-primary-700">
+                    <span
+                      aria-hidden="true"
+                      className="h-3 w-3 animate-spin rounded-full border-2 border-primary-300 border-t-primary-700"
+                    />
+                    Drafting your dispute letter in the background...
+                  </p>
+                )}
+                {letterStatus === "ready" && (
+                  <p className="mt-1 text-xs font-medium text-[#0f7545]">
+                    ✓ Dispute letter ready
+                  </p>
+                )}
+              </div>
               <Link
                 href={billId ? `/dashboard/documents/${billId}` : "/dashboard/documents"}
                 className="shrink-0 rounded-full bg-primary-600 px-6 py-2.5 text-sm font-semibold text-white hover:bg-primary-700"

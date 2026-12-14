@@ -131,4 +131,22 @@ describe("AppealLetterCard", () => {
     await user.click(screen.getByRole("button", { name: /Send Letter/ }));
     expect(screen.getByLabelText("Provider email")).toHaveValue("info@mwchc.org");
   });
+
+  it("drafts the letter on demand when canGenerate is true and text is not yet stored", async () => {
+    global.fetch = vi.fn(
+      async () => new Response(JSON.stringify({ ok: true, text: "Drafted Dispute Letter" }), { status: 200 }),
+    );
+    const user = userEvent.setup();
+    render(<AppealLetterCard letter={{ ...LETTER, text: null, canGenerate: true }} />);
+
+    const button = screen.getByRole("button", { name: "Generate Appeal Letter" });
+    expect(button).toBeEnabled();
+    await user.click(button);
+
+    await waitFor(() => expect(screen.getByLabelText("Appeal letter")).toHaveValue("Drafted Dispute Letter"));
+    expect(global.fetch).toHaveBeenCalledWith(
+      "/api/dashboard/cases/case-1/appeal-letter",
+      expect.objectContaining({ method: "POST" }),
+    );
+  });
 });

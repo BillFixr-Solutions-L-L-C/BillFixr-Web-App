@@ -3,6 +3,9 @@ import { createSupabaseMock } from "@/test/supabaseMock";
 
 const serverMock = createSupabaseMock();
 const adminMock = createSupabaseMock();
+const auditBill = vi.fn();
+const generateLetter = vi.fn();
+const getAutomationEngineConfig = vi.fn();
 
 vi.mock("@/lib/supabase/server", () => ({
   createClient: vi.fn(async () => serverMock.client),
@@ -10,8 +13,14 @@ vi.mock("@/lib/supabase/server", () => ({
 vi.mock("@/lib/supabase/admin", () => ({
   createAdminClient: vi.fn(() => adminMock.client),
 }));
+vi.mock("@/lib/automation-engine", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/automation-engine")>()),
+  auditBill: (...a: unknown[]) => auditBill(...a),
+  generateLetter: (...a: unknown[]) => generateLetter(...a),
+  getAutomationEngineConfig: () => getAutomationEngineConfig(),
+}));
 
-const { PATCH, GET } = await import("./route");
+const { PATCH, GET, POST } = await import("./route");
 
 function makeRequest(body: unknown) {
   return new Request("http://localhost/api/dashboard/cases/case-1/appeal-letter", {
@@ -24,6 +33,11 @@ const USER = { id: "user-1" };
 
 beforeEach(() => {
   vi.clearAllMocks();
+  serverMock.reset();
+  adminMock.reset();
+  auditBill.mockReset();
+  generateLetter.mockReset();
+  getAutomationEngineConfig.mockReturnValue({ baseUrl: "http://engine" });
 });
 
 describe("PATCH /api/dashboard/cases/[id]/appeal-letter", () => {
@@ -155,5 +169,103 @@ describe("GET /api/dashboard/cases/[id]/appeal-letter", () => {
     });
 
     expect((await get()).headers.get("Cache-Control")).toBe("private, no-store");
+  });
+});
+
+describe("POST /api/dashboard/cases/[id]/appeal-letter", () => {
+  function post(body?: unknown) {
+    return POST(
+      new Request("http://localhost/api/dashboard/cases/case-1/appeal-letter", {
+        method: "POST",
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      }),
+      { params },
+    );
+  }
+
+  it("drafts and stores the appeal letter on demand when decoupled from the scan", async () => {
+    serverMock.getUser.mockResolvedValue({ data: { user: USER } });
+    serverMock.queueResult("cases", {
+      data: {
+        id: "case-1",
+        user_id: USER.id,
+        bill_id: "bill-1",
+        appeal_letter_text: null,
+        letter_sent_at: null,
+        admin_analysis: { ocrDataExtraction: [], riskAssessment: [], negotiationTimeline: [], replyDrafts: [] },
+        bills: { id: "bill-1", provider_name: "Riverside General", service_date: "2026-07-14", statement_date: "2026-07-20" },
+      },
+      error: null,
+    });
+    adminMock.queueResult("bill_extractions", {
+      data: {
+        engine_result: {
+          provider_name: "Riverside General",
+          patient_name: "Jordan",
+          account_number: "ACC-1",
+          total_billed: 1200,
+          patient_due: 600,
+          is_itemized: true,
+          line_items: [{ line_id: "L1", description: "ER Visit", cpt_code: "99284", date: "2026-07-14", quantity: 1, charge_amount: 1200 }],
+        },
+        result: null,
+      },
+      error: null,
+    });
+    auditBill.mockResolvedValue({
+      provider_name: "Riverside General",
+      settlement_options: { aggressive_offer: 350, fair_market_offer: 450, potential_savings: 250 },
+      issues: [],
+    });
+    generateLetter.mockResolvedValue({ letter_markdown: "Formal Dispute Letter Body" });
+    adminMock.queueResult("cases", { data: null, error: null });
+
+    const res = await post();
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(body).toEqual({ ok: true, text: "Formal Dispute Letter Body" });
+    expect(auditBill).toHaveBeenCalledTimes(1);
+    expect(generateLetter).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns the existing letter immediately without calling the engine when already drafted", async () => {
+    serverMock.getUser.mockResolvedValue({ data: { user: USER } });
+    serverMock.queueResult("cases", {
+      data: {
+        id: "case-1",
+        user_id: USER.id,
+        bill_id: "bill-1",
+        appeal_letter_text: "Existing Draft",
+        letter_sent_at: null,
+        admin_analysis: null,
+        bills: { id: "bill-1", provider_name: "Riverside General", service_date: null, statement_date: null },
+      },
+      error: null,
+    });
+
+    const res = await post();
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, text: "Existing Draft", alreadyGenerated: true });
+    expect(auditBill).not.toHaveBeenCalled();
+    expect(generateLetter).not.toHaveBeenCalled();
+  });
+
+  it("refuses to regenerate a letter that was already sent", async () => {
+    serverMock.getUser.mockResolvedValue({ data: { user: USER } });
+    serverMock.queueResult("cases", {
+      data: {
+        id: "case-1",
+        user_id: USER.id,
+        bill_id: "bill-1",
+        appeal_letter_text: "Sent Letter",
+        letter_sent_at: "2026-09-28T10:00:00Z",
+        admin_analysis: null,
+        bills: { id: "bill-1", provider_name: "Riverside General", service_date: null, statement_date: null },
+      },
+      error: null,
+    });
+
+    expect((await post({ force: true })).status).toBe(409);
   });
 });

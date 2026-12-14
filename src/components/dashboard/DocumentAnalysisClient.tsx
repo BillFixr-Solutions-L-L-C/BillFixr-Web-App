@@ -144,7 +144,7 @@ export default function DocumentAnalysisClient({
     const res = await fetch("/api/dev/process-with-ai", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ caseId, force: true }),
+      body: JSON.stringify({ caseId, force: true, skipLetter: true }),
     }).catch(() => null);
     setRescanning(false);
     if (!res?.ok) {
@@ -153,6 +153,17 @@ export default function DocumentAnalysisClient({
       return;
     }
     router.refresh();
+    // Refresh the appeal letter in the background against the new audit without
+    // making the customer wait on the Re-scan button.
+    void fetch(`/api/dashboard/cases/${caseId}/appeal-letter`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ force: true }),
+    })
+      .then((r) => {
+        if (r.ok) router.refresh();
+      })
+      .catch(() => null);
   }
 
   // Proceed is what sends the dispute.

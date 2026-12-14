@@ -13,6 +13,9 @@ export type AppealLetterData = {
   // Set while the case is still in progress; null once it's completed, so
   // the finished letter downloads clean.
   watermark?: string | null;
+  // True when the bill has been analyzed and this customer can trigger
+  // on-demand letter generation if the background draft hasn't landed yet.
+  canGenerate?: boolean;
 };
 
 export default function AppealLetterCard({ letter }: { letter: AppealLetterData }) {
@@ -22,6 +25,8 @@ export default function AppealLetterCard({ letter }: { letter: AppealLetterData 
   const [text, setText] = useState(letter.text ?? "");
   const [savedText, setSavedText] = useState(letter.text ?? "");
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [drafting, setDrafting] = useState(false);
+  const [draftError, setDraftError] = useState<string | null>(null);
   const [sent, setSent] = useState<{ email: string; at: string } | null>(
     letter.sentAt && letter.providerEmail ? { email: letter.providerEmail, at: letter.sentAt } : null,
   );
@@ -33,6 +38,28 @@ export default function AppealLetterCard({ letter }: { letter: AppealLetterData 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const readOnly = Boolean(sent);
+
+  async function revealOrDraft() {
+    if (text.trim()) {
+      setRevealed(true);
+      return;
+    }
+    if (!letter.canGenerate || drafting) return;
+    setDrafting(true);
+    setDraftError(null);
+    const res = await fetch(`/api/dashboard/cases/${letter.caseId}/appeal-letter`, {
+      method: "POST",
+    }).catch(() => null);
+    const body = await res?.json().catch(() => null);
+    setDrafting(false);
+    if (!res?.ok || typeof body?.text !== "string" || !body.text.trim()) {
+      setDraftError(body?.error ?? "We couldn't draft your appeal letter right now. Please try again.");
+      return;
+    }
+    setText(body.text);
+    setSavedText(body.text);
+    setRevealed(true);
+  }
 
   function applyFormat(fn: (s: Selection) => Selection) {
     const el = textareaRef.current;
@@ -110,12 +137,18 @@ export default function AppealLetterCard({ letter }: { letter: AppealLetterData 
         {!revealed ? (
           <button
             type="button"
-            onClick={() => setRevealed(true)}
-            disabled={!letter.text}
-            title={letter.text ? undefined : t("appeal.notReady")}
-            className="rounded-full bg-[#0f7545] px-6 py-2.5 text-sm font-semibold text-white hover:bg-primary-700 disabled:cursor-not-allowed disabled:opacity-50"
+            onClick={revealOrDraft}
+            disabled={drafting || (!text.trim() && !letter.canGenerate)}
+            title={text.trim() || letter.canGenerate ? undefined : t("appeal.notReady")}
+            className="flex items-center gap-2 rounded-full bg-[#0f7545] px-6 py-2.5 text-sm font-semibold text-white hover:bg-primary-700 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {t("appeal.generate")}
+            {drafting && (
+              <span
+                aria-hidden="true"
+                className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white/30 border-t-white"
+              />
+            )}
+            {drafting ? "Drafting dispute letter..." : t("appeal.generate")}
           </button>
         ) : (
           <div className="flex gap-3">
@@ -128,6 +161,8 @@ export default function AppealLetterCard({ letter }: { letter: AppealLetterData 
           </div>
         )}
       </div>
+
+      {draftError && !revealed && <p className="mt-3 text-sm text-danger">{draftError}</p>}
 
       {revealed && (
         <div className="mt-5">
