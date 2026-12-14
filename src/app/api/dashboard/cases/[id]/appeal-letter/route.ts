@@ -3,7 +3,11 @@ import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { buildLetterPdf } from "@/lib/letterPdf";
 import { isCaseCompleted } from "@/lib/caseStatus";
+import { auditBill, generateLetter, getAutomationEngineConfig } from "@/lib/automation-engine";
+import { applyBillOverrides, storedBillData } from "@/lib/engineBillData";
+import { withEngineRetry } from "@/lib/engineRetry";
 
+export const maxDuration = 120;
 export const MAX_LETTER_LENGTH = 20000;
 
 // Opening the letter as a document.
@@ -103,4 +107,104 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
   }
 
   return NextResponse.json({ ok: true });
+}
+
+// Drafts the formal dispute letter asynchronously so the post-payment scan
+// spinner never blocks waiting on LLM letter generation. Idempotent unless
+// `{ force: true }` is passed (e.g. after a Re-scan).
+export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const reqBody = await request.json().catch(() => null);
+  const force = Boolean(reqBody && typeof reqBody === "object" && (reqBody as { force?: unknown }).force === true);
+
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) {
+    return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+  }
+
+  const { data: caseRow } = await supabase
+    .from("cases")
+    .select(
+      "id, user_id, bill_id, appeal_letter_text, letter_sent_at, admin_analysis, bills(id, provider_name, service_date, statement_date)",
+    )
+    .eq("id", id)
+    .single();
+  const bill = Array.isArray(caseRow?.bills) ? caseRow.bills[0] : caseRow?.bills;
+  if (!caseRow || caseRow.user_id !== user.id || !bill) {
+    return NextResponse.json({ error: "not found" }, { status: 404 });
+  }
+  if (caseRow.letter_sent_at) {
+    return NextResponse.json({ error: "letter already sent" }, { status: 409 });
+  }
+  if (caseRow.appeal_letter_text && !force) {
+    return NextResponse.json({ ok: true, text: caseRow.appeal_letter_text, alreadyGenerated: true });
+  }
+  if (!getAutomationEngineConfig()) {
+    return NextResponse.json({ error: "Letter drafting isn't available right now." }, { status: 503 });
+  }
+
+  const admin = createAdminClient();
+  const { data: cached } = await admin
+    .from("bill_extractions")
+    .select("engine_result, result")
+    .eq("bill_id", bill.id)
+    .maybeSingle();
+
+  const billData = storedBillData(cached);
+  if (!billData) {
+    return NextResponse.json({ error: "This bill hasn't been read yet." }, { status: 409 });
+  }
+
+  const effectiveBillData = applyBillOverrides(billData, {
+    providerName: bill.provider_name,
+    serviceDate: bill.service_date,
+    statementDate: bill.statement_date,
+  });
+
+  const deadline = Date.now() + 100_000;
+  let draftLetter: string | null = null;
+  try {
+    const audit = await withEngineRetry(() => auditBill(effectiveBillData), { deadline });
+    const generated = await withEngineRetry(
+      () =>
+        generateLetter(
+          audit,
+          audit.settlement_options?.aggressive_offer ?? audit.settlement_options?.fair_market_offer ?? 0,
+        ),
+      { deadline },
+    );
+    draftLetter = generated?.letter_markdown?.trim() || null;
+  } catch (err) {
+    console.error("Async appeal letter generation failed for case", id, err);
+    return NextResponse.json(
+      { error: "We couldn't draft your appeal letter right now. Please try again." },
+      { status: 502 },
+    );
+  }
+
+  if (!draftLetter) {
+    return NextResponse.json(
+      { error: "We couldn't draft your appeal letter right now. Please try again." },
+      { status: 502 },
+    );
+  }
+
+  const existingAdmin =
+    caseRow.admin_analysis && typeof caseRow.admin_analysis === "object"
+      ? (caseRow.admin_analysis as Record<string, unknown>)
+      : null;
+  const updatePayload: Record<string, unknown> = { appeal_letter_text: draftLetter };
+  if (existingAdmin) {
+    updatePayload.admin_analysis = { ...existingAdmin, replyDrafts: [draftLetter] };
+  }
+
+  const { error: updateError } = await admin.from("cases").update(updatePayload).eq("id", id);
+  if (updateError) {
+    return NextResponse.json({ error: updateError.message }, { status: 500 });
+  }
+
+  return NextResponse.json({ ok: true, text: draftLetter });
 }

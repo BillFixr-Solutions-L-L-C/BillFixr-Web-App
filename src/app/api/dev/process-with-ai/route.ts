@@ -46,8 +46,15 @@ export const maxDuration = 300;
 export async function POST(request: Request) {
   // `force` backs the Re-scan button: read the bill again and replace the
   // analysis, rather than returning the one already stored.
-  const { caseId, force } = await request.json();
-  if (typeof caseId !== "string" || (force !== undefined && typeof force !== "boolean")) {
+  // `skipLetter` decouples LLM dispute-letter drafting from the scan spinner so
+  // the audit findings and line items render in seconds while the letter drafts
+  // asynchronously via POST /api/dashboard/cases/[id]/appeal-letter.
+  const { caseId, force, skipLetter } = await request.json();
+  if (
+    typeof caseId !== "string" ||
+    (force !== undefined && typeof force !== "boolean") ||
+    (skipLetter !== undefined && typeof skipLetter !== "boolean")
+  ) {
     return NextResponse.json({ error: "invalid request" }, { status: 400 });
   }
 
@@ -290,20 +297,22 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "We couldn't audit this bill.", stage: "engine_audit" }, { status: 502 });
     }
     let draftLetter: string | null = null;
-    try {
-      const generated = await withEngineRetry(
-        () =>
-          generateLetter(
-            audit,
-            audit.settlement_options?.aggressive_offer ?? audit.settlement_options?.fair_market_offer ?? 0,
-          ),
-        { deadline: engineDeadline },
-      );
-      draftLetter = generated?.letter_markdown?.trim() || null;
-    } catch (err) {
-      // A letter preview failure must not fail the scan itself: the engine
-      // still builds the first letter deterministically when Proceed runs.
-      console.error("Engine letter draft failed for case", caseId, err);
+    if (!skipLetter) {
+      try {
+        const generated = await withEngineRetry(
+          () =>
+            generateLetter(
+              audit,
+              audit.settlement_options?.aggressive_offer ?? audit.settlement_options?.fair_market_offer ?? 0,
+            ),
+          { deadline: engineDeadline },
+        );
+        draftLetter = generated?.letter_markdown?.trim() || null;
+      } catch (err) {
+        // A letter preview failure must not fail the scan itself: the engine
+        // still builds the first letter deterministically when Proceed runs.
+        console.error("Engine letter draft failed for case", caseId, err);
+      }
     }
     billAnalysis = mapBillAnalysisFromEngine(effectiveBillData, audit);
     ({ errorsDetected, savingsFound, appealLetterText, aiSummaryText } = mapCaseFieldsFromEngine(audit, draftLetter));
@@ -400,11 +409,13 @@ export async function POST(request: Request) {
   // src/lib/startNegotiation.ts with this one's old path, so the
   // preconditions cannot drift.
 
+  const letterPending = Boolean(skipLetter && usingEngine && !appealLetterText);
   return NextResponse.json({
     ok: true,
     errorsDetected,
     savingsFound,
     lineItems: billAnalysis.lineItems,
+    ...(letterPending ? { letterPending: true } : {}),
     rescansRemaining: remaining({ rescan_count: used(caseRow) + (force ? 1 : 0) }),
   });
 }

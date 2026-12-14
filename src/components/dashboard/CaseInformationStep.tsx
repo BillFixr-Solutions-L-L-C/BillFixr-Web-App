@@ -9,6 +9,14 @@ import {
   REQUIRED_LABELS,
 } from "@/lib/requiredInformation";
 import { useT } from "@/lib/i18n/client";
+import LiveProgressSteps, { type ProgressStage } from "@/components/dashboard/LiveProgressSteps";
+
+const READING_STAGES: readonly ProgressStage[] = [
+  { label: "Connecting to AI reader...", afterMs: 0 },
+  { label: "Reading bill pages & letterhead...", afterMs: 3_000 },
+  { label: "Extracting hospital & billing details...", afterMs: 10_000 },
+  { label: "Checking line items & totals...", afterMs: 22_000 },
+];
 
 // Editable fields on the step. Anything printed on the bill is filled in by
 // /extract; anything not found on the document is visually marked "NIL" so
@@ -540,7 +548,12 @@ export default function CaseInformationStep({
           a document is idiomatic -- but the doubled letter reads as a typo
           on screen, and it was read as one. */}
       {reading && (
-        <p className="text-center text-sm text-gray-500">{t("upload.readingDetails")}</p>
+        <LiveProgressSteps
+          key={readAttempt}
+          heading={t("upload.readingDetails")}
+          steps={READING_STAGES}
+          compact
+        />
       )}
       {!reading && readError && (
         <div

@@ -139,6 +139,7 @@ export default async function DocumentAnalysisPage({ params }: { params: Promise
         providerEmail: caseRow.provider_email ?? bill.provider_email ?? null,
         sentAt: caseRow.letter_sent_at,
         watermark: inProgress ? "BillFixr" : null,
+        canGenerate: analyzed && !viewingAsStaff && !caseRow.letter_sent_at,
       }
     : null;
 

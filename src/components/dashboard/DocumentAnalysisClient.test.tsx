@@ -104,7 +104,7 @@ describe("DocumentAnalysisClient", () => {
     await waitFor(() => expect(refresh).toHaveBeenCalled());
     const [url, init] = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0];
     expect(url).toBe("/api/dev/process-with-ai");
-    expect(JSON.parse(init.body)).toEqual({ caseId: "case-1", force: true });
+    expect(JSON.parse(init.body)).toEqual({ caseId: "case-1", force: true, skipLetter: true });
   });
 
   it("shows why a re-scan failed instead of silently doing nothing", async () => {
