@@ -140,6 +140,34 @@ export default function ActiveCasePage() {
         if (loaded.successFee != null) setSuccessFeePercentage(loaded.successFee);
       }
       setLoading(false);
+
+      // Then ask the engine about every case in the list, not just the
+      // one the customer opens.
+      //
+      // `cases.status` is a copy of what the engine last told us, and
+      // until this call existed it was refreshed only by opening a case
+      // or by the nightly cron. The Provider Response column reads that
+      // copy, so a provider who replied this morning showed as "Pending"
+      // on every row until the customer clicked into each one.
+      //
+      // Reported 2026-12-18 from a screenshot of two "Pending" rows
+      // whose providers had written back three days earlier.
+      //
+      // After the list is on screen, never before it: this can take
+      // seconds against a sleeping free-tier engine, and the rows we
+      // already have are worth showing immediately. Silent on failure --
+      // the customer did not ask for this and can do nothing about it.
+      const res = await fetch("/api/dashboard/cases/reconcile").catch(() => null);
+      if (cancelled || !res?.ok) return;
+      const { changed } = (await res.json()) as { changed?: string[] };
+      if (cancelled || !changed?.length) return;
+
+      // Re-read rather than patching local state with a guess at what
+      // the server now holds: the sync writes savings and the adjusted
+      // total too, and the list prints the savings.
+      const refreshed = await fetchCases();
+      if (cancelled || !refreshed) return;
+      setCases(refreshed.rows);
     })();
     return () => {
       cancelled = true;

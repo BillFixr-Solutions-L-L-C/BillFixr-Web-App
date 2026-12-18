@@ -299,3 +299,69 @@ describe("the provider's reply", () => {
     expect(screen.queryByText(/Dear Billing Team/)).not.toBeInTheDocument();
   });
 });
+
+// The Provider Response column on the LIST, which is not the document
+// row the test above covers. It reads cases.status and nothing else, so
+// until /api/dashboard/cases/reconcile existed it stayed on "Pending"
+// for every case except the one the customer had open -- for up to a
+// day, until the nightly cron swept.
+//
+// Reported 2026-12-18: two rows reading "Pending" whose providers had
+// replied three days earlier, both sitting in the engine at
+// HELD_FOR_REVIEW / IN_REVIEW with the reply already read.
+describe("the list's Provider Response column", () => {
+  const WAITING = {
+    ...CASE_ROW,
+    status: "letter_sent",
+    negotiation_id: "neg-1",
+    bill_id: "bill-1",
+    letter_sent_at: "2026-12-14T17:26:49Z",
+  };
+
+  function listWithReconcile(changed: string[], answered = true) {
+    mock.reset();
+    mock.getUser.mockResolvedValue({ data: { user: { id: "user-1" } } });
+    mock.queueResult("cases", { data: [WAITING], error: null });
+    mock.queueResult("app_settings", { data: { success_fee_percentage: 20 }, error: null });
+    // The re-read after the reconcile reports a change.
+    mock.queueResult("cases", { data: [{ ...WAITING, status: "response_received" }], error: null });
+    mock.queueResult("app_settings", { data: { success_fee_percentage: 20 }, error: null });
+    global.fetch = vi.fn(async (url: string) => {
+      if (String(url).includes("/reconcile")) {
+        return answered
+          ? new Response(JSON.stringify({ changed }), { status: 200 })
+          : new Response("", { status: 502 });
+      }
+      return new Response(JSON.stringify({ id: "neg-1", status: "IN_REVIEW", messages: [] }), { status: 200 });
+    }) as unknown as typeof fetch;
+  }
+
+  it("flips to Received once the sweep finds the reply", async () => {
+    listWithReconcile(["case-1"]);
+    render(<ActiveCasePage />);
+
+    const cell = await screen.findByText("Received");
+    expect(cell).toBeInTheDocument();
+  });
+
+  it("asks the server to reconcile the whole list, not one case", async () => {
+    listWithReconcile([]);
+    render(<ActiveCasePage />);
+    await screen.findByText("bill.pdf");
+
+    await vi.waitFor(() =>
+      expect(global.fetch).toHaveBeenCalledWith("/api/dashboard/cases/reconcile"),
+    );
+  });
+
+  // A sweep that cannot reach the engine must leave the list alone
+  // rather than blanking it or inventing a status.
+  it("leaves the row as it was when the sweep fails", async () => {
+    listWithReconcile([], false);
+    render(<ActiveCasePage />);
+
+    await screen.findByText("bill.pdf");
+    expect(await screen.findByText("Pending")).toBeInTheDocument();
+    expect(screen.queryByText("Received")).not.toBeInTheDocument();
+  });
+});
