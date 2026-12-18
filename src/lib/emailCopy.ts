@@ -25,6 +25,7 @@ export type EmailMessage = {
 export type MessageId =
   | "responseReceived"
   | "closedNoResponse"
+  | "closedProviderDisputed"
   | "stillWaiting"
   | "welcome"
   | "accountDeleted"
@@ -101,6 +102,32 @@ const MESSAGES: Record<MessageId, Record<Language, EmailMessage>> = {
   // to use if they take it further. It still promises no outcome and
   // recommends no course of action -- naming what they hold is not advice
   // about what to do with it.
+  closedProviderDisputed: {
+    en: {
+      subject: "Your case has been closed",
+      heading: "Your provider disputes the findings",
+      body:
+        "We sent your dispute and pressed it, and your provider maintains the bill is correct. " +
+        "We've closed the case. You owe us nothing - our fee is a share of what we save you, " +
+        "and there was no reduction. Your full documented record is on your dashboard - the " +
+        "dispute we sent, everything they said back, and the dates. It is yours to download and " +
+        "keep, and to use if you decide to take this further with the provider, an insurer, a " +
+        "regulator, or an adviser of your own.",
+      cta: "View Your Case",
+    },
+    es: {
+      subject: "Su caso se ha cerrado",
+      heading: "Su proveedor no acepta los hallazgos",
+      body:
+        "Enviamos su disputa e insistimos, y su proveedor sostiene que la factura es correcta. " +
+        "Hemos cerrado el caso. No nos debe nada: nuestra comisión es una parte de lo que le " +
+        "ahorramos, y no hubo reducción. Su expediente completo está en su panel: la disputa que " +
+        "enviamos, todo lo que respondieron y las fechas. Es suyo para descargar y conservar, y " +
+        "para usarlo si decide llevar esto más lejos con el proveedor, una aseguradora, un " +
+        "regulador o un asesor propio.",
+      cta: "Ver su caso",
+    },
+  },
   closedNoResponse: {
     en: {
       subject: "Your case has been closed",

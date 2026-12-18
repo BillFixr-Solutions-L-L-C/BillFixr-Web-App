@@ -22,7 +22,7 @@ from engine.audit_engine import BillAuditor
 from engine.letter_generator import LetterGenerator
 from engine.negotiator import NegotiationService, generate_hipaa_authorization
 from engine.negotiator import (
-    STOP_FOLLOW_UP_STATUSES, add_client_notice, approve_held_settlement, autopilot_blocked,
+    NO_CHASE_STATUSES, PROVIDER_RESPONDED_STATUSES, STOP_FOLLOW_UP_STATUSES, add_client_notice, approve_held_settlement, autopilot_blocked,
     process_revised_bill, receive_revised_bill, review_blockers, settle_and_request_revised_bill,
 )
 from engine.config import ADVOCATE_EMAIL
@@ -190,7 +190,11 @@ async def start_autopilot_loop():
                 # (a malformed timestamp, a failed send) ended the pass and
                 # every negotiation after it was skipped, every minute.
                 try:
-                    if not item.get("auto_pilot_enabled") or item["status"] in STOP_FOLLOW_UP_STATUSES:
+                    # NO_CHASE_STATUSES, not STOP_FOLLOW_UP_STATUSES: a
+                    # provider who has already written back is not owed a
+                    # "we have not heard from you" letter. See
+                    # engine/negotiator.py for why the two sets differ.
+                    if not item.get("auto_pilot_enabled") or item["status"] in NO_CHASE_STATUSES:
                         continue
                     neg = NegotiationRepository.get_negotiation(item["id"])
                     if neg and _cadence_due(neg):
@@ -746,6 +750,17 @@ async def cadence_tick(negotiation_id: str):
 
     if neg.get("status") in STOP_FOLLOW_UP_STATUSES:
         return {"status": "closed", "message": "Negotiation has moved past follow-ups."}
+    # The second half of the same question, answered separately so the
+    # caller can tell the two apart in a log: this negotiation is still
+    # running, but the provider has replied, so a chase would be a letter
+    # asking a hospital why it has not answered an email it answered.
+    #
+    # The public endpoint has to check this itself. Anything calling it on
+    # a schedule brings its own clock (src/lib/followUpCadence.ts), but
+    # the guard against chasing an answered negotiation belongs here,
+    # where every caller passes through it.
+    if neg.get("status") in PROVIDER_RESPONDED_STATUSES:
+        return {"status": "responded", "message": "The provider has replied, so no follow-up is due."}
     # Autopilot never sends while any finding still needs a person to review it.
     #
     # Recorded, not merely returned. This used to be a bare return, and the
@@ -935,6 +950,62 @@ async def admin_close_no_response(negotiation_id: str, payload: CloseCaseRequest
         status="APPROVED"
     )
     
+    return {"status": "success", "closed": True, "negotiation": NegotiationRepository.get_negotiation(negotiation_id)}
+
+@app.post("/api/negotiations/{negotiation_id}/disputed/close")
+async def admin_close_provider_disputed(negotiation_id: str, payload: CloseCaseRequest):
+    """Ends a case the provider answered and refused.
+
+    Asked for on 2026-12-15: "if it continues like that, like back and
+    forth, that is when manual case closing comes in through the admin,
+    and the particular case moves to completed and we can communicate
+    with the client that the provider is claiming no error."
+
+    Deliberately a second endpoint rather than a flag on the non-response
+    close. That one writes a "Provider Non-Response" entry into the case
+    record and tells the customer nobody replied; using it here would put
+    a false account of events into the file the customer is then invited
+    to download and take to a regulator.
+
+    The guard is the mirror image of the other close's: that one refuses
+    unless the provider stayed silent, this one refuses unless they
+    spoke.
+    """
+    neg = NegotiationRepository.get_negotiation(negotiation_id)
+    if not neg:
+        raise HTTPException(status_code=404, detail="Negotiation not found.")
+    if neg.get("status") not in PROVIDER_RESPONDED_STATUSES:
+        raise HTTPException(
+            status_code=409,
+            detail="This provider has not responded, so the case cannot be closed as disputed.",
+        )
+
+    reason = payload.reason or "Provider maintains the bill is correct after the dispute and rebuttal were sent."
+    NegotiationRepository.close_case(
+        negotiation_id,
+        reason,
+        approved_by_admin=True,
+        status="CLOSED_PROVIDER_DISPUTED",
+    )
+
+    NegotiationRepository.add_message(
+        negotiation_id=negotiation_id,
+        direction="OUTBOUND",
+        sender="Admin Supervisor",
+        recipient="Patient & Case Record",
+        subject=f"Case Closed: Provider Disputes the Findings [{neg['tracking_code']}]",
+        content_markdown=(
+            "### Official Case Closure: Provider Disputes the Findings\n\n"
+            f"**Approved by Admin:** Yes\n**Reason:** {reason}\n\n"
+            "The provider responded and maintains the bill is correct. The case "
+            "timeline is formally closed and the full documented record -- the "
+            "dispute, every reply, and the dates -- is unlocked for the patient."
+        ),
+        analysis={"event": "CASE_CLOSED_PROVIDER_DISPUTED", "approved": True},
+        proposed_action={"recommendation": "Documents unlocked through product completion process."},
+        status="APPROVED",
+    )
+
     return {"status": "success", "closed": True, "negotiation": NegotiationRepository.get_negotiation(negotiation_id)}
 
 @app.post("/api/negotiations/{negotiation_id}/edit-field")

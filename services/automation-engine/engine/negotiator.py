@@ -107,7 +107,59 @@ Date: Current Date
 """
 
 # Statuses where autopilot must not send follow-ups: settled, finished, or waiting on a person.
-STOP_FOLLOW_UP_STATUSES = {"HOSPITAL_ACCEPTED", "HELD_FOR_REVIEW", "SETTLEMENT_AGREED", "AWAITING_COMPLETION_FEE", "COMPLETED", "CLOSED_NO_RESPONSE", "SETTLED"}
+STOP_FOLLOW_UP_STATUSES = {"HOSPITAL_ACCEPTED", "HELD_FOR_REVIEW", "SETTLEMENT_AGREED", "AWAITING_COMPLETION_FEE", "COMPLETED", "CLOSED_NO_RESPONSE", "CLOSED_PROVIDER_DISPUTED", "SETTLED"}
+
+# Every status the engine can only reach by reading an inbound provider
+# email. Kept identical to PROVIDER_RESPONDED in
+# src/lib/negotiationStatus.ts -- both halves answer "has the provider
+# written back?" and a drift between them is invisible until a hospital
+# that already replied is chased for not replying.
+#
+# DISPATCHED and CLOSED_NO_RESPONSE are the only two the engine sets
+# without any inbound mail, which is why neither is here.
+PROVIDER_RESPONDED_STATUSES = {
+    "IN_REVIEW",
+    "HIPAA_AUTH_PENDING",
+    "REPLY_RECEIVED",
+    "COUNTER_OFFER_RECEIVED",
+    # We only counter something they said, so a counter-offer going out
+    # means one came in.
+    "COUNTER_OFFER_SENT",
+    "DISPUTE_ESCALATION",
+    "PROVIDER_NO_ERROR",
+    "FINANCIAL_ASSISTANCE_REQUIRED",
+    "ITEMIZED_BILL_RECEIVED",
+    "HOSPITAL_ACCEPTED",
+    "HELD_FOR_REVIEW",
+    "SETTLEMENT_AGREED",
+    "AWAITING_COMPLETION_FEE",
+    "COMPLETED",
+    # The provider wrote back to refuse. It is an ending, but it is an
+    # ending that only exists because they replied.
+    "CLOSED_PROVIDER_DISPUTED",
+}
+
+# What stops a CHASE, which is not what stops an ACTION.
+#
+# The distinction is the whole point of this pair, and conflating them is
+# a live bug in both directions:
+#
+#   - STOP_FOLLOW_UP_STATUSES alone was the chase guard, and it lists
+#     only the seven endings. A provider who answered and left the
+#     negotiation at IN_REVIEW, COUNTER_OFFER_RECEIVED or
+#     DISPUTE_ESCALATION was therefore still eligible for "we have not
+#     heard from you" follow-ups every time the engine happened to be
+#     awake. The web app's cron never did this -- followUpDecision()
+#     checks providerHasResponded() first -- so the two halves disagreed
+#     and only the engine's half was wrong.
+#
+#   - The reverse is just as wrong: the rebuttal at DISPUTE_REJECTED and
+#     the autopilot settlement below fire precisely BECAUSE the provider
+#     wrote back, so they must keep testing STOP_FOLLOW_UP_STATUSES and
+#     must NOT test this set. Adding the replied statuses to the single
+#     original set would have silently ended the back-and-forth after one
+#     exchange.
+NO_CHASE_STATUSES = STOP_FOLLOW_UP_STATUSES | PROVIDER_RESPONDED_STATUSES
 
 # The freeze is AUTOPILOT_HOLD_FOR_REVIEW, read per call in
 # engine/audit_engine.py. What goes in the letter is a separate flag,

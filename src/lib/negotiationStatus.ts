@@ -101,6 +101,20 @@ const SUMMARIES: Record<AutomationNegotiationStatus, NegotiationSummary> = {
     detail: "The corrected bill is yours to download.",
     tone: "done",
   },
+  CLOSED_PROVIDER_DISPUTED: {
+    label: "Closed — provider disputes the findings",
+    // The same care as CLOSED_NO_RESPONSE below: "you owe nothing" is
+    // about the BillFixr fee, never the hospital's bill. A customer told
+    // their provider refused the dispute must not read this as the debt
+    // having gone away.
+    detail:
+      "Your provider replied and maintains the bill is correct, so we've closed the case. " +
+      "You owe us nothing further — our fee is a share of what we save you, and there was no reduction. " +
+      "Your full record is on your dashboard: the dispute we sent, everything they said, and the dates. " +
+      "It is yours to download and to use if you take this further with the provider, an insurer, " +
+      "a regulator, or an adviser of your own.",
+    tone: "attention",
+  },
   CLOSED_NO_RESPONSE: {
     label: "Closed — no response",
     // "You owe nothing" used to stand alone here, and it is the most
@@ -186,6 +200,9 @@ export function describeNegotiationStatus(
 const PROVIDER_RESPONDED: Record<AutomationNegotiationStatus, boolean> = {
   DISPATCHED: false,
   CLOSED_NO_RESPONSE: false,
+  // True, unlike the line above: this ending can only be reached from a
+  // reply. The two closures are opposites in exactly this respect.
+  CLOSED_PROVIDER_DISPUTED: true,
   IN_REVIEW: true,
   HIPAA_AUTH_PENDING: true,
   REPLY_RECEIVED: true,
@@ -289,7 +306,7 @@ export function canCloseForNoResponse(
 ): NoResponseCloseCheck {
   const followUpsSent = Number(negotiation.cadence_step ?? 0);
 
-  if (isFinished(caseStatus) || negotiation.status === "CLOSED_NO_RESPONSE") {
+  if (isFinished(caseStatus) || negotiation.status === "CLOSED_NO_RESPONSE" || negotiation.status === "CLOSED_PROVIDER_DISPUTED") {
     return { closable: false, reason: "already_finished", followUpsSent };
   }
   if (providerHasResponded(negotiation.status)) {
@@ -299,4 +316,43 @@ export function canCloseForNoResponse(
     return { closable: false, reason: "follow_ups_incomplete", followUpsSent: Number.isFinite(followUpsSent) ? followUpsSent : 0 };
   }
   return { closable: true, followUpsSent };
+}
+
+export type DisputedCloseCheck =
+  | { closable: true }
+  | { closable: false; reason: "provider_silent" | "already_finished" };
+
+/**
+ * Whether a case may be closed because the provider answered and refused.
+ *
+ * The mirror image of canCloseForNoResponse above, and deliberately a
+ * separate rule rather than a flag on it: the two closures tell the
+ * customer opposite stories, and the guard that matters is the opposite
+ * one. There is no follow-up count here -- chasing is what you do when
+ * nobody answers, and someone answered.
+ *
+ * Asked for on 2026-12-15, for the case that goes back and forth until a
+ * person decides it is not going anywhere. Until then `closed_no_errors`
+ * existed as a status with customer-facing copy and nothing in the
+ * product could ever write it.
+ */
+export function canCloseAsDisputed(
+  negotiation: Pick<AutomationNegotiation, "status">,
+  caseStatus: string,
+  isFinished: (status: string) => boolean,
+): DisputedCloseCheck {
+  if (
+    isFinished(caseStatus) ||
+    negotiation.status === "CLOSED_NO_RESPONSE" ||
+    negotiation.status === "CLOSED_PROVIDER_DISPUTED"
+  ) {
+    return { closable: false, reason: "already_finished" };
+  }
+  // The whole guard. Closing a silent case this way would tell the
+  // customer their provider refused the dispute when the provider has
+  // said nothing at all.
+  if (!providerHasResponded(negotiation.status)) {
+    return { closable: false, reason: "provider_silent" };
+  }
+  return { closable: true };
 }
