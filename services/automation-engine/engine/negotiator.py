@@ -360,6 +360,114 @@ Sincerely,
 """
 
 
+def build_counter_markdown(neg: Dict[str, Any], next_offer: float, their_offer: float) -> str:
+    """Builds the counter from the audit and the policy's figure.
+
+    Template, not free-form AI text, for the same reason
+    build_rebuttal_markdown is: a drafted reply can invent an offer, and
+    the one number in this letter is the one number that must not be
+    invented.
+    """
+    issues = findings_for_letter((neg.get("audit_summary") or {}).get("issues", []))
+    findings = "\n".join(
+        f"- {i.get('title')}: ${float(i.get('disputed_amount') or 0):,.2f} ({i.get('statute')})" for i in issues
+    ) or "- Request for itemized statement and fee review"
+    return f"""# Counter-offer on Account #{neg['account_number']}
+
+Thank you for your response of ${their_offer:,.2f}. We are not able to accept that figure, and we are moving toward you rather than repeating ourselves.
+
+**We offer ${next_offer:,.2f} in full and final settlement of this account.**
+
+This figure reflects the items still in dispute:
+
+{findings}
+
+The patient has a right to an itemized statement ({CITATIONS['itemized_statement']}). If any item above is supported by documentation we have not seen, send it and we will reconsider that item specifically.
+
+This offer is open for 30 days from the date of this letter.
+
+Sincerely,
+**BillFixr Patient Financial Advocacy (Auto-Pilot)**
+"""
+
+
+def send_counter_offer(neg: Dict[str, Any], next_offer: float, their_offer: float) -> Dict[str, Any]:
+    """Counters the hospital's counter on the shared thread, and moves our offer.
+
+    Until this existed, the multi-round playbook in
+    engine/negotiation_policy.py computed COUNTER_MIDPOINT and a figure,
+    wrote both into the analysis, and stopped. Nothing sent it. So
+    autopilot could accept a good offer and rebut a flat rejection, but
+    the middle case -- a hospital that counters too high, which is the
+    ordinary case -- went no further than a suggestion sitting in the
+    record until an admin happened to open the screen and press Counter.
+
+    Asked for on 2026-12-15: "the engine will continue to prove its
+    point" until the revised bill arrives.
+    """
+    from datetime import datetime, timezone
+    from engine.email_dispatcher import email_dispatcher, case_tags
+
+    tracking_code = neg["tracking_code"]
+    target = neg.get("hospital_email") or ""
+    if not target:
+        raise ValueError("Hospital billing email is missing, so the counter cannot be sent.")
+
+    root_msg_id = neg.get("root_message_id") or f"<{tracking_code}-0@billfixr.com>"
+    last_parent_id = neg.get("last_message_id") or root_msg_id
+    thread_refs = f"{root_msg_id} {last_parent_id}".strip() if root_msg_id != last_parent_id else root_msg_id
+    subject = f"Re: Settlement Counter-Offer [{tracking_code}]"
+    body = build_counter_markdown(neg, next_offer, their_offer)
+
+    receipt = email_dispatcher.dispatch_dispute_packet(
+        recipient_email=target,
+        support_email=neg.get("support_email") or target,
+        subject=subject,
+        letter_markdown=body,
+        tracking_code=tracking_code,
+        patient_email="",
+        sender_email=ADVOCATE_EMAIL,
+        include_legal_attachment=False,
+        in_reply_to=last_parent_id,
+        references=thread_refs,
+        tags=case_tags(neg.get("external_ref")),
+    )
+    NegotiationRepository.add_message(
+        negotiation_id=neg["id"],
+        direction="OUTBOUND",
+        sender="BillFixr Advocate (Auto-Pilot)",
+        recipient=target,
+        subject=subject,
+        content_markdown=body,
+        analysis={
+            "event": "COUNTER_OFFER_AUTOPILOT",
+            "new_offer": float(next_offer),
+            "their_offer": float(their_offer),
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+        },
+        proposed_action={"recommended_action": "Waiting for the hospital's response to the counter."},
+        status="SENT",
+        message_id_header=receipt.get("message_id"),
+        in_reply_to_header=last_parent_id,
+        references_header=thread_refs,
+    )
+    # Both, together. The offer is what the next round's midpoint is
+    # measured from, so a status change without it would have the engine
+    # counter against its own previous figure forever.
+    NegotiationRepository.update_negotiation_offer(
+        negotiation_id=neg["id"],
+        new_offer=float(next_offer),
+        new_status="COUNTER_OFFER_SENT",
+    )
+    add_client_notice(
+        neg["id"],
+        "We countered your provider's offer",
+        f"Your provider offered to settle at ${their_offer:,.2f}. We've countered at "
+        f"${next_offer:,.2f} and set out the items still in dispute. We'll tell you when they reply.",
+    )
+    return receipt
+
+
 def send_dispute_rebuttal(neg: Dict[str, Any]) -> Dict[str, Any]:
     """Answers a rejected dispute on the shared thread, asking for the itemized bill and documentation."""
     from datetime import datetime, timezone
@@ -734,6 +842,65 @@ Analyze this hospital response according to the JSON schema.
             analysis_data["deal_rating"] = "excellent"
         elif policy["action"] in ("COUNTER_MIDPOINT", "ESCALATE_SUPERVISORY"):
             analysis_data["suggested_next_offer"] = policy["suggested_next_offer"]
+
+        # The middle of the playbook, which nothing used to act on.
+        #
+        # ACCEPT and HOLD_FOR_HUMAN_APPROVAL were wired up; DISPUTE_REJECTED
+        # got a rebuttal. COUNTER_MIDPOINT -- a hospital that answers with a
+        # figure that is simply too high, which is the ordinary case -- only
+        # ever wrote a suggested figure into the record and stopped, so the
+        # negotiation went no further until an admin opened the screen and
+        # pressed Counter.
+        #
+        # ESCALATE_SUPERVISORY is deliberately NOT sent. It means the round
+        # cap is reached, and the right next move is a person deciding
+        # whether to keep going or close the case as disputed -- which is
+        # exactly the manual ending asked for on 2026-12-15. It is recorded
+        # and announced here instead, because until now reaching the cap
+        # was silent.
+        if (
+            auto_pilot_enabled
+            and not is_great_deal
+            and policy["action"] == "COUNTER_MIDPOINT"
+            and neg.get("status") not in STOP_FOLLOW_UP_STATUSES
+        ):
+            next_offer = float(policy.get("suggested_next_offer") or 0)
+            # No room left to move. evaluate_negotiation_policy returns our
+            # standing offer when the savings floor leaves nothing to give,
+            # and re-sending the figure we already have on the table reads
+            # to a billing office as a system stuck in a loop.
+            if next_offer <= 0 or next_offer <= float(current_offer or 0):
+                analysis_data["counter_not_sent"] = "no movement available within the savings floor"
+            elif autopilot_blocked(neg):
+                analysis_data["held_for_review"] = True
+                analysis_data["held_for_review_reason"] = review_blockers(neg)
+                hold_for_review(negotiation_id, neg)
+            else:
+                print(f"[AUTO-PILOT] {tracking_code}: countering ${next_offer:,.2f}.")
+                send_counter_offer(neg, next_offer, float(counter_val or 0))
+                analysis_data["auto_pilot_executed"] = True
+                analysis_data["new_status"] = "COUNTER_OFFER_SENT"
+
+        if policy["action"] == "ESCALATE_SUPERVISORY" and not neg.get("escalated_at"):
+            # Recorded without touching the status. HELD_FOR_REVIEW is in
+            # STOP_FOLLOW_UP_STATUSES and approve_held_settlement() refuses
+            # a hold carrying no agreed figure -- an escalation has none, so
+            # parking it there would leave a case nobody could release. The
+            # same trap the cadence hold documents in server.py.
+            from datetime import datetime, timezone
+
+            NegotiationRepository.update_fields(
+                negotiation_id,
+                escalated_at=datetime.now(timezone.utc).isoformat(),
+                escalated_reason=str(policy.get("reason") or "")[:2000],
+            )
+            add_client_notice(
+                negotiation_id,
+                "Your case is with our team",
+                "We've gone as far as the automatic negotiation goes on this one. "
+                "A member of our team is reviewing where it stands and what to do next.",
+            )
+            analysis_data["escalated"] = True
 
         # AUTONOMOUS AUTO-PILOT SETTLEMENT (with review-hold & human-approval-threshold guardrails)
         if auto_pilot_enabled and is_great_deal and neg.get("status") not in STOP_FOLLOW_UP_STATUSES:
