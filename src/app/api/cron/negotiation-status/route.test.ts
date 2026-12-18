@@ -6,6 +6,7 @@ const adminMock = createSupabaseMock();
 const getNegotiation = vi.fn();
 const syncEngineInbox = vi.fn();
 const tickFollowUpCadence = vi.fn();
+const tickPromiseChase = vi.fn();
 const syncCaseFromNegotiation = vi.fn();
 const isBackendConfigured = vi.fn();
 const notifyAdmins = vi.fn();
@@ -27,6 +28,7 @@ vi.mock("@/lib/automation-engine", async (importOriginal) => ({
   getNegotiation: (...a: unknown[]) => getNegotiation(...a),
   syncEngineInbox: (...a: unknown[]) => syncEngineInbox(...a),
   tickFollowUpCadence: (...a: unknown[]) => tickFollowUpCadence(...a),
+  tickPromiseChase: (...a: unknown[]) => tickPromiseChase(...a),
 }));
 
 const { GET } = await import("./route");
@@ -80,6 +82,7 @@ beforeEach(() => {
   syncEngineInbox.mockResolvedValue({ status: "success", new_messages_processed: 0 });
   syncCaseFromNegotiation.mockResolvedValue({ changed: false, reason: "no_response_yet" });
   tickFollowUpCadence.mockResolvedValue({ status: "success", action: "followup_1_sent" });
+  tickPromiseChase.mockResolvedValue({ status: "success", action: "promise_chase_1_sent" });
   // Retries without the real backoff, which would exceed vitest's timeout.
   vi.stubEnv("AUTOMATION_ENGINE_RETRY_DELAY_MS", "0");
 });
@@ -425,5 +428,129 @@ describe("GET /api/cron/negotiation-status", () => {
   it("returns 500 when the cases query fails", async () => {
     adminMock.queueResult("cases", { data: null, error: { message: "db down" } });
     expect((await GET(request())).status).toBe(500);
+  });
+});
+
+describe("chasing a provider who replied and then went quiet", () => {
+  // The gap this closes. followUpDecision returns `provider_responded`
+  // and the sweep used to stop there, treating any reply as the end of
+  // our obligations -- so a hospital that said "this is under review, we
+  // will come back to you" and then never did was chased by nobody, and
+  // one that agreed a settlement and never issued the corrected bill
+  // stalled the completion fee with it. Asked for on 2026-12-18.
+
+  /** Replied nine days ago and has done nothing since. */
+  function wentQuiet(overrides: Record<string, unknown> = {}) {
+    return overdue({
+      status: "IN_REVIEW",
+      promise_chase_step: 0,
+      messages: [
+        {
+          id: "in1",
+          direction: "INBOUND",
+          created_at: hoursAgo(24 * 9),
+          sender: "billing@hospital.test",
+          recipient: "advocate@billfixr.com",
+          subject: "Re: dispute",
+          content_markdown: "This is under review, we will come back to you.",
+          status: "RECEIVED",
+        },
+      ],
+      ...overrides,
+    });
+  }
+
+  it("chases the promise instead of stopping at the reply", async () => {
+    getNegotiation.mockResolvedValue(wentQuiet());
+    oneRunningCase();
+
+    const body = await (await GET(request())).json();
+
+    expect(tickPromiseChase).toHaveBeenCalledWith("neg-1");
+    expect(tickFollowUpCadence).not.toHaveBeenCalled();
+    expect(body).toMatchObject({ checked: 1, followedUp: 1, failed: 0 });
+  });
+
+  it("never sends the 'we have not heard from you' letter to someone who wrote", async () => {
+    getNegotiation.mockResolvedValue(wentQuiet({ status: "COUNTER_OFFER_SENT" }));
+    oneRunningCase();
+
+    await GET(request());
+
+    expect(tickFollowUpCadence).not.toHaveBeenCalled();
+    expect(tickPromiseChase).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves a provider who replied this week alone", async () => {
+    getNegotiation.mockResolvedValue(
+      wentQuiet({
+        messages: [{ ...wentQuiet().messages[0], created_at: hoursAgo(24 * 2) }],
+      }),
+    );
+    oneRunningCase();
+
+    const body = await (await GET(request())).json();
+
+    expect(tickPromiseChase).not.toHaveBeenCalled();
+    expect(body).toMatchObject({ followedUp: 0 });
+  });
+
+  it("asks a provider that agreed a settlement for the corrected bill", async () => {
+    getNegotiation.mockResolvedValue(
+      wentQuiet({
+        status: "SETTLEMENT_AGREED",
+        messages: [{ ...wentQuiet().messages[0], created_at: hoursAgo(24 * 15) }],
+      }),
+    );
+    oneRunningCase();
+
+    await GET(request());
+
+    expect(tickPromiseChase).toHaveBeenCalledWith("neg-1");
+  });
+
+  it("tells an admin when the chases are spent, and closes nothing", async () => {
+    // The case must survive this moment at a provider-responded status:
+    // that is what the manual "provider disputes the findings" cancel
+    // requires, and it is exactly the point at which it becomes the right
+    // call.
+    getNegotiation.mockResolvedValue(wentQuiet({ promise_chase_step: 1 }));
+    tickPromiseChase.mockResolvedValue({ status: "exhausted", chases_sent: 2 });
+    oneRunningCase();
+
+    const body = await (await GET(request())).json();
+
+    expect(closeCaseForNoResponse).not.toHaveBeenCalled();
+    expect(notifyAdmins).toHaveBeenCalledTimes(1);
+    expect(notifyAdmins.mock.calls[0][1].message).toContain("needs a decision");
+    expect(body).toMatchObject({ promisesExhausted: 1, completed: 0 });
+  });
+
+  it("reports a hold without counting it as a chase", async () => {
+    getNegotiation.mockResolvedValue(wentQuiet());
+    tickPromiseChase.mockResolvedValue({
+      status: "needs_review",
+      reason: "a low-confidence finding",
+      recorded: true,
+    });
+    oneRunningCase();
+
+    const body = await (await GET(request())).json();
+
+    expect(body).toMatchObject({ followedUp: 0, heldForReview: 1 });
+    expect(notifyAdmins).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not chase a case whose reply arrived on this very run", async () => {
+    // The sync runs first and reports a change, so the chase decision is
+    // never reached on a negotiation we have just learned is answered.
+    getNegotiation.mockResolvedValue(wentQuiet());
+    syncCaseFromNegotiation.mockResolvedValue({ changed: true, from: "letter_sent", to: "response_received" });
+    oneRunningCase();
+
+    const body = await (await GET(request())).json();
+
+    expect(tickPromiseChase).not.toHaveBeenCalled();
+    expect(body).toMatchObject({ advanced: 1 });
   });
 });

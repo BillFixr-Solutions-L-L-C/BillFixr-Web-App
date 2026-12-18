@@ -280,6 +280,17 @@ export type AutomationNegotiation = {
   held_for_review_at: string | null;
   /** The findings below `high` confidence that are holding the case. */
   held_for_review_reason: string | null;
+  /** How many chases have gone out for something the provider replied
+   *  about and then never delivered. Its own counter, because
+   *  `cadence_step` is spent on the "we have not heard from you"
+   *  schedule and caps out before most cases reach a reply. */
+  promise_chase_step?: number;
+  promise_chase_last_at?: string | null;
+  /** Set when those chases are spent. The status is deliberately left
+   *  untouched at that point, so this is the only signal that the
+   *  automatic process is finished and an admin needs to decide. */
+  promise_chase_exhausted_at?: string | null;
+  promise_chase_exhausted_reason?: string | null;
   revised_bill_available: boolean;
   revised_bill_has_pdf: boolean;
   revised_bill_check?: AutomationRevisedBillCheck;

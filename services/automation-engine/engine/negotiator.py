@@ -161,6 +161,110 @@ PROVIDER_RESPONDED_STATUSES = {
 #     exchange.
 NO_CHASE_STATUSES = STOP_FOLLOW_UP_STATUSES | PROVIDER_RESPONDED_STATUSES
 
+# A reply is not an answer.
+#
+# NO_CHASE_STATUSES above is the right guard for "we have not heard from
+# you" -- that letter is a lie the moment they write back. But it also
+# made any reply a permanent exemption from every chase, and that is a
+# second bug wearing the first one's clothes: a hospital that answers
+# "this is under review, we will come back to you" and then never does
+# was chased by nothing, by any caller, forever.
+#
+# Asked for on 2026-12-18: "if they reply and say they will follow up and
+# they don't, then it triggers the follow up". So the question a chase
+# guard has to ask is not "did they ever reply?" but "do they owe us
+# something, and is it late?".
+#
+# Each status below is one where the ball is in the PROVIDER's court,
+# mapped to what they owe us. The window is measured from the last
+# message on the thread in either direction, so countering or replying
+# ourselves restarts their clock rather than leaving them late for an
+# answer to a letter we had not yet sent.
+PROMISED_REPLY_STATUSES = {
+    "IN_REVIEW",
+    "REPLY_RECEIVED",
+    "HIPAA_AUTH_PENDING",
+    "COUNTER_OFFER_SENT",
+    "DISPUTE_ESCALATION",
+    "PROVIDER_NO_ERROR",
+}
+
+# The settlement is agreed and the only thing left is the corrected bill.
+# Longer, because a billing office reissuing a statement is slower than a
+# billing office answering an email, and because this chase is asking for
+# a document rather than a decision.
+PROMISED_REVISED_BILL_STATUSES = {"HOSPITAL_ACCEPTED", "SETTLEMENT_AGREED"}
+
+# Deliberately in NEITHER set, and each for its own reason:
+#
+#   - COUNTER_OFFER_RECEIVED and ITEMIZED_BILL_RECEIVED: the ball is in
+#     OUR court. Autopilot acts on both. Chasing here would be chasing a
+#     hospital for our own inaction.
+#   - HELD_FOR_REVIEW: waiting on a person at BillFixr, not on them.
+#   - FINANCIAL_ASSISTANCE_REQUIRED: the next move is the patient's
+#     application, not the provider's.
+#   - AWAITING_COMPLETION_FEE, COMPLETED, SETTLED and both closures: over.
+PROMISE_CHASE_STATUSES = PROMISED_REPLY_STATUSES | PROMISED_REVISED_BILL_STATUSES
+
+
+def promised_reply_days() -> int:
+    """How long a "we are looking at it" buys before we ask again.
+
+    Read per call rather than bound at import, like every other flag in
+    this service: a value captured at import is the value the process
+    keeps until someone redeploys.
+    """
+    return _positive_int_env("PROMISED_REPLY_DAYS", 7)
+
+
+def promised_revised_bill_days() -> int:
+    """How long a provider gets to produce the corrected bill it agreed to."""
+    return _positive_int_env("PROMISED_REVISED_BILL_DAYS", 14)
+
+
+def max_promise_chases() -> int:
+    """Chases per promise before it stops and a person decides.
+
+    It stops rather than closing: see promise_chase_exhausted() for why
+    the engine must not write an ending here.
+    """
+    return _positive_int_env("MAX_PROMISE_CHASES", 2)
+
+
+def _positive_int_env(name: str, fallback: int) -> int:
+    raw = (os.getenv(name) or "").strip()
+    if not raw:
+        return fallback
+    try:
+        value = int(raw)
+    except ValueError:
+        print(f"[PROMISE] ignoring unreadable {name}={raw!r}", flush=True)
+        return fallback
+    if value <= 0:
+        # Zero would mean "chase instantly, forever". A misconfigured
+        # number must not turn into a letter every minute.
+        print(f"[PROMISE] ignoring {name}={value} (must be positive)", flush=True)
+        return fallback
+    return value
+
+
+def promise_kind(status: str) -> Optional[str]:
+    """"reply", "revised_bill", or None when nothing is owed to us."""
+    if status in PROMISED_REVISED_BILL_STATUSES:
+        return "revised_bill"
+    if status in PROMISED_REPLY_STATUSES:
+        return "reply"
+    return None
+
+
+def promise_window_days(status: str) -> Optional[int]:
+    kind = promise_kind(status)
+    if kind == "revised_bill":
+        return promised_revised_bill_days()
+    if kind == "reply":
+        return promised_reply_days()
+    return None
+
 # The freeze is AUTOPILOT_HOLD_FOR_REVIEW, read per call in
 # engine/audit_engine.py. What goes in the letter is a separate flag,
 # LETTER_HIGH_CONFIDENCE_ONLY. Both are off by default.
@@ -561,6 +665,231 @@ Sincerely,
         neg["id"],
         "Revised bill needs a correction",
         f"The hospital's revised bill does not show the agreed ${check['settled_amount']:,.2f}. We have asked them to correct it.",
+    )
+
+
+def _parse_iso_utc(ts: Optional[str]):
+    """ISO timestamp -> aware UTC datetime, or None. Mirrors _parse_utc in server.py."""
+    from datetime import datetime, timezone
+
+    if not ts:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def last_thread_activity(neg: Dict[str, Any]):
+    """When anything last happened on this thread, in either direction.
+
+    Either direction on purpose. Measuring a provider's lateness from
+    their own last message would start their clock at the acceptance and
+    not at the settlement letter we sent in answer to it, and would have
+    us chase a hospital for not answering a counter-offer we sent this
+    morning.
+    """
+    times = [
+        dt
+        for m in (neg.get("messages") or [])
+        if (dt := _parse_iso_utc(m.get("created_at"))) is not None
+    ]
+    return max(times) if times else None
+
+
+def last_provider_contact(neg: Dict[str, Any]):
+    """When the provider last wrote. Named in the letter, so it must be theirs."""
+    times = [
+        dt
+        for m in (neg.get("messages") or [])
+        if (m.get("direction") == "INBOUND")
+        and (dt := _parse_iso_utc(m.get("created_at"))) is not None
+    ]
+    return max(times) if times else None
+
+
+def build_promise_chase_markdown(
+    neg: Dict[str, Any], kind: str, step: int, total: int, said_on: Optional[str], days_waited: int
+) -> str:
+    """The letter for a provider who answered and then went quiet.
+
+    Deliberately NOT the cadence follow-up body. That one opens "72 HOURS
+    LAPSED / we have not heard from you", which to a billing office that
+    did write back reads as a system that cannot see its own inbox -- and
+    it is the fastest way to lose the credibility the dispute letter
+    bought. This one names what they said and when, and asks for the one
+    thing outstanding.
+    """
+    on_date = f" on {said_on}" if said_on else ""
+    final = " This is our final automatic request on this point." if step >= total else ""
+
+    if kind == "revised_bill":
+        settled = float(neg.get("settled_amount") or neg.get("current_offer") or 0.0)
+        return f"""# Outstanding: corrected statement for Account #{neg['account_number']}
+
+**Provider:** {neg['provider_name']}
+**Patient:** {neg['patient_name']}
+**Account #:** {neg['account_number']}
+**Tracking Ref:** {neg['tracking_code']}
+
+We wrote{on_date} to confirm the agreed settlement of **${settled:,.2f}** on this account, and asked for a corrected itemized statement showing a remaining balance of **$0.00**. That statement has not reached us, and {days_waited} days have now passed.
+
+The settlement itself is not in question here -- we are asking only for the document that records it. Please send the corrected itemized statement to this thread, and confirm that no further collection activity will occur on this account.
+
+If the statement has already been issued, please reply with the date it was sent and the address it went to, and we will trace it from our side.{final}
+
+Sincerely,
+**BillFixr Patient Financial Advocacy (Auto-Pilot)**
+"""
+
+    return f"""# Still outstanding: Account #{neg['account_number']}
+
+**Provider:** {neg['provider_name']}
+**Patient:** {neg['patient_name']}
+**Account #:** {neg['account_number']}
+**Tracking Ref:** {neg['tracking_code']}
+
+Thank you for your response{on_date}. We are writing because {days_waited} days have passed since then and we have not received the substantive answer it indicated.
+
+Our offer of **${float(neg.get('current_offer') or 0):,.2f}** in full and final settlement of this account remains open, and the items we set out in our dispute remain unanswered. The patient has a right to an itemized statement ({CITATIONS['itemized_statement']}).
+
+To move this forward, please send **one** of the following to this thread:
+
+1. A corrected itemized statement reflecting the adjustments requested, or
+2. The documentation supporting each disputed item, so we can review it specifically, or
+3. A written decision on the settlement offer above.
+
+If the review is still in progress, a short note with an expected completion date is enough and we will hold.{final}
+
+Sincerely,
+**BillFixr Patient Financial Advocacy (Auto-Pilot)**
+"""
+
+
+def send_promise_chase(neg: Dict[str, Any], kind: str, step: int) -> Dict[str, Any]:
+    """Chases what the provider owes us, on the shared thread.
+
+    The status is deliberately left exactly as it was. Every status this
+    runs on is one the provider reached by replying, and those are the
+    statuses the manual "provider disputes the findings" closure requires
+    -- so moving the case here would take the admin's cancel away at the
+    precise moment it becomes the right call.
+    """
+    from datetime import datetime, timezone
+    from engine.email_dispatcher import email_dispatcher, case_tags
+
+    tracking_code = neg["tracking_code"]
+    target = neg.get("hospital_email") or ""
+    if not target:
+        raise ValueError("Hospital billing email is missing, so the follow-up cannot be sent.")
+
+    total = max_promise_chases()
+    said_at = last_provider_contact(neg)
+    activity = last_thread_activity(neg) or said_at
+    now = datetime.now(timezone.utc)
+    days_waited = max(int((now - activity).total_seconds() // 86400), 0) if activity else promise_window_days(neg.get("status") or "") or 0
+
+    root_msg_id = neg.get("root_message_id") or f"<{tracking_code}-0@billfixr.com>"
+    last_parent_id = neg.get("last_message_id") or root_msg_id
+    thread_refs = f"{root_msg_id} {last_parent_id}".strip() if root_msg_id != last_parent_id else root_msg_id
+    subject = (
+        f"Re: Corrected statement outstanding [{tracking_code}]"
+        if kind == "revised_bill"
+        else f"Re: Dispute & Settlement Offer - still outstanding [{tracking_code}]"
+    )
+    body = build_promise_chase_markdown(
+        neg, kind, step, total, said_at.strftime("%B %d, %Y") if said_at else None, days_waited
+    )
+
+    receipt = email_dispatcher.dispatch_dispute_packet(
+        recipient_email=target,
+        support_email=neg.get("support_email") or target,
+        subject=subject,
+        letter_markdown=body,
+        tracking_code=tracking_code,
+        patient_email="",
+        sender_email=ADVOCATE_EMAIL,
+        include_legal_attachment=False,
+        in_reply_to=last_parent_id,
+        references=thread_refs,
+        tags=case_tags(neg.get("external_ref")),
+    )
+    NegotiationRepository.add_message(
+        negotiation_id=neg["id"],
+        direction="OUTBOUND",
+        sender="BillFixr Advocate (Auto-Pilot)",
+        recipient=target,
+        subject=subject,
+        content_markdown=body,
+        analysis={
+            "event": "PROMISE_CHASE",
+            "promise_kind": kind,
+            "chase_step": int(step),
+            "days_waited": days_waited,
+            "status_when_sent": neg.get("status"),
+            "generated_at": now.isoformat(),
+        },
+        proposed_action={"recommended_action": "Waiting for the document or decision the provider owes."},
+        status="SENT",
+        message_id_header=receipt.get("message_id"),
+        in_reply_to_header=last_parent_id,
+        references_header=thread_refs,
+    )
+    NegotiationRepository.update_fields(
+        neg["id"],
+        promise_chase_step=int(step),
+        promise_chase_last_at=now.isoformat(),
+    )
+    if kind == "revised_bill":
+        add_client_notice(
+            neg["id"],
+            "We've chased your provider for the corrected bill",
+            "Your provider agreed the settlement but hasn't sent the corrected statement yet. "
+            "We've asked again. Nothing about the agreed amount changes while we wait.",
+        )
+    else:
+        add_client_notice(
+            neg["id"],
+            "We've followed up with your provider",
+            "Your provider replied but hasn't given us a substantive answer since. "
+            "We've written again asking for a decision or the supporting documentation.",
+        )
+    return receipt
+
+
+def promise_chase_exhausted(neg: Dict[str, Any], kind: str) -> None:
+    """Records that the chases are spent, and stops.
+
+    It must not close the case. CLOSED_NO_RESPONSE is both untrue here --
+    they did respond -- and, because it is the one ending that is not a
+    "provider responded" status, writing it would make the manual
+    "provider disputes the findings" closure impossible from this state.
+    Asked for on 2026-12-18: whatever happens in this flow, an admin can
+    still cancel and take the case down the disputed-close path. So the
+    status is left alone and a person is told.
+    """
+    from datetime import datetime, timezone
+
+    if neg.get("promise_chase_exhausted_at"):
+        return
+    reason = (
+        "Settlement agreed but the corrected statement never arrived."
+        if kind == "revised_bill"
+        else "The provider replied but never followed through with a substantive answer."
+    )
+    NegotiationRepository.update_fields(
+        neg["id"],
+        promise_chase_exhausted_at=datetime.now(timezone.utc).isoformat(),
+        promise_chase_exhausted_reason=reason,
+    )
+    add_client_notice(
+        neg["id"],
+        "Your case is with our team",
+        "We've followed up with your provider as far as the automatic process goes. "
+        "A member of our team is reviewing where this stands and what to do next.",
     )
 
 

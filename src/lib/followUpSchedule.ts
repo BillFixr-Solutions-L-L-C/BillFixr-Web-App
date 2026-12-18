@@ -33,3 +33,23 @@ export function gapHoursAfter(sent: number): number {
 // a provider that has ignored two letters over a week is not about to
 // reply on the eighth day, and the customer is owed an ending.
 export const FORCE_COMPLETE_AFTER_HOURS = 96;
+
+// How long a provider has to make good on a reply before we ask again,
+// and how long one that agreed a settlement has to issue the corrected
+// statement. Days, not hours: these are windows a billing office would
+// recognise as reasonable, and the shorter of them is already a week.
+//
+// Keep identical to promised_reply_days() / promised_revised_bill_days()
+// in services/automation-engine/engine/negotiator.py. The engine's own
+// loop and this cron both decide the same question, and a drift between
+// them means a hospital is chased on two different clocks.
+export const PROMISED_REPLY_DAYS = 7;
+export const PROMISED_REVISED_BILL_DAYS = 14;
+
+// Chases per promise before the automatic process stops and a person
+// decides. It stops rather than closing: closing for non-response would
+// be untrue (they did respond) and would take the admin's "provider
+// disputes the findings" cancel away, because that closure requires a
+// status the provider reached by replying.
+export const MAX_PROMISE_CHASES = 2;
+
