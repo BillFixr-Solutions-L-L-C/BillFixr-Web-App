@@ -14,7 +14,7 @@ import { summarizeLetterEvents, describeLetterTracking, type LetterEvent } from 
 import { stripQuotedTail } from "@/lib/quotedEmail";
 import { COMPLETED_STATUSES } from "@/lib/caseStatus";
 import { agreedSavings, clientNotices, describeNegotiationStatus, providerHasResponded } from "@/lib/negotiationStatus";
-import { engineLetters } from "@/lib/negotiationDocuments";
+import { engineLetters, providerReplies as engineProviderReplies } from "@/lib/negotiationDocuments";
 import type { AutomationNegotiation } from "@/types/automation-engine";
 import { useT } from "@/lib/i18n/client";
 import { DEFAULT_LANGUAGE, customerLanguage, type Language } from "@/lib/language";
@@ -283,6 +283,13 @@ export default function ActiveCasePage() {
         // letter is a message in the engine, not a file anyone uploaded
         // (reported 2026-12-18).
         engineLetters: engineLetters(negotiation),
+        // The provider's reply, through the same rule the completed case
+        // and the admin screen use, rather than the bespoke row patch
+        // this page used to do on its own -- three screens deciding
+        // separately whether a provider had answered is how they came to
+        // disagree about it.
+        providerReplies: engineProviderReplies(negotiation),
+        providerReplyAnchor: "#provider-reply",
         engineLetterUrl: (messageId) =>
           `/api/dashboard/cases/${selectedCase.id}/engine-letter/${messageId}`,
       });
@@ -412,15 +419,10 @@ export default function ActiveCasePage() {
   // had been read and had moved the case; it was simply never shown.
   const providerReplies = (negotiation?.messages ?? []).filter((m) => m.direction === "INBOUND");
 
-  const lastReplyAt = providerReplies.length > 0 ? providerReplies[providerReplies.length - 1].created_at : null;
 
-  // So the row says Received, dated, and links to the reply below it,
-  // instead of claiming nothing has come back.
-  const rowsToShow = docRows.map((row) =>
-    row.id === "pending-provider_response" && lastReplyAt
-      ? { ...row, available: true, status: "Received" as const, date: lastReplyAt, previewUrl: "#provider-reply" }
-      : row,
-  );
+  // buildCaseDocumentRows fills the provider-response row now, so there
+  // is nothing left to patch here.
+  const rowsToShow = docRows;
 
   // Figma labels this "ADJUSTED BILL"; the stored type is new_bill.
   const adjustedBillDoc = docRows.find((d) => d.label === "New Bill" && d.available) ?? null;

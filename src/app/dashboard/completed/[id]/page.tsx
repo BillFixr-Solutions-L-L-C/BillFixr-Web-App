@@ -3,7 +3,9 @@ import { notFound } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { isCaseCompleted } from "@/lib/caseStatus";
 import { buildCaseDocumentRows } from "@/lib/caseDocuments";
-import { fetchEngineLetters } from "@/lib/caseEngineLetters";
+import { loadNegotiation } from "@/lib/caseEngineLetters";
+import { engineLetters, providerReplies } from "@/lib/negotiationDocuments";
+import ProviderReplyCard from "@/components/dashboard/ProviderReplyCard";
 import PageHeading from "@/components/dashboard/PageHeading";
 import CaseDocumentList from "@/components/dashboard/CaseDocumentList";
 import { getT } from "@/lib/i18n/server";
@@ -38,6 +40,11 @@ export default async function CompletedCaseDetailPage({ params }: { params: Prom
     .select("id, type, filename, storage_url, size_bytes, received_on, created_at")
     .eq("case_id", id);
 
+  // One read of the negotiation, used for both the letters we sent and
+  // the replies we got.
+  const negotiation = await loadNegotiation(caseRow.negotiation_id);
+  const replies = providerReplies(negotiation);
+
   const documents = await buildCaseDocumentRows(supabase, {
     bill: bill ? { filename: bill.filename, storage_url: bill.storage_url, uploaded_at: bill.uploaded_at } : null,
     appealLetterText: caseRow.appeal_letter_text,
@@ -62,8 +69,12 @@ export default async function CompletedCaseDetailPage({ params }: { params: Prom
     // The letters the engine sent on the customer's behalf. On a closed
     // case these are most of the record -- the rebuttal, the follow-ups,
     // the acceptance -- and none of them appeared here at all.
-    engineLetters: await fetchEngineLetters(caseRow.negotiation_id),
+    engineLetters: engineLetters(negotiation),
     engineLetterUrl: (messageId) => `/api/dashboard/cases/${id}/engine-letter/${messageId}`,
+    // And what came back. Read on this page, below the list, rather than
+    // downloaded -- it is their email, not a document they filed.
+    providerReplies: replies,
+    providerReplyAnchor: replies.length ? "#provider-reply" : undefined,
   });
 
   const stats = [
@@ -101,6 +112,12 @@ export default async function CompletedCaseDetailPage({ params }: { params: Prom
           </div>
         ))}
       </div>
+
+      <ProviderReplyCard
+        replies={replies}
+        heading="Your provider's reply"
+        note="This is what your provider sent us, exactly as they wrote it."
+      />
 
       <CaseDocumentList documents={documents} />
     </div>
