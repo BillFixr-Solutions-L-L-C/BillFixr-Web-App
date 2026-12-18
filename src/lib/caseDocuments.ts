@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { EngineLetter } from "@/lib/negotiationDocuments";
+import type { EngineLetter, ProviderReply } from "@/lib/negotiationDocuments";
 
 // The document list on a case (Figma "Completed Case" detail). Three rows
 // are derived from data the app already holds — the uploaded bill, the
@@ -118,6 +118,18 @@ export type CaseDocumentSource = {
   // caller with no route for them passes nothing and the rows render
   // without links rather than pointing at a 404.
   engineLetterUrl?: (messageId: string) => string;
+  // What the provider wrote back. Like the letters above, a reply is a
+  // message in the engine and never a file, so the "Provider Responses"
+  // row sat permanently at "Not available yet" on any case where the
+  // reply had not also been uploaded by hand -- including a COMPLETED
+  // case, which then told the customer their provider never answered
+  // while the Active Case screen was showing the answer (2026-12-18).
+  providerReplies?: ProviderReply[];
+  // Where the replies are rendered on the calling page. An in-page
+  // anchor, because a provider's email is read on the case, not opened
+  // as a file. A caller that renders no replies passes nothing and the
+  // row says Received without offering a link.
+  providerReplyAnchor?: string;
   stored: {
     id: string;
     type: string;
@@ -191,6 +203,7 @@ export async function buildCaseDocumentRows(
   });
 
   const engineLetters = source.engineLetters ?? [];
+  const replies = source.providerReplies ?? [];
   // Which greyed-out placeholders an engine letter already answers for.
   const filledSlots = new Set(engineLetters.map((l) => l.slot).filter((s): s is CaseDocumentType => s !== null));
 
@@ -217,6 +230,27 @@ export async function buildCaseDocumentRows(
     // The corrected bill is the last thing to arrive, so everything we
     // sent belongs above it.
     if (type === "new_bill") rows.push(...engineRows);
+
+    // A reply the engine read fills this row even with nothing uploaded.
+    if (type === "provider_response" && replies.length > 0) {
+      rows.push({
+        id: "provider-replies",
+        label: CASE_DOCUMENT_LABELS.provider_response,
+        sublabel: source.showFilenames ? replies[0].subject : null,
+        status: "Received",
+        // The newest, because providerReplies() returns newest first and
+        // what this row dates is when we last heard from them.
+        date: replies[0].receivedAt,
+        sizeLabel: null,
+        previewUrl: source.providerReplyAnchor ?? null,
+        downloadUrl: null,
+        available: true,
+      });
+      // A provider_response that WAS uploaded still renders below, on its
+      // own row: a letter they posted and an email they sent are two
+      // different things and the case should show both.
+      if (!source.stored.some((d) => d.type === type)) continue;
+    }
 
     const stored = source.stored.find((d) => d.type === type);
     if (!stored) {

@@ -416,3 +416,92 @@ describe("buildCaseDocumentRows — letters the engine has already sent", () => 
     expect(without.some((r) => r.id === "pending-follow_up_letter")).toBe(true);
   });
 });
+
+
+describe("buildCaseDocumentRows — the provider's reply is a document too", () => {
+  const reply = {
+    id: "msg-reply-1",
+    from: "billing@example.org",
+    subject: "RE: Formal Billing Dispute",
+    body: "We do not agree that the amount is as large as stated.",
+    receivedAt: "2026-12-10T12:00:00Z",
+    category: "DISPUTE_REJECTED",
+    recommendedAction: "Ask for the itemized bill.",
+  };
+  const older = { ...reply, id: "msg-reply-0", receivedAt: "2026-12-02T12:00:00Z" };
+
+  it("fills the row from a reply the engine read, with nothing uploaded", async () => {
+    // A completed case told the customer their provider never answered,
+    // on a case that only ended BECAUSE they answered -- the row keyed
+    // off uploaded files and a reply arrives as email (2026-12-18).
+    const rows = await buildCaseDocumentRows(supabaseWithSignedUrls(), {
+      ...BASE,
+      providerReplies: [reply],
+      providerReplyAnchor: "#provider-reply",
+    });
+    const row = rows.find((r) => r.id === "provider-replies")!;
+    expect(row.label).toBe("Provider Responses");
+    expect(row.status).toBe("Received");
+    expect(row.available).toBe(true);
+    expect(row.date).toBe("2026-12-10T12:00:00Z");
+    expect(row.previewUrl).toBe("#provider-reply");
+    expect(rows.some((r) => r.id === "pending-provider_response")).toBe(false);
+  });
+
+  it("dates the row by the newest reply, not the first", async () => {
+    // providerReplies() returns newest first, and what this row dates is
+    // when we last heard from them.
+    const rows = await buildCaseDocumentRows(supabaseWithSignedUrls(), {
+      ...BASE,
+      providerReplies: [reply, older],
+    });
+    expect(rows.find((r) => r.id === "provider-replies")!.date).toBe("2026-12-10T12:00:00Z");
+  });
+
+  it("says Received even where the page renders no replies to link to", async () => {
+    const rows = await buildCaseDocumentRows(supabaseWithSignedUrls(), { ...BASE, providerReplies: [reply] });
+    const row = rows.find((r) => r.id === "provider-replies")!;
+    expect(row.available).toBe(true);
+    expect(row.previewUrl).toBeNull();
+  });
+
+  it("keeps an uploaded provider document as its own row beside the email", async () => {
+    // A letter they posted and an email they sent are two different
+    // things; a case that had both should show both.
+    const rows = await buildCaseDocumentRows(supabaseWithSignedUrls(), {
+      ...BASE,
+      providerReplies: [reply],
+      stored: [
+        {
+          id: "doc-1",
+          type: "provider_response",
+          filename: "letter.pdf",
+          storage_url: "u/letter.pdf",
+          size_bytes: 2048,
+          received_on: "2026-12-11T00:00:00Z",
+          created_at: "2026-12-11T00:00:00Z",
+        },
+      ],
+    });
+    expect(rows.some((r) => r.id === "provider-replies")).toBe(true);
+    expect(rows.some((r) => r.id === "doc-1")).toBe(true);
+  });
+
+  it("leaves the placeholder alone when nothing has come back", async () => {
+    const none = await buildCaseDocumentRows(supabaseWithSignedUrls(), { ...BASE, providerReplies: [] });
+    expect(none.some((r) => r.id === "pending-provider_response")).toBe(true);
+    expect(none.some((r) => r.id === "provider-replies")).toBe(false);
+    expect(none).toEqual(await buildCaseDocumentRows(supabaseWithSignedUrls(), BASE));
+  });
+
+  it("shows the subject underneath only where filenames are shown", async () => {
+    const staff = await buildCaseDocumentRows(supabaseWithSignedUrls(), {
+      ...BASE,
+      providerReplies: [reply],
+      showFilenames: true,
+    });
+    expect(staff.find((r) => r.id === "provider-replies")!.sublabel).toBe("RE: Formal Billing Dispute");
+    const customer = await buildCaseDocumentRows(supabaseWithSignedUrls(), { ...BASE, providerReplies: [reply] });
+    expect(customer.find((r) => r.id === "provider-replies")!.sublabel).toBeNull();
+  });
+});

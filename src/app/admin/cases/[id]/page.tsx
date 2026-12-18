@@ -116,6 +116,8 @@ export default async function CaseDetailPage({ params }: { params: Promise<{ id:
       ? negotiation
       : null;
 
+  const replies = providerReplies(negotiation);
+
   const { data: caseDocuments } = await supabase
     .from("case_documents")
     .select("id, type, filename, storage_url, size_bytes, created_at, received_on")
@@ -165,6 +167,10 @@ export default async function CaseDetailPage({ params }: { params: Promise<{ id:
     // Already in hand from the negotiation read above, so this costs no
     // extra call to an engine that may be asleep.
     engineLetters: engineLetters(negotiation),
+    // The same replies the panel below renders, so the document list
+    // stops saying "not available yet" above a panel quoting them.
+    providerReplies: replies,
+    providerReplyAnchor: replies.length ? "#provider-replies" : undefined,
     engineLetterUrl: (messageId) => `/api/admin/cases/${id}/engine-letter/${messageId}`,
   });
 
@@ -307,7 +313,7 @@ export default async function CaseDetailPage({ params }: { params: Promise<{ id:
               empty page beside it. */}
           <CaseDocumentList documents={documents} title="Case Documents" />
 
-          <ProviderRepliesPanel replies={providerReplies(negotiation)} />
+          <ProviderRepliesPanel replies={replies} />
         </div>
 
         <div className="flex flex-col gap-6">

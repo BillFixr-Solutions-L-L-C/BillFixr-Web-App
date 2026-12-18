@@ -50,7 +50,34 @@ function step(name, detail = "") {
   log.push(line);
 }
 
-const browser = await chromium.launch({ headless: true });
+// Playwright-core will not download a browser, and the installed build
+// often does not match the version it expects. E2E_CHROME points it at a
+// chromium that is already on the machine.
+// Filling a React-controlled input before hydration looks like it worked
+// and is silently discarded when the component mounts -- the run on
+// 2026-12-18 submitted an empty form and sat on /login until it timed
+// out. So: wait for the page to settle, type rather than set the value,
+// and check it actually stuck before submitting.
+async function signIn(p, email, password) {
+  await p.waitForLoadState("networkidle").catch(() => {});
+  await p.waitForTimeout(1500);
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    await p.fill('input[type="email"]', "");
+    await p.type('input[type="email"]', email, { delay: 15 });
+    await p.fill('input[type="password"]', "");
+    await p.type('input[type="password"]', password, { delay: 15 });
+    await p.waitForTimeout(400);
+    if ((await p.inputValue('input[type="email"]')) === email) return attempt;
+    step("login fields were cleared by hydration, retrying", String(attempt));
+    await p.waitForTimeout(1500);
+  }
+  throw new Error("could not get the credentials to stay in the login form");
+}
+
+const browser = await chromium.launch({
+  headless: true,
+  ...(process.env.E2E_CHROME ? { executablePath: process.env.E2E_CHROME } : {}),
+});
 const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
 const page = await context.newPage();
 
@@ -72,8 +99,7 @@ try {
   // --- log in -------------------------------------------------------------
   step("goto /login");
   await page.goto(`${BASE}/login`, { waitUntil: "domcontentloaded" });
-  await page.fill('input[type="email"]', account.email);
-  await page.fill('input[type="password"]', account.password);
+  await signIn(page, account.email, account.password);
   await shot("01-login");
   await page.click('button[type="submit"]');
   await page.waitForURL(/\/dashboard/, { timeout: 60_000 });
@@ -215,7 +241,11 @@ try {
   // appeared. It now stops at "Analyzed" and nothing has been sent.
   const outcome = await Promise.race([
     page
-      .getByText(/Analyzed/i)
+      // Anchored: /Analyzed/i also matches "Analyzing your bill", which
+      // is the stage BEFORE this one -- so the run reported success the
+      // moment the spinner appeared and then failed looking for a link
+      // that was never going to be there (2026-12-18).
+      .getByRole("link", { name: /Review your analysis/i })
       .first()
       .waitFor({ timeout: 300_000 })
       .then(() => "analyzed"),
