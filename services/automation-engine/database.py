@@ -90,6 +90,20 @@ class _PgCursor:
     def fetchall(self):
         return self._inner.fetchall()
 
+    @property
+    def rowcount(self):
+        """How many rows the last statement touched.
+
+        Part of DB-API and of the sqlite3 cursor this wrapper stands in
+        for, and missing here until a conditional UPDATE needed it. The
+        wrapper only ever carried the slice of the API that happened to
+        be in use, so the gap showed up as an AttributeError on Postgres
+        and nowhere else -- which, since production runs Postgres and the
+        tests mostly run SQLite, means it would have been found in
+        production had the Postgres suite not run it first.
+        """
+        return self._inner.rowcount
+
 
 class _PgConnection:
     """Same, for the connection. dict_row makes rows behave like sqlite3.Row."""

@@ -173,3 +173,26 @@ def test_an_undismissed_reply_is_still_tracked_across_polls():
 
     row = next(r for r in NegotiationRepository.list_unmatched_replies() if r["message_key"] == msg_id)
     assert row["times_seen"] == 2
+
+
+def test_the_cursor_exposes_what_this_module_asks_of_it():
+    """Guards the SQLite/Postgres seam, not the feature.
+
+    resolve_unmatched_reply tells "closed it" from "there was nothing
+    open" by reading cursor.rowcount after a conditional UPDATE. The
+    Postgres wrapper carries only the slice of the sqlite3 cursor API
+    that happened to be in use, so rowcount was missing and the whole
+    feature raised AttributeError on Postgres and passed on SQLite.
+
+    Production runs Postgres. Without the Postgres CI job this would
+    have been found there.
+    """
+    from database import get_connection
+
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        for attr in ("execute", "fetchone", "fetchall", "rowcount"):
+            assert hasattr(cursor, attr), f"the cursor in use has no {attr}"
+    finally:
+        conn.close()
