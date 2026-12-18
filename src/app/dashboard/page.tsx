@@ -18,6 +18,7 @@ import LiveProgressSteps, { type ProgressStage } from "@/components/dashboard/Li
 import { useT } from "@/lib/i18n/client";
 import TableScroller from "@/components/TableScroller";
 import LegalTranslationNotice from "@/components/legal/LegalTranslationNotice";
+import { requestScan, SCAN_MESSAGES } from "@/lib/scanRequest";
 
 const SCANNING_STAGES: readonly ProgressStage[] = [
   { label: "Loading extracted bill data...", afterMs: 0 },
@@ -356,17 +357,16 @@ export default function DashboardHome() {
     // Decouple LLM letter drafting (`skipLetter: true`) from the scan spinner
     // so deterministic audit results and line items appear in seconds while the
     // dispute letter drafts in the background.
-    const analysisRes = await fetch("/api/dev/process-with-ai", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ caseId: forCaseId, skipLetter: true }),
-    });
-    const analysisBody = await analysisRes.json().catch(() => ({}));
-    if (!analysisRes.ok) {
-      setScanError(analysisBody?.error ?? "We couldn't analyze your bill. Please try again.");
+    // Every way this can fail ends at the error state rather than at the
+    // spinner -- see src/lib/scanRequest.ts, which is where that is
+    // decided and tested.
+    const outcome = await requestScan(forCaseId, { skipLetter: true });
+    if (!outcome.ok) {
+      setScanError(outcome.message);
       scanStartedRef.current = null;
       return;
     }
+    const analysisBody = outcome.body;
 
     // The scan no longer starts the negotiation, so there is nothing to
     // confirm here any more. It reads the bill and stops; the dispute
@@ -411,7 +411,15 @@ export default function DashboardHome() {
   useEffect(() => {
     if (stage === "scanning" && caseId && scanStartedRef.current !== caseId) {
       scanStartedRef.current = caseId;
-      runScan(caseId);
+      // runScan handles its own request failures. This is the backstop
+      // for anything else that can throw inside it -- an unhandled
+      // rejection here is invisible, and what the customer gets is a ring
+      // that spins for ever.
+      runScan(caseId).catch((err) => {
+        console.error("The scan failed for case", caseId, err);
+        setScanError(SCAN_MESSAGES.unexpected);
+        scanStartedRef.current = null;
+      });
     }
     // scanStartedRef, not state, is what stops a second run — so adding
     // runScan here cannot start the scan twice.
@@ -421,7 +429,14 @@ export default function DashboardHome() {
     if (!caseId) return;
     setScanError(null);
     scanStartedRef.current = caseId;
-    runScan(caseId);
+    // Caught here as well as in the effect: Try Again is pressed from the
+    // error state, and the one thing it must never do is put the reader
+    // back on a spinner that cannot end.
+    runScan(caseId).catch((err) => {
+      console.error("The scan failed on retry for case", caseId, err);
+      setScanError(SCAN_MESSAGES.unexpected);
+      scanStartedRef.current = null;
+    });
   }
 
   const hasFile = stage === "scanning" || stage === "negotiating";
