@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 
-import { FOLLOW_UP_GAP_HOURS, MAX_FOLLOW_UPS, followUpDecision, gapHoursAfter } from "@/lib/followUpCadence";
+import {
+  FOLLOW_UP_GAP_HOURS,
+  MAX_FOLLOW_UPS,
+  MAX_PROMISE_CHASES,
+  followUpDecision,
+  gapHoursAfter,
+  promiseChaseDecision,
+} from "@/lib/followUpCadence";
 import type { AutomationMessage, AutomationNegotiation } from "@/types/automation-engine";
 
 const NOW = new Date("2026-11-10T12:00:00Z");
@@ -172,5 +179,116 @@ describe("the chase schedule", () => {
     expect(
       followUpDecision(negotiation({ cadence_step: 1, messages: [outbound(hoursAgo(96))] }), NOW),
     ).toEqual({ due: true, nextStep: 2 });
+  });
+});
+
+describe("promiseChaseDecision", () => {
+  // A reply is not an answer. followUpDecision stops at
+  // `provider_responded`, which is right for the letter it drives and
+  // wrong as a permanent exemption: before this existed, a hospital that
+  // wrote "under review, we will come back to you" and then never did was
+  // chased by nothing at all. Asked for on 2026-12-18.
+  function replied(
+    overrides: Partial<
+      Pick<AutomationNegotiation, "status" | "messages" | "promise_chase_step">
+    > = {},
+  ) {
+    return {
+      status: "IN_REVIEW" as AutomationNegotiation["status"],
+      promise_chase_step: 0,
+      messages: [inbound(hoursAgo(24 * 9))],
+      ...overrides,
+    };
+  }
+
+  it("leaves a fresh reply alone", () => {
+    const decision = promiseChaseDecision(replied({ messages: [inbound(hoursAgo(24 * 2))] }), NOW);
+    expect(decision).toEqual({ due: false, reason: "too_soon", kind: "reply", daysWaited: 2 });
+  });
+
+  it("chases a reply that went nowhere for a week", () => {
+    expect(promiseChaseDecision(replied(), NOW)).toEqual({
+      due: true,
+      kind: "reply",
+      nextStep: 1,
+      daysWaited: 9,
+    });
+  });
+
+  it("gives a reissued statement longer than an email", () => {
+    // The same thread, nine days quiet: late for an answer, not yet late
+    // for a billing office to cut a corrected statement.
+    const messages = [inbound(hoursAgo(24 * 9))];
+    expect(promiseChaseDecision(replied({ messages }), NOW).due).toBe(true);
+    expect(
+      promiseChaseDecision(replied({ status: "SETTLEMENT_AGREED", messages }), NOW).due,
+    ).toBe(false);
+    expect(
+      promiseChaseDecision(
+        replied({ status: "SETTLEMENT_AGREED", messages: [inbound(hoursAgo(24 * 15))] }),
+        NOW,
+      ),
+    ).toEqual({ due: true, kind: "revised_bill", nextStep: 1, daysWaited: 15 });
+  });
+
+  it("restarts their clock when we are the ones who wrote last", () => {
+    // Their reply was three weeks ago; we countered yesterday. Nobody is
+    // late for answering a letter they got this morning.
+    const decision = promiseChaseDecision(
+      replied({
+        status: "COUNTER_OFFER_SENT",
+        messages: [inbound(hoursAgo(24 * 21)), outbound(hoursAgo(24))],
+      }),
+      NOW,
+    );
+    expect(decision.due).toBe(false);
+    expect(decision).toMatchObject({ reason: "too_soon", daysWaited: 1 });
+  });
+
+  it("asks for nothing while the ball is in our court", () => {
+    for (const status of ["COUNTER_OFFER_RECEIVED", "ITEMIZED_BILL_RECEIVED"] as const) {
+      expect(promiseChaseDecision(replied({ status }), NOW)).toEqual({
+        due: false,
+        reason: "nothing_outstanding",
+      });
+    }
+  });
+
+  it("asks for nothing on a case that is already over", () => {
+    for (const status of ["COMPLETED", "CLOSED_PROVIDER_DISPUTED", "AWAITING_COMPLETION_FEE"] as const) {
+      expect(promiseChaseDecision(replied({ status }), NOW).due).toBe(false);
+    }
+  });
+
+  it("stops after the chases are spent", () => {
+    expect(
+      promiseChaseDecision(replied({ promise_chase_step: MAX_PROMISE_CHASES }), NOW),
+    ).toEqual({ due: false, reason: "chases_exhausted", kind: "reply" });
+  });
+
+  it("sends nothing off a date it could not read", () => {
+    const decision = promiseChaseDecision(
+      replied({ messages: [{ ...inbound(hoursAgo(24 * 9)), created_at: "whenever" }] }),
+      NOW,
+    );
+    expect(decision).toEqual({ due: false, reason: "no_activity", kind: "reply" });
+  });
+
+  it("treats a thread with no messages as nothing to chase", () => {
+    expect(promiseChaseDecision(replied({ messages: [] }), NOW)).toEqual({
+      due: false,
+      reason: "no_activity",
+      kind: "reply",
+    });
+  });
+
+  it("counts a missing step as none sent", () => {
+    const decision = promiseChaseDecision(
+      { status: "IN_REVIEW", messages: [inbound(hoursAgo(24 * 9))] } as Parameters<
+        typeof promiseChaseDecision
+      >[0],
+      NOW,
+    );
+    expect(decision).toMatchObject({ due: true, nextStep: 1 });
   });
 });

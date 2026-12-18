@@ -1,8 +1,17 @@
 import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { syncCaseFromNegotiation } from "@/lib/caseStatusSync";
-import { getNegotiation, syncEngineInbox, tickFollowUpCadence } from "@/lib/automation-engine";
-import { FORCE_COMPLETE_AFTER_HOURS, followUpDecision } from "@/lib/followUpCadence";
+import {
+  getNegotiation,
+  syncEngineInbox,
+  tickFollowUpCadence,
+  tickPromiseChase,
+} from "@/lib/automation-engine";
+import {
+  FORCE_COMPLETE_AFTER_HOURS,
+  followUpDecision,
+  promiseChaseDecision,
+} from "@/lib/followUpCadence";
 import { canCloseForNoResponse } from "@/lib/negotiationStatus";
 import { isCaseCompleted } from "@/lib/caseStatus";
 import { closeCaseForNoResponse } from "@/lib/closeNoResponse";
@@ -122,6 +131,10 @@ export async function GET(request: Request) {
   let heldForReview = 0;
   let completed = 0;
   let deferred = 0;
+  // Cases where the provider replied, never followed through, and the
+  // automatic chases are now spent. Counted separately from `completed`
+  // because nothing was closed: a person still has to decide.
+  let promisesExhausted = 0;
   const failures: string[] = [];
 
   for (const caseRow of cases ?? []) {
@@ -155,6 +168,58 @@ export async function GET(request: Request) {
       // clock -- only its internal autopilot loop does -- so the gap is
       // decided here or not at all. See src/lib/followUpCadence.ts.
       const decision = followUpDecision(negotiation);
+
+      // The provider answered, so no chase for silence is owed -- but one
+      // may be owed for what they said and never did.
+      //
+      // Until this branch existed the sweep stopped here, and that was the
+      // whole of the gap: `provider_responded` was treated as the end of
+      // our obligations, so a hospital that wrote "this is under review,
+      // we will come back to you" and then never did was chased by
+      // nothing, by anyone, indefinitely. Same for one that agreed a
+      // settlement and never issued the corrected bill -- which also
+      // stalls the completion fee, since that is only raised when the
+      // revised bill arrives. Asked for on 2026-12-18.
+      if (!decision.due && decision.reason === "provider_responded") {
+        const promise = promiseChaseDecision(negotiation);
+        if (!promise.due) continue;
+        const chased = await withEngineRetry(
+          () => tickPromiseChase(caseRow.negotiation_id as string),
+          { deadline },
+        );
+        if (chased?.status === "success" || chased?.action) {
+          followedUp += 1;
+        } else if (chased?.status === "needs_review") {
+          heldForReview += 1;
+          if (chased.recorded) {
+            await notifyAdmins(admin, {
+              type: "case_stalled",
+              domain: "client_data",
+              message:
+                `A follow-up is due but autopilot is holding case ${caseRow.id.slice(0, 8)} ` +
+                `until a finding is reviewed: ${chased.reason ?? "a finding still needs review"}`,
+            });
+          }
+        } else if (chased?.status === "exhausted") {
+          // Deliberately NOT closed here. The provider replied, so
+          // `closed_no_errors` for non-response would be a false account
+          // of events, and CLOSED_NO_RESPONSE is the one ending that is
+          // not a "provider responded" status -- writing it would take
+          // the admin's "provider disputes the findings" cancel away at
+          // exactly the moment it becomes the right call. A person
+          // decides; this only makes sure they know.
+          promisesExhausted += 1;
+          await notifyAdmins(admin, {
+            type: "case_stalled",
+            domain: "client_data",
+            message:
+              `Case ${caseRow.id.slice(0, 8)}: the provider replied but never followed ` +
+              `through, and the automatic chases are spent. It needs a decision -- ` +
+              `close it as disputed, or keep going by hand.`,
+          });
+        }
+        continue;
+      }
 
       // The ending, when the chases are done and nobody answered.
       //
@@ -229,6 +294,7 @@ export async function GET(request: Request) {
     followedUp,
     heldForReview,
     completed,
+    promisesExhausted,
     inboxMessages,
     inboxError,
     failed: failures.length,

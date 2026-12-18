@@ -401,6 +401,35 @@ export async function tickFollowUpCadence(negotiationId: string): Promise<{
   );
 }
 
+/**
+ * Chases a provider who replied and then stopped. The other half of
+ * tickFollowUpCadence: that one sends "we have not heard from you", this
+ * one is for when we have heard from them and nothing followed.
+ *
+ * Like that one, the engine endpoint does not check the clock -- the gap
+ * is decided by promiseChaseDecision in src/lib/followUpCadence.ts.
+ */
+export async function tickPromiseChase(negotiationId: string): Promise<{
+  status: string;
+  action?: string;
+  message?: string;
+  promise_kind?: "reply" | "revised_bill";
+  step?: number;
+  of?: number;
+  chases_sent?: number;
+  blockers?: string[];
+  reason?: string;
+  recorded?: boolean;
+}> {
+  return readJson(
+    await automationEngineFetch(
+      `/api/negotiations/${negotiationId}/promise-chase/tick`,
+      jsonRequest("POST"),
+    ),
+    "promise chase tick",
+  );
+}
+
 // POST /api/negotiations/{id}/no-response/close — ends a case the provider
 // never answered.
 //
@@ -412,6 +441,8 @@ export async function tickFollowUpCadence(negotiationId: string): Promise<{
 // The engine itself applies no guard here; it will close whatever it is
 // given. The caller is responsible for checking the follow-ups are actually
 // exhausted and the provider really has not responded. See the route.
+
+
 export async function closeForNoResponse(
   negotiationId: string,
   reason?: string,

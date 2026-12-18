@@ -1,12 +1,38 @@
 import { providerHasResponded } from "@/lib/negotiationStatus";
 import type { AutomationNegotiation } from "@/types/automation-engine";
-import { MAX_FOLLOW_UPS, gapHoursAfter } from "@/lib/followUpSchedule";
+import {
+  MAX_FOLLOW_UPS,
+  MAX_PROMISE_CHASES,
+  PROMISED_REPLY_DAYS,
+  PROMISED_REVISED_BILL_DAYS,
+  gapHoursAfter,
+} from "@/lib/followUpSchedule";
+
+// The statuses where the ball is in the PROVIDER's court, and what they
+// owe us at each. Mirrors PROMISED_REPLY_STATUSES /
+// PROMISED_REVISED_BILL_STATUSES in
+// services/automation-engine/engine/negotiator.py, which documents why
+// COUNTER_OFFER_RECEIVED, ITEMIZED_BILL_RECEIVED, HELD_FOR_REVIEW and
+// FINANCIAL_ASSISTANCE_REQUIRED are in neither.
+const PROMISED_REPLY_STATUSES = new Set([
+  "IN_REVIEW",
+  "REPLY_RECEIVED",
+  "HIPAA_AUTH_PENDING",
+  "COUNTER_OFFER_SENT",
+  "DISPUTE_ESCALATION",
+  "PROVIDER_NO_ERROR",
+]);
+
+const PROMISED_REVISED_BILL_STATUSES = new Set(["HOSPITAL_ACCEPTED", "SETTLEMENT_AGREED"]);
 
 // Re-exported so callers keep importing the cadence from one place.
 export {
   FOLLOW_UP_GAP_HOURS,
   FORCE_COMPLETE_AFTER_HOURS,
   MAX_FOLLOW_UPS,
+  MAX_PROMISE_CHASES,
+  PROMISED_REPLY_DAYS,
+  PROMISED_REVISED_BILL_DAYS,
   gapHoursAfter,
 } from "@/lib/followUpSchedule";
 
@@ -96,4 +122,89 @@ export function followUpDecision(
   }
 
   return { due: true, nextStep: sent + 1 };
+}
+
+/**
+ * What a provider owes us at a given status, or null when they owe
+ * nothing.
+ *
+ * Kept identical to promise_kind() in
+ * services/automation-engine/engine/negotiator.py. There is a test that
+ * reads the Python and asserts both halves list the same statuses, for
+ * the same reason the PROVIDER_RESPONDED pair has one: a drift here is
+ * invisible until a hospital is chased on the wrong clock, or not at all.
+ */
+export function promiseKind(status: string): "reply" | "revised_bill" | null {
+  if (PROMISED_REVISED_BILL_STATUSES.has(status)) return "revised_bill";
+  if (PROMISED_REPLY_STATUSES.has(status)) return "reply";
+  return null;
+}
+
+export function promiseWindowDays(status: string): number | null {
+  const kind = promiseKind(status);
+  if (kind === "revised_bill") return PROMISED_REVISED_BILL_DAYS;
+  if (kind === "reply") return PROMISED_REPLY_DAYS;
+  return null;
+}
+
+export type PromiseChaseDecision =
+  | { due: true; kind: "reply" | "revised_bill"; nextStep: number; daysWaited: number }
+  | {
+      due: false;
+      reason: "nothing_outstanding" | "chases_exhausted" | "too_soon" | "no_activity";
+      kind?: "reply" | "revised_bill";
+      daysWaited?: number;
+    };
+
+/**
+ * Whether a provider who replied and then went quiet is due a chase.
+ *
+ * The counterpart to followUpDecision above, and deliberately separate.
+ * followUpDecision refuses the moment `providerHasResponded` is true,
+ * which is correct for the letter it drives -- "we have not heard from
+ * you" is false as soon as they write. But that made a reply a permanent
+ * exemption from every chase, so a hospital that said it would come back
+ * to us and never did was chased by nothing at all.
+ *
+ * Asked for on 2026-12-18. The question is not "did they reply?" but "do
+ * they owe us something, and is it late?".
+ *
+ * The clock runs from the last message on the thread in EITHER
+ * direction: a counter-offer we sent this morning restarts their window,
+ * and the settlement letter that asks for the corrected bill is the thing
+ * the 14 days are measured from, not the acceptance that preceded it.
+ */
+export function promiseChaseDecision(
+  negotiation: Pick<AutomationNegotiation, "status" | "messages" | "promise_chase_step">,
+  now: Date = new Date(),
+): PromiseChaseDecision {
+  const kind = promiseKind(negotiation.status);
+  if (!kind) {
+    return { due: false, reason: "nothing_outstanding" };
+  }
+
+  const sent = Number(negotiation.promise_chase_step ?? 0);
+  if (Number.isFinite(sent) && sent >= MAX_PROMISE_CHASES) {
+    return { due: false, reason: "chases_exhausted", kind };
+  }
+
+  const stamps = (negotiation.messages ?? [])
+    .map((message) => Date.parse(message?.created_at ?? ""))
+    .filter((at) => Number.isFinite(at));
+  if (stamps.length === 0) {
+    // No readable timestamp anywhere on the thread. Not due, for the
+    // reason followUpDecision gives: a letter to a hospital off a date we
+    // could not parse is not a risk worth taking, and the next run gets
+    // another chance.
+    return { due: false, reason: "no_activity", kind };
+  }
+
+  const latest = Math.max(...stamps);
+  const daysWaited = Math.floor((now.getTime() - latest) / 86_400_000);
+  const window = promiseWindowDays(negotiation.status) ?? Number.POSITIVE_INFINITY;
+  if (daysWaited < window) {
+    return { due: false, reason: "too_soon", kind, daysWaited };
+  }
+
+  return { due: true, kind, nextStep: (Number.isFinite(sent) ? sent : 0) + 1, daysWaited };
 }

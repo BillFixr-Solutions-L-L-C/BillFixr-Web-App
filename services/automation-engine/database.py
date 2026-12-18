@@ -316,6 +316,20 @@ def init_db():
         # rather than on every subsequent reply.
         ("escalated_at", "TEXT"),
         ("escalated_reason", "TEXT"),
+        # Chasing a provider who replied and then went quiet. Its own
+        # counter and its own clock, because cadence_step is spent on the
+        # "we have not heard from you" schedule and caps at two -- a case
+        # that reached a reply has usually spent both, so sharing the
+        # counter would mean a promise could never be chased at all.
+        ("promise_chase_step", "INTEGER DEFAULT 0"),
+        ("promise_chase_last_at", "TEXT"),
+        # Written when the chases are spent. The status is deliberately
+        # NOT changed at that point (see promise_chase_exhausted in
+        # engine/negotiator.py), so this is the only record that the
+        # automatic process has finished with the case and a person needs
+        # to decide.
+        ("promise_chase_exhausted_at", "TEXT"),
+        ("promise_chase_exhausted_reason", "TEXT"),
     ]
     for col_name, col_def in migration_cols_negotiations:
         _add_column(cursor, "negotiations", col_name, col_def)

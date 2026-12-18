@@ -374,6 +374,7 @@ export default async function CaseDetailPage({ params }: { params: Promise<{ id:
               negotiationStatus={refusing.status}
               lastContactAt={refusing.updated_at ?? null}
               canClose={canOverride}
+              chasesSpentReason={refusing.promise_chase_exhausted_reason ?? null}
             />
           )}
 

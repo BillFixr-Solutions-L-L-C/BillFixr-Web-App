@@ -24,11 +24,17 @@ export default function CloseDisputedPanel({
   negotiationStatus,
   lastContactAt,
   canClose,
+  chasesSpentReason,
 }: {
   caseId: string;
   negotiationStatus: string;
   lastContactAt: string | null;
   canClose: boolean;
+  /** Set once the automatic chases for a promise the provider never kept
+   *  are spent. The engine deliberately does not close the case at that
+   *  point -- it cannot, without taking this very button away -- so this
+   *  banner is the whole of the handover to a person. */
+  chasesSpentReason?: string | null;
 }) {
   const router = useRouter();
   const [closing, setClosing] = useState(false);
@@ -92,6 +98,13 @@ export default function CloseDisputedPanel({
           </>
         )}
       </p>
+      {chasesSpentReason && (
+        <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          <span className="font-semibold">The automatic follow-ups are spent.</span> {chasesSpentReason} The
+          engine has stopped and will send nothing further on its own — this case is waiting on your
+          decision.
+        </p>
+      )}
       <p className="mt-2 text-xs text-gray-500">
         Negotiation status: <span className="font-medium text-gray-700">{negotiationStatus}</span>
       </p>

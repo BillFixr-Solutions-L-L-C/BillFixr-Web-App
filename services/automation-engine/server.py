@@ -23,6 +23,9 @@ from engine.letter_generator import LetterGenerator
 from engine.negotiator import NegotiationService, generate_hipaa_authorization
 from engine.negotiator import (
     NO_CHASE_STATUSES, PROVIDER_RESPONDED_STATUSES, STOP_FOLLOW_UP_STATUSES, add_client_notice, approve_held_settlement, autopilot_blocked,
+    PROMISE_CHASE_STATUSES, last_thread_activity, max_promise_chases, promise_chase_exhausted,
+    promised_reply_days, promised_revised_bill_days,
+    promise_kind, promise_window_days, send_promise_chase,
     process_revised_bill, receive_revised_bill, review_blockers, settle_and_request_revised_bill,
 )
 from engine.config import ADVOCATE_EMAIL
@@ -151,6 +154,37 @@ def _cadence_due(neg: dict) -> bool:
     last_sent = max(outbound_times)
     return (datetime.now(timezone.utc) - last_sent).total_seconds() >= _gap_seconds_after(sent)
 
+
+def _promise_chase_due(neg: dict) -> bool:
+    """True when the provider owes us something and the window has lapsed.
+
+    The counterpart to _cadence_due, and deliberately a separate rule
+    rather than a branch inside it. The two answer different questions:
+    _cadence_due asks whether a silent provider is due another chase,
+    this asks whether a provider who ANSWERED and then stopped is.
+
+    Measured from the last message on the thread in either direction --
+    see last_thread_activity() for why theirs alone is the wrong clock.
+    """
+    kind = promise_kind(neg.get("status") or "")
+    if not kind:
+        return False
+    sent = neg.get("promise_chase_step") or 0
+    if sent >= max_promise_chases():
+        return False
+    window = promise_window_days(neg.get("status") or "")
+    if not window:
+        return False
+    activity = last_thread_activity(neg)
+    if activity is None:
+        # No readable timestamp on any message. Treated as not due, for
+        # the same reason the web half is: sending a hospital a letter off
+        # a date we could not parse is not a risk worth taking, and the
+        # next pass gets another chance.
+        return False
+    return (datetime.now(timezone.utc) - activity).total_seconds() >= window * 86400
+
+
 # Automated Background Gmail Inbox Poller (Every 30 seconds)
 async def check_configuration():
     """First thing on startup, so a misconfigured deploy says so in its log
@@ -174,33 +208,54 @@ async def start_background_inbox_poller():
 
     return asyncio.create_task(poll_loop())
 
+async def autopilot_pass() -> None:
+    """One sweep of every negotiation. Extracted from the loop below so the
+    routing can be tested: which of the two chases a case is owed, or
+    neither, is the decision this service gets wrong most expensively, and
+    while it lived inside `while True` nothing could exercise it."""
+    try:
+        items = NegotiationRepository.list_negotiations()
+    except Exception as e:
+        print(f"[AUTO-PILOT LOOP] could not list negotiations: {e}", flush=True)
+        items = []
+    for item in items:
+        # One bad record must not stop the sweep. This try used to wrap
+        # the whole for-loop, so a single negotiation that raised
+        # (a malformed timestamp, a failed send) ended the pass and
+        # every negotiation after it was skipped, every minute.
+        try:
+            # NO_CHASE_STATUSES, not STOP_FOLLOW_UP_STATUSES: a
+            # provider who has already written back is not owed a
+            # "we have not heard from you" letter. See
+            # engine/negotiator.py for why the two sets differ.
+            if not item.get("auto_pilot_enabled"):
+                continue
+            if item["status"] in NO_CHASE_STATUSES:
+                # Not owed a "we have not heard from you" -- but
+                # possibly owed the other letter. This used to be a
+                # bare `continue`, which made any reply a permanent
+                # exemption from every chase: a hospital that said
+                # it would come back to us and never did was left
+                # alone by this loop forever.
+                if item["status"] not in PROMISE_CHASE_STATUSES:
+                    continue
+                neg = NegotiationRepository.get_negotiation(item["id"])
+                if neg and _promise_chase_due(neg):
+                    await promise_chase_tick(neg["id"])
+                continue
+            neg = NegotiationRepository.get_negotiation(item["id"])
+            if neg and _cadence_due(neg):
+                await cadence_tick(neg["id"])
+        except Exception as e:
+            print(f"[AUTO-PILOT LOOP] negotiation {item.get('id')}: {type(e).__name__}: {e}", flush=True)
+
+
 async def start_autopilot_loop():
     """Runs autopilot follow-ups on a timer, so the client doesn't have to click anything."""
     async def autopilot_loop():
         await asyncio.sleep(10)
         while True:
-            try:
-                items = NegotiationRepository.list_negotiations()
-            except Exception as e:
-                print(f"[AUTO-PILOT LOOP] could not list negotiations: {e}", flush=True)
-                items = []
-            for item in items:
-                # One bad record must not stop the sweep. This try used to wrap
-                # the whole for-loop, so a single negotiation that raised
-                # (a malformed timestamp, a failed send) ended the pass and
-                # every negotiation after it was skipped, every minute.
-                try:
-                    # NO_CHASE_STATUSES, not STOP_FOLLOW_UP_STATUSES: a
-                    # provider who has already written back is not owed a
-                    # "we have not heard from you" letter. See
-                    # engine/negotiator.py for why the two sets differ.
-                    if not item.get("auto_pilot_enabled") or item["status"] in NO_CHASE_STATUSES:
-                        continue
-                    neg = NegotiationRepository.get_negotiation(item["id"])
-                    if neg and _cadence_due(neg):
-                        await cadence_tick(neg["id"])
-                except Exception as e:
-                    print(f"[AUTO-PILOT LOOP] negotiation {item.get('id')}: {type(e).__name__}: {e}", flush=True)
+            await autopilot_pass()
             await asyncio.sleep(AUTOPILOT_CHECK_SECONDS)
 
     return asyncio.create_task(autopilot_loop())
@@ -303,6 +358,11 @@ async def health_check(check: str = ""):
         # reported is what the next decision will actually use.
         "autopilot_holds_for_review": autopilot_holds_for_review(),
         "letter_high_confidence_only": letter_high_confidence_only(),
+        # The chase windows, so a deploy can be checked against the agreed
+        # numbers without reading the environment. Days, not secrets.
+        "promised_reply_days": promised_reply_days(),
+        "promised_revised_bill_days": promised_revised_bill_days(),
+        "max_promise_chases": max_promise_chases(),
         # Booleans only. This route is deliberately outside the API key
         # check, so it says what is configured and never what it is set to.
         "ready": state["ready"],
@@ -965,6 +1025,90 @@ The healthcare provider has failed to substantiate or reconcile the disputed bil
             "notice_draft": notice_draft,
             "negotiation": NegotiationRepository.get_negotiation(negotiation_id)
         }
+
+@app.post("/api/negotiations/{negotiation_id}/promise-chase/tick")
+async def promise_chase_tick(negotiation_id: str):
+    """Chases a provider who replied and then stopped.
+
+    The other half of the chase, and a separate endpoint on purpose. The
+    cadence tick sends "we have not heard from you"; this one is for the
+    case where we HAVE heard from them and what they said has not been
+    followed by anything. Pointing the cadence tick at this situation
+    would send a hospital that wrote to us a letter saying it never did.
+
+    Like the cadence tick, this checks the status and the review hold but
+    NOT the clock -- the callers bring their own (_promise_chase_due here,
+    promiseChaseDecision in src/lib/followUpCadence.ts for the cron).
+    """
+    neg = NegotiationRepository.get_negotiation(negotiation_id)
+    if not neg:
+        raise HTTPException(status_code=404, detail="Negotiation not found.")
+
+    kind = promise_kind(neg.get("status") or "")
+    if not kind:
+        # Either nothing is owed to us, or the ball is in our court, or
+        # the case is over. promise_kind() is the single place that
+        # decides which, so this endpoint cannot drift from the loop.
+        return {
+            "status": "not_applicable",
+            "message": "Nothing is outstanding from the provider at this status.",
+        }
+
+    sent = neg.get("promise_chase_step") or 0
+    total = max_promise_chases()
+    if sent >= total:
+        # Spent. Recorded and handed to a person -- never closed here:
+        # see promise_chase_exhausted() for why the status must survive
+        # this moment intact.
+        promise_chase_exhausted(neg, kind)
+        return {
+            "status": "exhausted",
+            "message": "The provider has been chased as far as the automatic process goes.",
+            "promise_kind": kind,
+            "chases_sent": sent,
+            "negotiation": NegotiationRepository.get_negotiation(negotiation_id),
+        }
+
+    if neg.get("auto_pilot_enabled") and autopilot_blocked(neg):
+        # Same rule, and the same reasoning, as the cadence tick: nothing
+        # goes out in the patient's name while a finding still needs a
+        # person. The status is left alone so the chase resumes by itself
+        # once the finding is cleared.
+        blockers = review_blockers(neg)
+        reason = "; ".join(blockers)[:2000] or "a finding still needs review"
+        first_time = not neg.get("held_for_review_at")
+        if first_time:
+            NegotiationRepository.update_fields(
+                negotiation_id,
+                held_for_review_at=datetime.now(timezone.utc).isoformat(),
+                held_for_review_reason=reason,
+            )
+            add_client_notice(
+                negotiation_id,
+                "Your case is with our team for review",
+                "A follow-up to your provider is due, but one of the findings on your bill "
+                "needs a person to check it before we send anything in your name. "
+                f"What we are checking: {reason}.",
+            )
+        return {
+            "status": "needs_review",
+            "message": "Autopilot paused: some findings need review before anything is sent.",
+            "blockers": blockers,
+            "reason": reason,
+            "recorded": first_time,
+        }
+
+    step = sent + 1
+    receipt = await asyncio.to_thread(send_promise_chase, neg, kind, step)
+    return {
+        "status": "success",
+        "action": f"promise_chase_{step}_sent",
+        "promise_kind": kind,
+        "step": step,
+        "of": total,
+        "receipt": receipt,
+        "negotiation": NegotiationRepository.get_negotiation(negotiation_id),
+    }
 
 @app.post("/api/negotiations/{negotiation_id}/no-response/close")
 async def admin_close_no_response(negotiation_id: str, payload: CloseCaseRequest):
