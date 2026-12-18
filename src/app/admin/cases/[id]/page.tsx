@@ -24,9 +24,11 @@ import PaperReplyPanel from "@/components/admin/PaperReplyPanel";
 import CounterOfferPanel from "@/components/admin/CounterOfferPanel";
 import FallbackDispatchPanel from "@/components/admin/FallbackDispatchPanel";
 import CaseDocumentsPanel from "@/components/admin/CaseDocumentsPanel";
+import ProviderRepliesPanel from "@/components/admin/ProviderRepliesPanel";
 import { getDomainAccess, hasDomainAccess, hasFullDomainAccess } from "@/lib/domainAccess";
 import AccessRestricted from "@/components/admin/AccessRestricted";
 import { getNegotiation } from "@/lib/automation-engine";
+import { engineLetters, providerReplies } from "@/lib/negotiationDocuments";
 import { isBackendConfigured } from "@/lib/aiStack";
 import type { AutomationNegotiation } from "@/types/automation-engine";
 
@@ -160,6 +162,10 @@ export default async function CaseDetailPage({ params }: { params: Promise<{ id:
     signStored: true,
     showFilenames: true,
     appealLetterUrl: `/api/admin/cases/${id}/appeal-letter`,
+    // Already in hand from the negotiation read above, so this costs no
+    // extra call to an engine that may be asleep.
+    engineLetters: engineLetters(negotiation),
+    engineLetterUrl: (messageId) => `/api/admin/cases/${id}/engine-letter/${messageId}`,
   });
 
   const tracking = summarizeLetterEvents(events, caseRow.letter_sent_at);
@@ -300,6 +306,8 @@ export default async function CaseDetailPage({ params }: { params: Promise<{ id:
               same file in two places, and the card left half a row of
               empty page beside it. */}
           <CaseDocumentList documents={documents} title="Case Documents" />
+
+          <ProviderRepliesPanel replies={providerReplies(negotiation)} />
         </div>
 
         <div className="flex flex-col gap-6">

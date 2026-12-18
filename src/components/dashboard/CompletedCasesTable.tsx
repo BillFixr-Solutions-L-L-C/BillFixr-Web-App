@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useT } from "@/lib/i18n/client";
 import TableScroller from "@/components/TableScroller";
 
@@ -24,6 +25,7 @@ function formatSavings(value: number | null) {
 }
 
 export default function CompletedCasesTable({ rows }: { rows: CompletedCaseRow[] }) {
+  const router = useRouter();
   const t = useT();
   if (rows.length === 0) {
     return (
@@ -51,7 +53,30 @@ export default function CompletedCasesTable({ rows }: { rows: CompletedCaseRow[]
           </thead>
           <tbody>
             {rows.map((row) => (
-              <tr key={row.id} className="border-t border-gray-50 hover:bg-gray-50">
+              // The whole row opens the case, not just the filename.
+              // Reported 2026-12-18: "clicking is only working if I move
+              // the cursor on the bill.pdf" -- which was exactly true, the
+              // link wrapped the contents of the first cell and the other
+              // five were plain text.
+              //
+              // The Link below stays, and is still the real control: it is
+              // what a keyboard reaches and what a screen reader
+              // announces, and it is what gives middle-click and
+              // "open in new tab". This handler is the mouse affordance on
+              // top of it, which is why the row is not given a role or a
+              // tabindex -- there would be two things to tab to, both
+              // going to the same place.
+              <tr
+                key={row.id}
+                onClick={() => {
+                  // Not while the reader is selecting text. Without this,
+                  // dragging across a provider name to copy it navigates
+                  // away the moment the mouse comes up.
+                  if (window.getSelection()?.toString()) return;
+                  router.push(`/dashboard/completed/${row.id}`);
+                }}
+                className="cursor-pointer border-t border-gray-50 hover:bg-gray-50"
+              >
                 <td className="px-4 py-3">
                   <Link href={`/dashboard/completed/${row.id}`} className="flex items-center gap-2 text-gray-800">
                     <span className="text-accent-500">📄</span>

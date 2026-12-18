@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import type { EngineLetter } from "@/lib/negotiationDocuments";
 
 // The document list on a case (Figma "Completed Case" detail). Three rows
 // are derived from data the app already holds — the uploaded bill, the
@@ -105,6 +106,18 @@ export type CaseDocumentSource = {
   // Shows the stored filename under each provider document. Staff work
   // with the files themselves; the customer only needs the label.
   showFilenames?: boolean;
+  // The letters the automation engine has already sent on this case --
+  // the rebuttal asking for the itemized bill, the cadence follow-ups,
+  // the counter-offers, the acceptance. None of these is a file anybody
+  // uploaded, so until 2026-12-18 the rows that stand for them stayed
+  // greyed out as "not available yet" on cases where the letter had
+  // demonstrably gone out, because `stored` was the only place this
+  // function looked. See src/lib/negotiationDocuments.ts.
+  engineLetters?: EngineLetter[];
+  // Where to serve one of those letters from, given its message id. A
+  // caller with no route for them passes nothing and the rows render
+  // without links rather than pointing at a 404.
+  engineLetterUrl?: (messageId: string) => string;
   stored: {
     id: string;
     type: string;
@@ -159,7 +172,13 @@ export async function buildCaseDocumentRows(
     available: source.hasAnalysis,
   });
 
-  const hasLetter = Boolean(source.appealLetterText);
+  // Drafted AND sent. Keying this off the text alone showed an enabled,
+  // clickable "Appeal Letter" row from the moment the AI wrote a draft --
+  // before the customer had re-scanned or pressed Proceed, and before any
+  // provider had seen a word of it (reported 2026-12-18). The letter is
+  // also still editable up to that point, so what the row offered was a
+  // version that was never the one posted.
+  const hasLetter = Boolean(source.appealLetterText && source.letterSentAt);
   rows.push({
     id: "appeal-letter",
     label: "Appeal Letter",
@@ -171,9 +190,40 @@ export async function buildCaseDocumentRows(
     available: hasLetter,
   });
 
+  const engineLetters = source.engineLetters ?? [];
+  // Which greyed-out placeholders an engine letter already answers for.
+  const filledSlots = new Set(engineLetters.map((l) => l.slot).filter((s): s is CaseDocumentType => s !== null));
+
+  const engineRows: CaseDocumentRow[] = engineLetters.map((letter) => {
+    const url = source.engineLetterUrl?.(letter.id) ?? null;
+    return {
+      id: `engine-${letter.id}`,
+      label: letter.label,
+      sublabel: source.showFilenames ? letter.subject : null,
+      status: "Sent",
+      date: letter.sentAt,
+      sizeLabel: null,
+      previewUrl: url,
+      downloadUrl: url ? `${url}?download=1` : null,
+      // The letter went out. Whether this caller can serve it is a
+      // separate question from whether it exists, and a row that says
+      // "not available yet" about a letter the provider has already read
+      // is the bug being fixed here.
+      available: true,
+    };
+  });
+
   for (const type of TYPE_ORDER) {
+    // The corrected bill is the last thing to arrive, so everything we
+    // sent belongs above it.
+    if (type === "new_bill") rows.push(...engineRows);
+
     const stored = source.stored.find((d) => d.type === type);
     if (!stored) {
+      // Nothing uploaded, but a letter of this kind has been sent: the
+      // engine row above is this row, and a second one beside it saying
+      // "not available yet" would contradict it.
+      if (filledSlots.has(type)) continue;
       rows.push({
         id: `pending-${type}`,
         label: CASE_DOCUMENT_LABELS[type],

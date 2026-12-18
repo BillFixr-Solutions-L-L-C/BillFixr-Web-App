@@ -35,6 +35,34 @@ logger = logging.getLogger("billfixr.email")
 
 RESEND_API_BASE = os.getenv("RESEND_API_BASE", "https://api.resend.com").rstrip("/")
 
+# The letterhead facts, taken from the record when the caller has it.
+#
+# These used to be scraped out of the letter body with a regex, with
+# "Patient" / "N/A" / "Healthcare Provider" as the fallbacks. That works
+# for the opening dispute letter, which happens to print "**Patient:**"
+# and "**Account #:**" lines -- and fails silently for every letter that
+# does not. The rebuttal and the counter-offer do not, so both went out
+# to real billing offices addressed to "Patient" about account "N/A",
+# with "#N/A" in the subject line, while their own body quoted the real
+# account number three lines further down (seen in production
+# 2026-12-18).
+#
+# The caller always knows these. Scraping them back out of prose it just
+# finished writing was the mistake; the regex stays only as a fallback
+# for a caller that passes nothing.
+def _letterhead_value(explicit, letter_markdown, pattern, fallback):
+    if explicit and str(explicit).strip():
+        return str(explicit).strip()
+    found = re.search(pattern, letter_markdown or "", re.I)
+    return found.group(1).replace("*", "").strip() if found else fallback
+
+
+_PATIENT_RE = r'(?:PATIENT(?:\s*NAME)?|Patient):\*{0,2}\s*([^\n\r,]+)'
+_ACCOUNT_RE = r'(?:ACCOUNT|Account\s*#|INVOICE\s*NUMBER):\*{0,2}\s*#?([0-9A-Za-z-]+)'
+_FACILITY_RE = r'(?:FACILITY|Provider|Healthcare Provider):\*{0,2}\s*([^\n\r]+)'
+
+
+
 class EmailDispatcher:
     def __init__(self):
         self._load_config()
@@ -340,7 +368,10 @@ class EmailDispatcher:
         target_patient: str,
         target_support: str = "",
         include_legal_attachment: bool = False,
-        hipaa_authorization_text: str = ""
+        hipaa_authorization_text: str = "",
+        patient_name: str = "",
+        account_number: str = "",
+        provider_name: str = "",
     ) -> str:
         """
         Builds a high-impact, executive HTML email packet formatted specifically
@@ -348,14 +379,9 @@ class EmailDispatcher:
         """
         now_str = datetime.now(timezone.utc).strftime("%B %d, %Y")
 
-        pat_m = re.search(r'(?:PATIENT(?:\s*NAME)?|Patient):\*{0,2}\s*([^\n\r,]+)', letter_markdown, re.I)
-        patient_name = pat_m.group(1).replace('*', '').strip() if pat_m else "Patient"
-
-        acc_m = re.search(r'(?:ACCOUNT|Account\s*#|INVOICE\s*NUMBER):\*{0,2}\s*#?([0-9A-Za-z-]+)', letter_markdown, re.I)
-        account_number = acc_m.group(1).replace('*', '').strip() if acc_m else "N/A"
-
-        fac_m = re.search(r'(?:FACILITY|Provider|Healthcare Provider):\*{0,2}\s*([^\n\r]+)', letter_markdown, re.I)
-        facility_name = fac_m.group(1).replace('*', '').strip() if fac_m else "Healthcare Provider"
+        patient_name = _letterhead_value(patient_name, letter_markdown, _PATIENT_RE, "Patient")
+        account_number = _letterhead_value(account_number, letter_markdown, _ACCOUNT_RE, "N/A")
+        facility_name = _letterhead_value(provider_name, letter_markdown, _FACILITY_RE, "Healthcare Provider")
 
         # Clean code fences and placeholders
         md = re.sub(r'^```[a-z]*\s*\n?', '', letter_markdown.strip(), flags=re.I)
@@ -492,7 +518,13 @@ class EmailDispatcher:
         message_id: Optional[str] = None,
         in_reply_to: Optional[str] = None,
         references: Optional[str] = None,
-        tags: Optional[Dict[str, str]] = None
+        tags: Optional[Dict[str, str]] = None,
+        # The letterhead facts. Optional so an older caller still works,
+        # but every caller in this service passes them -- see
+        # _letterhead_value for what happens when nobody does.
+        patient_name: str = "",
+        account_number: str = "",
+        provider_name: str = "",
     ) -> Dict[str, Any]:
         """
         Dispatches dispute letter connecting both hospital contacts (Billing & Support/Advocacy)
@@ -527,10 +559,8 @@ class EmailDispatcher:
 
         # Build clean plain text version (executive formal layout without raw debug dump)
         now_date_str = datetime.now(timezone.utc).strftime('%B %d, %Y')
-        pat_m = re.search(r'(?:PATIENT(?:\s*NAME)?|Patient):\*{0,2}\s*([^\n\r,]+)', letter_markdown, re.I)
-        patient_name = pat_m.group(1).replace('*', '').strip() if pat_m else "Patient"
-        acc_m = re.search(r'(?:ACCOUNT|Account\s*#|INVOICE\s*NUMBER):\*{0,2}\s*#?([0-9A-Za-z-]+)', letter_markdown, re.I)
-        account_number = acc_m.group(1).replace('*', '').strip() if acc_m else "N/A"
+        letterhead_patient = _letterhead_value(patient_name, letter_markdown, _PATIENT_RE, "Patient")
+        letterhead_account = _letterhead_value(account_number, letter_markdown, _ACCOUNT_RE, "N/A")
 
         plain_text_parts = [
             "=" * 72,
@@ -539,8 +569,8 @@ class EmailDispatcher:
             "=" * 72,
             f"TO:         Billing Dispute & Resolution Department",
             f"ADVOCATE:   BillFixr Patient Financial Advocacy ({target_sender})",
-            f"ON BEHALF OF: {patient_name} (Patient & Consumer Debtor)",
-            f"ACCOUNT #:  {account_number}",
+            f"ON BEHALF OF: {letterhead_patient} (Patient & Consumer Debtor)",
+            f"ACCOUNT #:  {letterhead_account}",
             "=" * 72,
             "",
             letter_markdown.strip(),
@@ -572,7 +602,10 @@ class EmailDispatcher:
             target_patient="",
             target_support=target_support,
             include_legal_attachment=include_legal_attachment,
-            hipaa_authorization_text=hipaa_authorization_text
+            hipaa_authorization_text=hipaa_authorization_text,
+            patient_name=patient_name,
+            account_number=account_number,
+            provider_name=provider_name,
         )
 
         receipt = {

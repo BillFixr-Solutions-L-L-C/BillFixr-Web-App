@@ -409,6 +409,11 @@ Sincerely,
         in_reply_to=last_parent_id,
         references=thread_refs,
         tags=case_tags(neg.get("external_ref")),
+        # From the record, never scraped back out of the letter --
+        # see _letterhead_value in engine/email_dispatcher.py.
+        patient_name=neg.get("patient_name") or "",
+        account_number=neg.get("account_number") or "",
+        provider_name=neg.get("provider_name") or "",
     )
 
     NegotiationRepository.add_message(
@@ -535,6 +540,11 @@ def send_counter_offer(neg: Dict[str, Any], next_offer: float, their_offer: floa
         in_reply_to=last_parent_id,
         references=thread_refs,
         tags=case_tags(neg.get("external_ref")),
+        # From the record, never scraped back out of the letter --
+        # see _letterhead_value in engine/email_dispatcher.py.
+        patient_name=neg.get("patient_name") or "",
+        account_number=neg.get("account_number") or "",
+        provider_name=neg.get("provider_name") or "",
     )
     NegotiationRepository.add_message(
         negotiation_id=neg["id"],
@@ -599,6 +609,11 @@ def send_dispute_rebuttal(neg: Dict[str, Any]) -> Dict[str, Any]:
         in_reply_to=last_parent_id,
         references=thread_refs,
         tags=case_tags(neg.get("external_ref")),
+        # From the record, never scraped back out of the letter --
+        # see _letterhead_value in engine/email_dispatcher.py.
+        patient_name=neg.get("patient_name") or "",
+        account_number=neg.get("account_number") or "",
+        provider_name=neg.get("provider_name") or "",
     )
     NegotiationRepository.add_message(
         negotiation_id=neg["id"],
@@ -651,6 +666,11 @@ Sincerely,
         sender_email=ADVOCATE_EMAIL, include_legal_attachment=False,
         in_reply_to=last_parent_id, references=thread_refs,
         tags=case_tags(neg.get("external_ref")),
+        # From the record, never scraped back out of the letter --
+        # see _letterhead_value in engine/email_dispatcher.py.
+        patient_name=neg.get("patient_name") or "",
+        account_number=neg.get("account_number") or "",
+        provider_name=neg.get("provider_name") or "",
     )
     NegotiationRepository.add_message(
         negotiation_id=neg["id"], direction="OUTBOUND", sender="BillFixr Advocate (Auto-Pilot)", recipient=target,
@@ -816,6 +836,11 @@ def send_promise_chase(neg: Dict[str, Any], kind: str, step: int) -> Dict[str, A
         in_reply_to=last_parent_id,
         references=thread_refs,
         tags=case_tags(neg.get("external_ref")),
+        # From the record, never scraped back out of the letter --
+        # see _letterhead_value in engine/email_dispatcher.py.
+        patient_name=neg.get("patient_name") or "",
+        account_number=neg.get("account_number") or "",
+        provider_name=neg.get("provider_name") or "",
     )
     NegotiationRepository.add_message(
         negotiation_id=neg["id"],

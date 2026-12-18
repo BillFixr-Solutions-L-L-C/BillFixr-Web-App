@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { isCaseCompleted } from "@/lib/caseStatus";
 import { buildCaseDocumentRows } from "@/lib/caseDocuments";
+import { fetchEngineLetters } from "@/lib/caseEngineLetters";
 import PageHeading from "@/components/dashboard/PageHeading";
 import CaseDocumentList from "@/components/dashboard/CaseDocumentList";
 import { getT } from "@/lib/i18n/server";
@@ -18,7 +19,7 @@ export default async function CompletedCaseDetailPage({ params }: { params: Prom
   const { data: caseRow } = await supabase
     .from("cases")
     .select(
-      "id, status, errors_detected, savings_found, appeal_letter_text, letter_sent_at, created_at, bills(filename, storage_url, uploaded_at, analysis_result)",
+      "id, status, errors_detected, savings_found, appeal_letter_text, letter_sent_at, created_at, negotiation_id, bills(id, filename, storage_url, uploaded_at, analysis_result)",
     )
     .eq("id", id)
     .eq("user_id", user!.id)
@@ -29,7 +30,7 @@ export default async function CompletedCaseDetailPage({ params }: { params: Prom
   }
 
   const bill = caseRow.bills as unknown as
-    | { filename: string; storage_url: string | null; uploaded_at: string; analysis_result: unknown }
+    | { id: string; filename: string; storage_url: string | null; uploaded_at: string; analysis_result: unknown }
     | null;
 
   const { data: stored } = await supabase
@@ -44,6 +45,25 @@ export default async function CompletedCaseDetailPage({ params }: { params: Prom
     hasAnalysis: Boolean(bill?.analysis_result),
     analysisDate: caseRow.created_at,
     stored: stored ?? [],
+    // Without these three, every row but the uploaded bill rendered with
+    // no View and no Download. The bill looked fine only because
+    // buildCaseDocumentRows signs it internally -- everything else needs
+    // somewhere to be served FROM, and this page passed nowhere.
+    //
+    // A completed case is a paid case, which is the whole promise made
+    // when it closes: "your full documented record is on your dashboard,
+    // yours to download and keep". It was not. Reported 2026-12-18.
+    analysisUrl: bill?.id ? `/dashboard/documents/${bill.id}` : null,
+    appealLetterUrl: `/api/dashboard/cases/${id}/appeal-letter`,
+    // Signed storage URLs rather than the watermarking proxy: the
+    // watermark marks a document as belonging to a case still in
+    // progress, and this one is finished and paid for.
+    signStored: true,
+    // The letters the engine sent on the customer's behalf. On a closed
+    // case these are most of the record -- the rebuttal, the follow-ups,
+    // the acceptance -- and none of them appeared here at all.
+    engineLetters: await fetchEngineLetters(caseRow.negotiation_id),
+    engineLetterUrl: (messageId) => `/api/dashboard/cases/${id}/engine-letter/${messageId}`,
   });
 
   const stats = [

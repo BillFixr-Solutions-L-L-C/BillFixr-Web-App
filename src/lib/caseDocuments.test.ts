@@ -285,3 +285,134 @@ describe("where a document link goes", () => {
     expect(opensInNewTab("#provider-reply")).toBe(false);
   });
 });
+
+describe("buildCaseDocumentRows — the appeal letter is only real once it is sent", () => {
+  it("leaves the row unavailable while the letter is still a draft", async () => {
+    // The row was keyed off the text alone, so it rendered enabled and
+    // clickable from the moment the AI drafted a letter -- before the
+    // customer had re-scanned or pressed Proceed, and before any provider
+    // had seen a word of it. The letter is also editable up to that
+    // point, so what the row offered was a version that was never the one
+    // posted. Reported 2026-12-18.
+    const rows = await buildCaseDocumentRows(supabaseWithSignedUrls(), {
+      ...BASE,
+      letterSentAt: null,
+      appealLetterUrl: "/api/dashboard/cases/c1/appeal-letter",
+    });
+    const row = rows.find((r) => r.id === "appeal-letter")!;
+    expect(row.available).toBe(false);
+    expect(row.previewUrl).toBeNull();
+    expect(row.downloadUrl).toBeNull();
+  });
+
+  it("opens once it has been sent", async () => {
+    const rows = await buildCaseDocumentRows(supabaseWithSignedUrls(), {
+      ...BASE,
+      appealLetterUrl: "/api/dashboard/cases/c1/appeal-letter",
+    });
+    const row = rows.find((r) => r.id === "appeal-letter")!;
+    expect(row.available).toBe(true);
+    expect(row.previewUrl).toBe("/api/dashboard/cases/c1/appeal-letter");
+  });
+
+  it("stays unavailable when there is no draft at all, sent date or not", async () => {
+    const rows = await buildCaseDocumentRows(supabaseWithSignedUrls(), {
+      ...BASE,
+      appealLetterText: null,
+    });
+    expect(rows.find((r) => r.id === "appeal-letter")!.available).toBe(false);
+  });
+});
+
+describe("buildCaseDocumentRows — letters the engine has already sent", () => {
+  const rebuttal = {
+    id: "msg-1",
+    label: "Follow Up Letter",
+    slot: "follow_up_letter" as const,
+    event: "DISPUTE_REBUTTAL",
+    subject: "RE: Account #A-1",
+    sentAt: "2026-12-01T00:00:00Z",
+  };
+
+  it("shows a sent letter as available instead of a greyed-out placeholder", async () => {
+    // The case told the customer "we have asked for the itemized bill and
+    // the documentation for each disputed item" while the Follow Up
+    // Letter row beside that sentence read "not available yet", because
+    // `stored` was the only place this function looked and the letter is
+    // a message in the engine, not a file anyone uploaded.
+    const rows = await buildCaseDocumentRows(supabaseWithSignedUrls(), {
+      ...BASE,
+      engineLetters: [rebuttal],
+      engineLetterUrl: (messageId) => `/api/dashboard/cases/c1/engine-letter/${messageId}`,
+    });
+    const row = rows.find((r) => r.id === "engine-msg-1")!;
+    expect(row.label).toBe("Follow Up Letter");
+    expect(row.available).toBe(true);
+    expect(row.date).toBe("2026-12-01T00:00:00Z");
+    expect(row.previewUrl).toBe("/api/dashboard/cases/c1/engine-letter/msg-1");
+    expect(row.downloadUrl).toBe("/api/dashboard/cases/c1/engine-letter/msg-1?download=1");
+    // And the placeholder it stands for is gone, rather than sitting
+    // beside it contradicting it.
+    expect(rows.some((r) => r.id === "pending-follow_up_letter")).toBe(false);
+  });
+
+  it("keeps the placeholder for a type no letter has filled", async () => {
+    const rows = await buildCaseDocumentRows(supabaseWithSignedUrls(), {
+      ...BASE,
+      engineLetters: [rebuttal],
+    });
+    expect(rows.some((r) => r.id === "pending-acknowledgement_sent")).toBe(true);
+    expect(rows.some((r) => r.id === "pending-new_bill")).toBe(true);
+  });
+
+  it("still says the letter was sent when the caller can't serve it", async () => {
+    // A screen with no route for engine letters should not claim the
+    // letter does not exist -- it went out either way.
+    const rows = await buildCaseDocumentRows(supabaseWithSignedUrls(), {
+      ...BASE,
+      engineLetters: [rebuttal],
+    });
+    const row = rows.find((r) => r.id === "engine-msg-1")!;
+    expect(row.available).toBe(true);
+    expect(row.previewUrl).toBeNull();
+    expect(row.downloadUrl).toBeNull();
+  });
+
+  it("puts every letter we sent above the corrected bill", async () => {
+    // The revised bill is the last thing to arrive, so a letter dated
+    // before it must not render underneath it.
+    const rows = await buildCaseDocumentRows(supabaseWithSignedUrls(), {
+      ...BASE,
+      engineLetters: [rebuttal],
+    });
+    const letterAt = rows.findIndex((r) => r.id === "engine-msg-1");
+    const billAt = rows.findIndex((r) => r.id === "pending-new_bill");
+    const replyAt = rows.findIndex((r) => r.id === "pending-provider_response");
+    expect(letterAt).toBeGreaterThan(-1);
+    expect(letterAt).toBeLessThan(billAt);
+    // And below the provider's reply, which is what we are replying to.
+    expect(letterAt).toBeGreaterThan(replyAt);
+  });
+
+  it("shows the subject underneath only where filenames are shown", async () => {
+    const forStaff = await buildCaseDocumentRows(supabaseWithSignedUrls(), {
+      ...BASE,
+      engineLetters: [rebuttal],
+      showFilenames: true,
+    });
+    expect(forStaff.find((r) => r.id === "engine-msg-1")!.sublabel).toBe("RE: Account #A-1");
+
+    const forCustomer = await buildCaseDocumentRows(supabaseWithSignedUrls(), {
+      ...BASE,
+      engineLetters: [rebuttal],
+    });
+    expect(forCustomer.find((r) => r.id === "engine-msg-1")!.sublabel).toBeNull();
+  });
+
+  it("changes nothing when the engine has sent no letters", async () => {
+    const without = await buildCaseDocumentRows(supabaseWithSignedUrls(), BASE);
+    const empty = await buildCaseDocumentRows(supabaseWithSignedUrls(), { ...BASE, engineLetters: [] });
+    expect(empty).toEqual(without);
+    expect(without.some((r) => r.id === "pending-follow_up_letter")).toBe(true);
+  });
+});
