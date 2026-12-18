@@ -84,6 +84,17 @@ export const SUMMARIES_ES: Record<AutomationNegotiationStatus, { label: string; 
     label: "Completado",
     detail: "La factura corregida es suya para descargar.",
   },
+  CLOSED_PROVIDER_DISPUTED: {
+    label: "Cerrado — el proveedor no acepta los hallazgos",
+    // Igual que abajo: "no nos debe nada" es nuestra comisión, no la
+    // factura del hospital.
+    detail:
+      "Su proveedor respondió y sostiene que la factura es correcta, así que cerramos el caso. " +
+      "No nos debe nada más: nuestra comisión es una parte de lo que le ahorramos, y no hubo reducción. " +
+      "Su expediente completo está en su panel: la disputa que enviamos, todo lo que dijeron y las fechas. " +
+      "Es suyo para descargar y para usarlo si decide llevar esto más lejos con el proveedor, " +
+      "una aseguradora, un regulador o un asesor propio.",
+  },
   CLOSED_NO_RESPONSE: {
     label: "Cerrado — sin respuesta",
     // "You owe nothing" is the single most consequential sentence in this

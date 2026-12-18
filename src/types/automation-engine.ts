@@ -215,7 +215,10 @@ export type AutomationNegotiationStatus =
   | "SETTLEMENT_AGREED"
   | "AWAITING_COMPLETION_FEE"
   | "COMPLETED"
-  | "CLOSED_NO_RESPONSE";
+  | "CLOSED_NO_RESPONSE"
+  // The provider answered and refused. An ending, like the one above, but
+  // reached the opposite way -- see src/lib/closeDisputed.ts.
+  | "CLOSED_PROVIDER_DISPUTED";
 
 // OUTBOUND and INBOUND are emails on the shared thread. SYSTEM is a notice for the client and
 // never leaves the app, so it maps onto the web app's notifications.
