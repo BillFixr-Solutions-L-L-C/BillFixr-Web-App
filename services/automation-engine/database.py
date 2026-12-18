@@ -90,6 +90,20 @@ class _PgCursor:
     def fetchall(self):
         return self._inner.fetchall()
 
+    @property
+    def rowcount(self):
+        """How many rows the last statement touched.
+
+        Part of DB-API and of the sqlite3 cursor this wrapper stands in
+        for, and missing here until a conditional UPDATE needed it. The
+        wrapper only ever carried the slice of the API that happened to
+        be in use, so the gap showed up as an AttributeError on Postgres
+        and nowhere else -- which, since production runs Postgres and the
+        tests mostly run SQLite, means it would have been found in
+        production had the Postgres suite not run it first.
+        """
+        return self._inner.rowcount
+
 
 class _PgConnection:
     """Same, for the connection. dict_row makes rows behave like sqlite3.Row."""
@@ -306,6 +320,22 @@ def init_db():
     ]
     for col_name, col_def in migration_cols_messages:
         _add_column(cursor, "negotiation_messages", col_name, col_def)
+
+    # Resolving a dead reply.
+    #
+    # Without these the count in /api/health can only ever go up. Two QA
+    # replies from 18 November reached 3,937 and 3,870 sightings by 18
+    # December -- the negotiations behind them had been deleted with a
+    # test account, so they could never match, and nothing in the product
+    # could say so. A health field that never returns to zero stops being
+    # read, which is the failure this table was built to prevent one level
+    # down.
+    migration_cols_unmatched = [
+        ("resolved_at", "TEXT"),
+        ("resolved_reason", "TEXT"),
+    ]
+    for col_name, col_def in migration_cols_unmatched:
+        _add_column(cursor, "unmatched_replies", col_name, col_def)
 
     # get_negotiation reads the whole timeline for one negotiation on every
     # single call -- WHERE negotiation_id = ? ORDER BY created_at ASC. Postgres
@@ -949,20 +979,75 @@ class NegotiationRepository:
         return dict(row) if row else None
 
     @staticmethod
-    def list_unmatched_replies() -> List[Dict[str, Any]]:
-        """Every dead reply on record, newest first."""
+    def list_unmatched_replies(include_resolved: bool = False) -> List[Dict[str, Any]]:
+        """Dead replies on record, newest first.
+
+        Unresolved by default: the list is a worklist, and one that still
+        carries everything ever dismissed is a list nobody opens. Pass
+        include_resolved to see the history.
+        """
         conn = get_connection()
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM unmatched_replies ORDER BY first_seen_at DESC")
+        if include_resolved:
+            cursor.execute("SELECT * FROM unmatched_replies ORDER BY first_seen_at DESC")
+        else:
+            cursor.execute(
+                "SELECT * FROM unmatched_replies WHERE resolved_at IS NULL ORDER BY first_seen_at DESC"
+            )
         rows = [dict(r) for r in cursor.fetchall()]
         conn.close()
         return rows
 
     @staticmethod
     def count_unmatched_replies() -> int:
+        """Only the unresolved ones.
+
+        This is what /api/health reports, so it has to be answerable:
+        counting dismissed rows too would leave the figure stuck above
+        zero forever and make the field noise.
+        """
         conn = get_connection()
         cursor = conn.cursor()
-        cursor.execute("SELECT COUNT(*) AS n FROM unmatched_replies")
+        cursor.execute("SELECT COUNT(*) AS n FROM unmatched_replies WHERE resolved_at IS NULL")
         row = cursor.fetchone()
         conn.close()
         return int(dict(row)["n"]) if row else 0
+
+    @staticmethod
+    def is_unmatched_reply_resolved(message_key: str) -> bool:
+        """Whether this exact message has already been dismissed.
+
+        The poller asks before recording, so a dismissed reply sitting in
+        the inbox is not dragged back onto the worklist by the next sync.
+        """
+        conn = get_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT resolved_at FROM unmatched_replies WHERE message_key = ?", (message_key,)
+        )
+        row = cursor.fetchone()
+        conn.close()
+        return bool(row and dict(row).get("resolved_at"))
+
+    @staticmethod
+    def resolve_unmatched_reply(message_key: str, reason: str = "") -> bool:
+        """Closes one dead reply. False when there is no such row.
+
+        Deliberately not a delete. What was dismissed, when, and why is
+        the only record that a reply arrived and was judged unprocessable
+        -- and the message itself usually stays in the mailbox, so the
+        row is also what stops it being re-raised on the next poll.
+        """
+        now = datetime.now(timezone.utc).isoformat()
+        conn = get_connection()
+        cursor = conn.cursor()
+        try:
+            cursor.execute(
+                "UPDATE unmatched_replies SET resolved_at = ?, resolved_reason = ? "
+                "WHERE message_key = ? AND resolved_at IS NULL",
+                (now, reason or "dismissed", message_key),
+            )
+            conn.commit()
+            return cursor.rowcount > 0
+        finally:
+            conn.close()
