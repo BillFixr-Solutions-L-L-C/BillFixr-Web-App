@@ -222,6 +222,15 @@ class InboundEmailPoller:
                     # inbox used to log the same error on every sync --
                     # which at a 30-minute cadence is 48 a day, and trains
                     # everyone to scroll past engine errors.
+                    # Already judged and dismissed by a person. The
+                    # message stays in the mailbox -- nothing here marks
+                    # mail seen -- so without this check the next sync
+                    # puts it straight back on the worklist and the
+                    # health count climbs off zero again.
+                    message_key = (inbound_msg_id or "").strip() or f"{tracking_code}|{sender}"
+                    if NegotiationRepository.is_unmatched_reply_resolved(message_key):
+                        continue
+
                     first_time = NegotiationRepository.record_unmatched_reply(
                         tracking_code=tracking_code,
                         sender=sender,

@@ -330,6 +330,43 @@ async def list_unmatched_replies():
     rows = NegotiationRepository.list_unmatched_replies()
     return {"count": len(rows), "unmatched_replies": rows}
 
+
+class ResolveUnmatchedRequest(BaseModel):
+    message_key: str
+    reason: Optional[str] = None
+
+
+@app.post("/api/negotiations/unmatched-replies/resolve")
+async def resolve_unmatched_reply(payload: ResolveUnmatchedRequest):
+    """Closes a dead reply that has been looked at and cannot be actioned.
+
+    Without this the count in /api/health could only ever go up. Two QA
+    replies from 18 November had been seen 3,937 and 3,870 times by 18
+    December: the negotiations behind them were deleted with a test
+    account, so they could never match, and there was no way to say so.
+    A health field that never returns to zero stops being read.
+
+    Not a delete. The row is what records that a reply arrived and was
+    judged unprocessable, and -- because nothing marks mail seen -- it is
+    also what stops the next poll raising it again.
+    """
+    resolved = NegotiationRepository.resolve_unmatched_reply(
+        payload.message_key, (payload.reason or "").strip()
+    )
+    if not resolved:
+        # One answer for "no such row" and "already resolved": both mean
+        # there is nothing on the worklist under this key, which is what
+        # the caller is asking about.
+        raise HTTPException(
+            status_code=404,
+            detail="No unresolved reply on record under that message key.",
+        )
+    return {
+        "status": "success",
+        "resolved": payload.message_key,
+        "remaining": NegotiationRepository.count_unmatched_replies(),
+    }
+
 @app.get("/api/demo-bills")
 async def list_demo_bills():
     return {
