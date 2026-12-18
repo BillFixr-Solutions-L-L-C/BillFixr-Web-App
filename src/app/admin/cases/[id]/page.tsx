@@ -13,11 +13,12 @@ import {
 import { buildCaseDocumentRows, type CaseDocumentSource } from "@/lib/caseDocuments";
 import CaseDocumentList from "@/components/dashboard/CaseDocumentList";
 import LetterDeliveryPanel from "@/components/admin/LetterDeliveryPanel";
-import { canCloseForNoResponse, patientBalance, providerHasResponded } from "@/lib/negotiationStatus";
+import { canCloseAsDisputed, canCloseForNoResponse, patientBalance, providerHasResponded } from "@/lib/negotiationStatus";
 import { isCaseCompleted } from "@/lib/caseStatus";
 import ManualOverridePanel from "@/components/admin/ManualOverridePanel";
 import HeldSettlementPanel from "@/components/admin/HeldSettlementPanel";
 import CloseNoResponsePanel from "@/components/admin/CloseNoResponsePanel";
+import CloseDisputedPanel from "@/components/admin/CloseDisputedPanel";
 import AcceptSettlementPanel from "@/components/admin/AcceptSettlementPanel";
 import PaperReplyPanel from "@/components/admin/PaperReplyPanel";
 import CounterOfferPanel from "@/components/admin/CounterOfferPanel";
@@ -100,6 +101,16 @@ export default async function CaseDetailPage({ params }: { params: Promise<{ id:
   // than no button.
   const silent =
     negotiation && canCloseForNoResponse(negotiation, caseRow.status, isCaseCompleted).closable
+      ? negotiation
+      : null;
+
+  // The other ending: a provider who answered and will not move. Its rule
+  // also lives in src/lib/negotiationStatus.ts, and it is the mirror of
+  // the one above -- that needs silence, this needs a reply -- so the two
+  // panels are never offered at the same time and an admin cannot pick
+  // the wrong story for the case in front of them.
+  const refusing =
+    negotiation && canCloseAsDisputed(negotiation, caseRow.status, isCaseCompleted).closable
       ? negotiation
       : null;
 
@@ -353,6 +364,15 @@ export default async function CaseDetailPage({ params }: { params: Promise<{ id:
               caseId={id}
               followUpsSent={Number(silent.cadence_step ?? 0)}
               lastContactAt={silent.updated_at ?? null}
+              canClose={canOverride}
+            />
+          )}
+
+          {refusing && (
+            <CloseDisputedPanel
+              caseId={id}
+              negotiationStatus={refusing.status}
+              lastContactAt={refusing.updated_at ?? null}
               canClose={canOverride}
             />
           )}
