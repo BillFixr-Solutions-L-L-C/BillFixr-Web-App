@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { sendEmail } from "@/lib/email";
@@ -5,6 +6,13 @@ import { renderEmailCard, emailParagraph } from "@/lib/emailTemplate";
 import { escapeHtml } from "@/lib/html";
 import { PUBLIC_EMAILS, fillCopy } from "@/lib/emailCopy";
 import { asLanguage, type Language } from "@/lib/language";
+import {
+  callerAddress,
+  checkSignupLimit,
+  hashAddress,
+  recordSignupAttempt,
+  signupHashSecret,
+} from "@/lib/signupRateLimit";
 
 // Registration, and the confirmation email that goes with it.
 //
@@ -34,10 +42,19 @@ import { asLanguage, type Language } from "@/lib/language";
 //     supabase.auth.signUp() already did from the browser, so it is not
 //     a change in behaviour -- it is the same semantics, moved.
 //
-// One thing this does lose: Supabase's own rate limiting on signUp. This
-// route holds the service role, so the limit no longer applies. The
-// disposable-domain trigger on auth.users still rejects what it rejected
-// before, but a per-IP limit here is worth adding before launch.
+// One thing this did lose: Supabase's own rate limiting on signUp. This
+// route holds the service role, so the platform limit does not apply to
+// it. That was a known trade when registration moved here, and the bill
+// came due -- on 2026-12-18 the project had 600 registrations, 555 of
+// which never confirmed the address and never signed in, arriving at a
+// flat 10-25 a day across every hour of the clock.
+//
+// The rows were never the problem. Each of those 555 sent a confirmation
+// email from billfixr.com to an address that may not exist, and that is
+// the same domain the hospital appeal letters go out on: the cost of
+// ignoring this is the deliverability the product runs on. So the limit
+// the comment above used to ask for now exists, in
+// src/lib/signupRateLimit.ts, with a honeypot beside it.
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MIN_PASSWORD = 8;
@@ -54,6 +71,52 @@ export async function POST(request: Request) {
   }
 
   const admin = createAdminClient();
+
+  // The honeypot. A field no human ever sees, so anything in it was put
+  // there by something filling every input on the page.
+  //
+  // Answered as though it worked, and deliberately: a bot told its trick
+  // failed will try another, while one told it succeeded has no reason
+  // to. No account is created and no email is sent, which is the whole
+  // point -- the cost being avoided is the confirmation email, not the
+  // row.
+  const trap = typeof body?.company === "string" ? body.company.trim() : "";
+
+  // Hashed once and reused. Null only when the platform reported no
+  // address at all, which should not happen behind Vercel but must not
+  // take registration down if it ever does.
+  const secret = signupHashSecret();
+  const address = callerAddress(request.headers);
+  const ipHash = address && secret ? hashAddress(address, secret) : null;
+
+  if (trap) {
+    if (ipHash) await recordSignupAttempt(admin, ipHash, "honeypot");
+    // Shaped exactly like a real registration, down to the user id.
+    //
+    // Without the id this answer is distinguishable from the genuine one
+    // -- a real signup returns the created user's id and a trapped one
+    // would not, which hands a bot a reliable way to detect the trap and
+    // start omitting the field. A random id costs nothing: the client
+    // only uses it to offer "resend the confirmation", and there is
+    // nobody on the other end of this one to ask.
+    return NextResponse.json({ ok: true, confirmationSent: true, userId: crypto.randomUUID() });
+  }
+
+  if (ipHash) {
+    const verdict = await checkSignupLimit(admin, ipHash);
+    if (!verdict.allowed) {
+      await recordSignupAttempt(admin, ipHash, "rate_limited");
+      // 429 with a plain message. This one IS told the truth, because a
+      // real person who has genuinely retried several times needs to know
+      // waiting will fix it -- and unlike the honeypot, a bot learning it
+      // is rate-limited gains nothing it could not measure anyway.
+      return NextResponse.json(
+        { error: "Too many registration attempts from this connection. Please try again later." },
+        { status: 429 },
+      );
+    }
+    await recordSignupAttempt(admin, ipHash, "allowed");
+  }
   const { data, error } = await admin.auth.admin.generateLink({
     type: "signup",
     email,

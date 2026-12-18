@@ -36,7 +36,12 @@ export type MessageId =
   | "letterSent"
   | "supportReply"
   | "supportInProgress"
-  | "supportResolved";
+  | "supportResolved"
+  // Added 2026-12-18. The first non-transactional mail the product
+  // sends: a nudge to someone who registered and never uploaded
+  // anything. Carries an unsubscribe link, unlike everything above it.
+  | "nudgeMonth1"
+  | "nudgeMonth3";
 
 const MESSAGES: Record<MessageId, Record<Language, EmailMessage>> = {
   // The first thing we ever send them.
@@ -51,6 +56,45 @@ const MESSAGES: Record<MessageId, Record<Language, EmailMessage>> = {
       subject: "Bienvenido a BillFixr",
       heading: "Bienvenido a BillFixr",
       body: "Así funciona, desde la factura que sube hasta el dinero que se ahorra.",
+      cta: "Suba su factura",
+    },
+  },
+
+  // A month on, nothing uploaded. Written to be useful rather than
+  // needy: it says what the service does and what it costs, because the
+  // most likely reason someone stopped is that they were not sure either.
+  nudgeMonth1: {
+    en: {
+      subject: "Your bill is probably still wrong",
+      heading: "Still sitting on that bill?",
+      body:
+        "You signed up a month ago and haven't sent us a bill yet. No pressure — but most hospital bills contain at least one error, and you only pay us if we actually get yours reduced. It takes about two minutes to upload one.",
+      cta: "Upload Your Bill",
+    },
+    es: {
+      subject: "Su factura probablemente sigue teniendo errores",
+      heading: "¿Todavía tiene esa factura?",
+      body:
+        "Se registró hace un mes y aún no nos ha enviado ninguna factura. Sin compromiso: la mayoría de las facturas de hospital tienen al menos un error, y usted solo nos paga si conseguimos reducir la suya. Subir una toma unos dos minutos.",
+      cta: "Suba su factura",
+    },
+  },
+
+  // Three months on. The last one, and it says so -- a nudge that never
+  // admits it is the last is the one people mark as spam.
+  nudgeMonth3: {
+    en: {
+      subject: "One last thing from BillFixr",
+      heading: "We'll stop here",
+      body:
+        "It's been a few months since you signed up and we haven't heard from you, so this is the last email of this kind we'll send. Your account stays open, and if a bill turns up that doesn't look right, we'll be here. Nothing is charged unless we reduce it.",
+      cta: "Upload Your Bill",
+    },
+    es: {
+      subject: "Una última cosa de BillFixr",
+      heading: "Lo dejamos aquí",
+      body:
+        "Han pasado unos meses desde que se registró y no hemos sabido de usted, así que este es el último correo de este tipo que le enviaremos. Su cuenta sigue abierta y, si le llega una factura que no parece correcta, aquí estaremos. No se cobra nada a menos que la reduzcamos.",
       cta: "Suba su factura",
     },
   },

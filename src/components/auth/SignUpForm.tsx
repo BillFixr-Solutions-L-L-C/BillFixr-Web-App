@@ -21,6 +21,10 @@ export default function SignUpForm() {
   const [loading, setLoading] = useState(false);
   const [confirmationSent, setConfirmationSent] = useState(false);
   const [pendingUserId, setPendingUserId] = useState<string | null>(null);
+  // The honeypot. Never shown to anyone, never filled by a human, so
+  // anything in it was typed by something filling every input on the page.
+  // See the field at the bottom of the form, and the route that acts on it.
+  const [company, setCompany] = useState("");
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -60,6 +64,7 @@ export default function SignUpForm() {
         email,
         password,
         name,
+        company,
         language: registrationLanguage(
           readLanguageCookie(FIRST_VISIT_LANGUAGE_COOKIE),
           readLanguageCookie(DISPLAY_LANGUAGE_COOKIE),
@@ -124,6 +129,30 @@ export default function SignUpForm() {
         minLength={8}
         value={confirmPassword}
         onChange={(e) => setConfirmPassword(e.target.value)}
+      />
+
+      {/*
+        The honeypot: a real input, present in the DOM, that no person can
+        reach. Hidden with an off-screen position rather than
+        `display: none` or `hidden`, because the simplest bots skip fields
+        that are obviously not rendered -- and off-screen still reads to
+        one that is filling everything.
+
+        tabIndex={-1} keeps it out of the keyboard path and aria-hidden
+        keeps it out of a screen reader's, so it is invisible to assistive
+        technology as well as to sighted users. autoComplete="off" stops a
+        password manager helpfully filling it in and locking a real
+        customer out of registering.
+      */}
+      <input
+        type="text"
+        name="company"
+        tabIndex={-1}
+        aria-hidden="true"
+        autoComplete="off"
+        value={company}
+        onChange={(e) => setCompany(e.target.value)}
+        className="absolute left-[-9999px] h-0 w-0 opacity-0"
       />
 
       {error && <p className="text-sm text-danger">{error}</p>}
