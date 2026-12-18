@@ -651,7 +651,10 @@ async def start_negotiation(payload: StartNegotiationRequest):
             sender_email=target_sender_email,
             include_legal_attachment=False,
             message_id=record.get("root_message_id"),
-            tags=case_tags(payload.external_ref)
+            tags=case_tags(payload.external_ref),
+            patient_name=record.get("patient_name") or "",
+            account_number=record.get("account_number") or "",
+            provider_name=record.get("provider_name") or "",
         )
 
         # Resend assigns its own Message-ID and ignores the one generated
@@ -941,7 +944,10 @@ BillFixr Patient Advocacy
             include_legal_attachment=False,
             in_reply_to=last_id,
             references=thread_refs,
-            tags=case_tags(neg.get("external_ref"))
+            tags=case_tags(neg.get("external_ref")),
+            patient_name=neg.get("patient_name") or "",
+            account_number=neg.get("account_number") or "",
+            provider_name=neg.get("provider_name") or "",
         )
         
         NegotiationRepository.add_message(

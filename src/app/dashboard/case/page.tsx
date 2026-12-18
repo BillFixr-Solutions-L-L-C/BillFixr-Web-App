@@ -14,6 +14,7 @@ import { summarizeLetterEvents, describeLetterTracking, type LetterEvent } from 
 import { stripQuotedTail } from "@/lib/quotedEmail";
 import { COMPLETED_STATUSES } from "@/lib/caseStatus";
 import { agreedSavings, clientNotices, describeNegotiationStatus, providerHasResponded } from "@/lib/negotiationStatus";
+import { engineLetters } from "@/lib/negotiationDocuments";
 import type { AutomationNegotiation } from "@/types/automation-engine";
 import { useT } from "@/lib/i18n/client";
 import { DEFAULT_LANGUAGE, customerLanguage, type Language } from "@/lib/language";
@@ -224,6 +225,9 @@ export default function ActiveCasePage() {
   // describe one case differently.
   const [docRows, setDocRows] = useState<CaseDocumentRow[]>([]);
   const [letterEvents, setLetterEvents] = useState<LetterEvent[]>([]);
+  // Declared before the effect that reads it; the engine fetch that fills
+  // it lives further down with the rest of the negotiation state.
+  const [negotiation, setNegotiation] = useState<AutomationNegotiation | null>(null);
   useEffect(() => {
     const supabase = createClient();
     let cancelled = false;
@@ -272,13 +276,25 @@ export default function ActiveCasePage() {
         // way to read it was inside the analysis page.
         appealLetterUrl: `/api/dashboard/cases/${selectedCase.id}/appeal-letter`,
         stored: stored ?? [],
+        // The letters the engine has sent on this case. Without them the
+        // flow told the customer "we have asked for the itemized bill and
+        // the documentation for each disputed item" while the Follow Up
+        // Letter row beside that sentence stayed greyed out, because the
+        // letter is a message in the engine, not a file anyone uploaded
+        // (reported 2026-12-18).
+        engineLetters: engineLetters(negotiation),
+        engineLetterUrl: (messageId) =>
+          `/api/dashboard/cases/${selectedCase.id}/engine-letter/${messageId}`,
       });
       if (!cancelled) setDocRows(rows);
     })();
     return () => {
       cancelled = true;
     };
-  }, [selectedCase]);
+    // `negotiation` as well as `selectedCase`: the engine letters arrive
+    // on a second round trip, so without it the list would be built once
+    // from nothing and never rebuilt when they landed.
+  }, [selectedCase, negotiation]);
 
   // Whether the provider actually opened the appeal letter (Figma
   // 815:3326) — derived from Resend's webhook events.
@@ -350,7 +366,6 @@ export default function ActiveCasePage() {
   // engine is running have a negotiation_id, so everything else — and the
   // whole app while the engine is undeployed — skips this entirely.
 
-  const [negotiation, setNegotiation] = useState<AutomationNegotiation | null>(null);
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -396,6 +411,7 @@ export default function ActiveCasePage() {
   // Provider Responses row still reading "Pending". The reply existed,
   // had been read and had moved the case; it was simply never shown.
   const providerReplies = (negotiation?.messages ?? []).filter((m) => m.direction === "INBOUND");
+
   const lastReplyAt = providerReplies.length > 0 ? providerReplies[providerReplies.length - 1].created_at : null;
 
   // So the row says Received, dated, and links to the reply below it,

@@ -232,6 +232,10 @@ export type AutomationMessage = {
   status: string;
   created_at: string;
   analysis?: Record<string, unknown>;
+  /** What the engine proposed doing about the message. Written on every
+   *  message it records; optional here because nothing guarantees an old
+   *  row has it. */
+  proposed_action?: Record<string, unknown>;
 };
 
 export type AutomationRevisedBillCheck = {

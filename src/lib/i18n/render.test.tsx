@@ -1,5 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
+
+// CompletedCasesTable makes its whole row clickable, so it calls
+// useRouter, and a component rendered outside a Next app has no router
+// mounted. Nothing here navigates -- this file only checks the Spanish
+// words reach the screen -- so the router is a stub.
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 
 import { LanguageProvider } from "@/lib/i18n/client";
 import Hero from "@/components/landing/Hero";
