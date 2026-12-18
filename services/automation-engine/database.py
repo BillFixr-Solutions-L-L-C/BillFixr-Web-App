@@ -309,6 +309,13 @@ def init_db():
         ("pending_settlement_amount", "REAL"),
         ("held_for_review_at", "TEXT"),
         ("held_for_review_reason", "TEXT"),
+        # The round cap. Reaching it used to be silent: the policy
+        # returned ESCALATE_SUPERVISORY, the analysis recorded a figure
+        # nobody would send, and the negotiation simply stopped moving
+        # with nothing saying why. Written once, so the notice fires once
+        # rather than on every subsequent reply.
+        ("escalated_at", "TEXT"),
+        ("escalated_reason", "TEXT"),
     ]
     for col_name, col_def in migration_cols_negotiations:
         _add_column(cursor, "negotiations", col_name, col_def)
