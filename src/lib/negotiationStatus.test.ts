@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   agreedSavings,
+  canCloseAsDisputed,
   canCloseForNoResponse,
   clientNotices,
   describeNegotiationStatus,
@@ -269,5 +270,63 @@ describe("providerHasResponded", () => {
     const summary = describeNegotiationStatus("IN_REVIEW", "en");
     expect(summary.label).toBe("Reply received");
     expect(summary.detail).not.toMatch(/is reviewing it/i);
+  });
+});
+
+// The two endings, and the one thing that must never be true of them at
+// once. An admin screen offering both would let someone tell a client
+// their provider ignored them while the reply sits in the case file, or
+// the reverse.
+describe("the two closes are mutually exclusive", () => {
+  const LIVE_STATUSES: AutomationNegotiationStatus[] = [
+    "DISPATCHED",
+    "IN_REVIEW",
+    "HIPAA_AUTH_PENDING",
+    "REPLY_RECEIVED",
+    "COUNTER_OFFER_RECEIVED",
+    "COUNTER_OFFER_SENT",
+    "DISPUTE_ESCALATION",
+    "PROVIDER_NO_ERROR",
+    "FINANCIAL_ASSISTANCE_REQUIRED",
+    "ITEMIZED_BILL_RECEIVED",
+    "HOSPITAL_ACCEPTED",
+    "HELD_FOR_REVIEW",
+    "SETTLEMENT_AGREED",
+    "AWAITING_COMPLETION_FEE",
+    "COMPLETED",
+    "CLOSED_NO_RESPONSE",
+    "CLOSED_PROVIDER_DISPUTED",
+  ];
+
+  it.each(LIVE_STATUSES)("never offers both for %s", (status) => {
+    // The follow-ups are complete, so the non-response close is held back
+    // by nothing except the rule being tested.
+    const negotiation = { status, cadence_step: REQUIRED_FOLLOW_UPS };
+    const silent = canCloseForNoResponse(negotiation, "awaiting_response", isCaseCompleted).closable;
+    const refusing = canCloseAsDisputed(negotiation, "awaiting_response", isCaseCompleted).closable;
+    expect(silent && refusing).toBe(false);
+  });
+
+  it("offers the disputed close the moment a reply lands, with no chases sent", () => {
+    // The opposite of the other rule, and deliberately: chasing is what
+    // you do when nobody answers.
+    const answered = { status: "PROVIDER_NO_ERROR" as const, cadence_step: 0 };
+    expect(canCloseAsDisputed(answered, "awaiting_response", isCaseCompleted)).toEqual({ closable: true });
+  });
+
+  it("refuses the disputed close while the provider is silent", () => {
+    const silent = { status: "DISPATCHED" as const, cadence_step: REQUIRED_FOLLOW_UPS };
+    expect(canCloseAsDisputed(silent, "awaiting_response", isCaseCompleted)).toEqual({
+      closable: false,
+      reason: "provider_silent",
+    });
+  });
+
+  it("refuses either close on a case that already ended", () => {
+    const answered = { status: "PROVIDER_NO_ERROR" as const, cadence_step: REQUIRED_FOLLOW_UPS };
+    expect(canCloseAsDisputed(answered, "closed_no_errors", isCaseCompleted)).toEqual({
+      closable: false,
+      reason: "already_finished",
+    });
   });
 });
