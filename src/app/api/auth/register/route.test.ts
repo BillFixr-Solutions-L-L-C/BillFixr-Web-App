@@ -1,10 +1,29 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const generateLink = vi.fn();
 const sendEmail = vi.fn();
+/** Rows the signup_attempts lookup finds for this caller. */
+let attemptRows: { created_at: string }[] = [];
+const insertAttempt = vi.fn();
 
 vi.mock("@/lib/supabase/admin", () => ({
-  createAdminClient: () => ({ auth: { admin: { generateLink } } }),
+  createAdminClient: () => ({
+    auth: { admin: { generateLink } },
+    from: () => {
+      const chain = {
+        select: () => chain,
+        eq: () => chain,
+        gte: () => chain,
+        order: () => chain,
+        limit: () => Promise.resolve({ data: attemptRows, error: null }),
+        insert: (row: unknown) => {
+          insertAttempt(row);
+          return Promise.resolve({ error: null });
+        },
+      };
+      return chain;
+    },
+  }),
 }));
 vi.mock("@/lib/email", () => ({ sendEmail }));
 
@@ -26,7 +45,22 @@ function created(token = "TOKENHASH") {
 beforeEach(() => {
   vi.clearAllMocks();
   sendEmail.mockResolvedValue({});
+  attemptRows = [];
+  vi.stubEnv("SIGNUP_IP_SALT", "test-salt");
 });
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+/** A request that arrives with an address, as one does behind Vercel. */
+function reqFrom(body: unknown, ip = "203.0.113.7") {
+  return new Request("http://localhost/api/auth/register", {
+    method: "POST",
+    body: JSON.stringify(body),
+    headers: { "x-forwarded-for": `9.9.9.9, ${ip}` },
+  });
+}
 
 describe("POST /api/auth/register", () => {
   it("rejects a bad email, a short password or a missing name", async () => {
@@ -125,5 +159,100 @@ describe("POST /api/auth/register", () => {
     sendEmail.mockRejectedValue(new Error("resend down"));
 
     expect((await POST(req(VALID))).status).toBe(200);
+  });
+});
+
+describe("keeping the bots out", () => {
+  // 600 registrations, 555 of which never confirmed the address and never
+  // signed in, measured 2026-12-18. The rows were never the problem: each
+  // of those sent a confirmation email from billfixr.com to an address
+  // that may not exist, and that is the domain the hospital appeal letters
+  // go out on.
+
+  it("creates nothing and sends nothing when the honeypot is filled", async () => {
+    created();
+
+    const res = await POST(reqFrom({ ...VALID, company: "Acme Industries" }));
+
+    expect(res.status).toBe(200);
+    expect(generateLink).not.toHaveBeenCalled();
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it("tells a bot it succeeded", async () => {
+    // Deliberate. A bot told its trick failed tries another; one told it
+    // worked has no reason to. The response has to be indistinguishable
+    // from a real signup, including the body.
+    created();
+    const trapped = await POST(reqFrom({ ...VALID, company: "x" }));
+    const real = await POST(reqFrom(VALID));
+
+    const trappedBody = (await trapped.json()) as Record<string, unknown>;
+    const realBody = (await real.json()) as Record<string, unknown>;
+    // Same shape and same status. The ids differ -- one is real and one is
+    // not -- but a caller cannot tell which is which from the outside,
+    // which is the whole requirement. An earlier version omitted the id on
+    // the trapped path and that alone gave the trap away.
+    expect(Object.keys(trappedBody).sort()).toEqual(Object.keys(realBody).sort());
+    expect(trappedBody.ok).toBe(realBody.ok);
+    expect(trappedBody.confirmationSent).toBe(realBody.confirmationSent);
+    expect(String(trappedBody.userId)).toMatch(/^[0-9a-f-]{36}$/);
+    expect(trapped.status).toBe(real.status);
+  });
+
+  it("records the honeypot hit so the rate is visible", async () => {
+    created();
+
+    await POST(reqFrom({ ...VALID, company: "x" }));
+
+    expect(insertAttempt).toHaveBeenCalledWith(expect.objectContaining({ outcome: "honeypot" }));
+  });
+
+  it("lets an ordinary registration through and logs the attempt", async () => {
+    created();
+
+    const res = await POST(reqFrom(VALID));
+
+    expect(res.status).toBe(200);
+    expect(generateLink).toHaveBeenCalledTimes(1);
+    expect(insertAttempt).toHaveBeenCalledWith(expect.objectContaining({ outcome: "allowed" }));
+  });
+
+  it("refuses a caller that has already tried too often", async () => {
+    created();
+    attemptRows = [
+      { created_at: new Date(Date.now() - 60_000).toISOString() },
+      { created_at: new Date(Date.now() - 120_000).toISOString() },
+      { created_at: new Date(Date.now() - 180_000).toISOString() },
+    ];
+
+    const res = await POST(reqFrom(VALID));
+
+    expect(res.status).toBe(429);
+    expect(generateLink).not.toHaveBeenCalled();
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(insertAttempt).toHaveBeenCalledWith(expect.objectContaining({ outcome: "rate_limited" }));
+  });
+
+  it("never stores the caller's address", async () => {
+    // The log identifies a repeat caller to us and to nobody else.
+    created();
+
+    await POST(reqFrom(VALID));
+
+    const row = insertAttempt.mock.calls[0][0] as { ip_hash: string };
+    expect(row.ip_hash).not.toContain("203.0.113.7");
+    expect(row.ip_hash).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("does not block registration when no address was reported", async () => {
+    // Should not happen behind Vercel, but it must not take signup down
+    // if it ever does.
+    created();
+
+    const res = await POST(req(VALID));
+
+    expect(res.status).toBe(200);
+    expect(generateLink).toHaveBeenCalledTimes(1);
   });
 });
