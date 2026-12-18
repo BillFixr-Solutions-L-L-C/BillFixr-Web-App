@@ -36,6 +36,7 @@ export type CustomerNotificationType =
   | "provider_replied"
   | "settlement_reached"
   | "case_closed_no_response"
+  | "case_closed_provider_disputed"
   | "payment_failed";
 
 /** Copy that takes no values. */
@@ -55,6 +56,13 @@ const PLAIN: Record<Exclude<CustomerNotificationType, "settlement_reached">, Pla
   case_closed_no_response: {
     en: "We closed your case because your provider never replied. Nothing is owed.",
     es: "Cerramos tu caso porque tu proveedor nunca respondió. No debes nada.",
+  },
+  // "Nothing is owed" is our fee, not their hospital bill -- the same
+  // care as the line above, which is the most consequential sentence
+  // either of these notifications carries.
+  case_closed_provider_disputed: {
+    en: "Your provider says the bill is correct, so we closed your case. You owe us nothing. Your full record is on your dashboard.",
+    es: "Tu proveedor dice que la factura es correcta, así que cerramos tu caso. No nos debes nada. Tu expediente completo está en tu panel.",
   },
   payment_failed: {
     en: "A payment did not go through. Your case is not affected — you can try again from your case page.",

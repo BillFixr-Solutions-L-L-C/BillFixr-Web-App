@@ -825,11 +825,24 @@ class NegotiationRepository:
         conn.close()
 
     @staticmethod
-    def close_case(negotiation_id: str, reason: str, approved_by_admin: bool = True, guidance: Optional[str] = None):
+    def close_case(negotiation_id: str, reason: str, approved_by_admin: bool = True, guidance: Optional[str] = None, status: str = "CLOSED_NO_RESPONSE"):
+        """Ends a negotiation.
+
+        `status` defaults to CLOSED_NO_RESPONSE, which is what every caller
+        wanted while silence was the only ending the product had. A case
+        the provider answered and then refused needs a different one --
+        CLOSED_PROVIDER_DISPUTED -- because the customer is told a
+        different story and the two must be distinguishable afterwards.
+        Writing both as CLOSED_NO_RESPONSE would mean telling someone
+        their provider never replied while the reply sits in their own
+        case file.
+        """
+        if status not in ("CLOSED_NO_RESPONSE", "CLOSED_PROVIDER_DISPUTED"):
+            raise ValueError(f"{status} is not an ending this closes a case with.")
         conn = get_connection()
         cursor = conn.cursor()
         now = datetime.now(timezone.utc).isoformat()
-        cursor.execute("UPDATE negotiations SET status = 'CLOSED_NO_RESPONSE', closed_reason = ?, closure_approved_by_admin = ?, updated_at = ? WHERE id = ? OR tracking_code = ?", (reason, 1 if approved_by_admin else 0, now, negotiation_id, negotiation_id))
+        cursor.execute("UPDATE negotiations SET status = ?, closed_reason = ?, closure_approved_by_admin = ?, updated_at = ? WHERE id = ? OR tracking_code = ?", (status, reason, 1 if approved_by_admin else 0, now, negotiation_id, negotiation_id))
         conn.commit()
         conn.close()
 

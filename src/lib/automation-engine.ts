@@ -424,6 +424,24 @@ export async function closeForNoResponse(
   return data.negotiation;
 }
 
+/** Ends a case the provider answered and refused.
+ *
+ *  A different endpoint from closeForNoResponse, not a flag on it: that
+ *  one writes a "Provider Non-Response" entry into the case record, and
+ *  the record is the thing the customer downloads and may take to a
+ *  regulator. It must not say nobody replied when a reply is in it. */
+export async function closeAsProviderDisputed(
+  negotiationId: string,
+  reason?: string,
+): Promise<AutomationNegotiation> {
+  const response = await automationEngineFetch(
+    `/api/negotiations/${negotiationId}/disputed/close`,
+    jsonRequest("POST", { reason: reason ?? null }),
+  );
+  const data = await readJson<{ negotiation: AutomationNegotiation }>(response, "close as provider disputed");
+  return data.negotiation;
+}
+
 export async function approveHeldSettlement(negotiationId: string): Promise<AutomationNegotiation> {
   const response = await automationEngineFetch(
     `/api/negotiations/${negotiationId}/review/approve`,
