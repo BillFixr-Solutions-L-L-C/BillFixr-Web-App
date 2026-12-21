@@ -44,12 +44,18 @@ export async function GET(_request: Request, { params }: { params: Promise<{ tok
 
     const now = new Date();
 
-    // Before the letter was sent, this pixel cannot be an open of it. After
-    // it was sent but within the grace window, it is the receiving mail
-    // gateway scanning attachments, not a person.
-    if (!caseRow.letter_sent_at) return pixel();
-    const sentAt = new Date(caseRow.letter_sent_at).getTime();
-    if (!Number.isFinite(sentAt) || now.getTime() - sentAt < SCANNER_GRACE_MS) return pixel();
+    // A hit just after the appeal letter went out is the receiving mail
+    // gateway scanning images, not a person.
+    //
+    // letter_sent_at is null on a case whose letters all came from the
+    // automation engine, which sends on its own schedule and records
+    // nothing here -- those are recorded without a grace window rather than
+    // dropped. It is the weaker of the two paths and worth knowing about:
+    // an engine letter's first scan is counted as an open.
+    if (caseRow.letter_sent_at) {
+      const sentAt = new Date(caseRow.letter_sent_at).getTime();
+      if (!Number.isFinite(sentAt) || now.getTime() - sentAt < SCANNER_GRACE_MS) return pixel();
+    }
 
     const { error } = await admin.from("letter_events").upsert(
       {

@@ -10,6 +10,7 @@ import {
 } from "@/lib/automation-engine";
 import { applyBillOverrides, storedBillData } from "@/lib/engineBillData";
 import { withEngineRetry } from "@/lib/engineRetry";
+import { openPixelUrl } from "@/lib/letterOpenPixel";
 import type { AutomationNegotiation } from "@/types/automation-engine";
 import { notifyCustomer } from "@/lib/customerNotifications";
 
@@ -148,6 +149,9 @@ export async function startNegotiationForCase(
             hospitalEmail: bill.provider_email,
             supportEmail: bill.provider_support_email ?? undefined,
             caseId: caseRow.id,
+            // Minted here because the signing key is the web app's: the
+            // engine stores this and reuses it for every letter.
+            openPixelUrl: openPixelUrl(caseRow.id),
             commitmentPaymentRef: paidFee.processor_ref ?? caseRow.id,
             completionFeeRate: Number.isFinite(feeRate) ? feeRate / 100 : undefined,
           }),

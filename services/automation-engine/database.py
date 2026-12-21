@@ -301,6 +301,13 @@ def init_db():
         # Resend so its webhook can match a delivery, bounce or open back
         # to the case without the engine calling into the web app.
         ("external_ref", "TEXT"),
+        # The open-tracking pixel for this case, signed and handed over by
+        # the web app at start. The engine never mints it: the signing key
+        # stays on the web app, so the worst a compromised engine can do is
+        # drop the pixel, not forge opens for another case. Stored because
+        # every letter over the life of the negotiation carries it, not just
+        # the first one.
+        ("open_pixel_url", "TEXT"),
         # The figure autopilot was about to accept when AUTOPILOT_HOLD_FOR_REVIEW
         # stopped it. Before these columns existed the hold wrote
         # status=HELD_FOR_REVIEW and nothing else, so the amount the hospital
@@ -434,7 +441,8 @@ class NegotiationRepository:
         hospital_email: str = "",
         patient_email: str = "",
         auto_pilot_enabled: bool = True,
-        external_ref: str = ""
+        external_ref: str = "",
+        open_pixel_url: str = ""
     ) -> Dict[str, Any]:
         neg_id = str(uuid.uuid4())
         short_id = neg_id[:6].upper()
@@ -465,14 +473,16 @@ class NegotiationRepository:
             total_billed, original_balance_due, current_demanded_balance,
             current_offer, status, hospital_email, patient_email,
             audit_summary_json, hipaa_authorization_text, created_at, updated_at,
-            root_message_id, last_message_id, auto_pilot_enabled, external_ref
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            root_message_id, last_message_id, auto_pilot_enabled, external_ref,
+            open_pixel_url
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             neg_id, tracking_code, provider_name, patient_name, account_number,
             total_billed, patient_due, patient_due,
             initial_offer, "DISPATCHED", hospital_email, patient_email,
             json.dumps(audit_result), hipaa_auth_text, now, now,
-            root_msg_id, root_msg_id, 1 if auto_pilot_enabled else 0, external_ref or None
+            root_msg_id, root_msg_id, 1 if auto_pilot_enabled else 0, external_ref or None,
+            open_pixel_url or None
         ))
 
         # Add initial outbound dispute letter message

@@ -31,6 +31,7 @@ from engine.negotiator import (
 from engine.config import ADVOCATE_EMAIL
 from engine.payments import COMMITMENT_FEE, COMPLETION_FEE_RATE, completion_fee
 from engine.email_dispatcher import email_dispatcher, case_tags
+from engine.letter_open_pixel import is_our_pixel
 from engine import readiness
 from engine.inbound_poller import inbound_poller
 from engine.demo_data import DEMO_BILLS, get_demo_bill
@@ -534,6 +535,11 @@ class StartNegotiationRequest(BaseModel):
     # The web app's id for this case. Tagged onto every letter so delivery
     # events can be matched back to it.
     external_ref: Optional[str] = None
+    # The web app signs this and the engine only ever echoes it into a
+    # letter. It is checked against the one prefix it may have before being
+    # embedded (engine/letter_open_pixel.is_our_pixel), so an engine handed
+    # a different URL drops it rather than mailing it to a hospital.
+    open_pixel_url: Optional[str] = None
 
 class InboundMessageRequest(BaseModel):
     message_text: str
@@ -625,7 +631,8 @@ async def start_negotiation(payload: StartNegotiationRequest):
             hospital_email=target_hosp_email,
             patient_email=target_patient_email,
             auto_pilot_enabled=True,
-            external_ref=payload.external_ref or ""
+            external_ref=payload.external_ref or "",
+            open_pixel_url=payload.open_pixel_url if is_our_pixel(payload.open_pixel_url) else ""
         )
 
         NegotiationRepository.update_fields(
@@ -652,6 +659,7 @@ async def start_negotiation(payload: StartNegotiationRequest):
             include_legal_attachment=False,
             message_id=record.get("root_message_id"),
             tags=case_tags(payload.external_ref),
+            open_pixel_url=payload.open_pixel_url if is_our_pixel(payload.open_pixel_url) else "",
             patient_name=record.get("patient_name") or "",
             account_number=record.get("account_number") or "",
             provider_name=record.get("provider_name") or "",
@@ -945,6 +953,7 @@ BillFixr Patient Advocacy
             in_reply_to=last_id,
             references=thread_refs,
             tags=case_tags(neg.get("external_ref")),
+            open_pixel_url=neg.get("open_pixel_url") or "",
             patient_name=neg.get("patient_name") or "",
             account_number=neg.get("account_number") or "",
             provider_name=neg.get("provider_name") or "",
@@ -1267,7 +1276,8 @@ async def dispatch_counter_offer(negotiation_id: str, payload: CounterOfferReque
             include_legal_attachment=False,
             in_reply_to=last_parent_id,
             references=thread_refs,
-            tags=case_tags(neg.get("external_ref"))
+            tags=case_tags(neg.get("external_ref")),
+            open_pixel_url=neg.get("open_pixel_url") or ""
         )
 
         NegotiationRepository.add_message(

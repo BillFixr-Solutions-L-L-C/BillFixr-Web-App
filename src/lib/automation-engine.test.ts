@@ -85,6 +85,45 @@ describe("automation engine client", () => {
     });
   });
 
+  it("hands the engine the signed open pixel so its letters carry one too", async () => {
+    // The engine holds no signing key, by design -- a signed pixel URL is a
+    // write into a case's open history. It gets a finished URL and stores
+    // it for every letter it sends.
+    fetchMock.mockResolvedValue(jsonResponse({ id: "neg-1", status: "DISPATCHED" }));
+    const auditResult = { issues: [], total_billed: 500 } as unknown as AutomationAuditResult;
+
+    await startNegotiation({
+      auditResult,
+      initialOffer: 150,
+      hospitalEmail: "billing@hospital.example",
+      caseId: "case-1",
+      commitmentPaymentRef: "pi_commit",
+      openPixelUrl: "https://www.billfixr.com/api/track/open/case.sig",
+    });
+
+    expect(JSON.parse(lastCall().init.body as string)).toMatchObject({
+      open_pixel_url: "https://www.billfixr.com/api/track/open/case.sig",
+    });
+  });
+
+  it("sends open_pixel_url as null rather than omitting it when there is none", async () => {
+    // The engine reads the field with a default, so an absent key and a
+    // null are the same to it -- but an explicit null is what says the web
+    // app considered it, rather than an older client that cannot send one.
+    fetchMock.mockResolvedValue(jsonResponse({ id: "neg-1", status: "DISPATCHED" }));
+    const auditResult = { issues: [], total_billed: 500 } as unknown as AutomationAuditResult;
+
+    await startNegotiation({
+      auditResult,
+      initialOffer: 150,
+      hospitalEmail: "billing@hospital.example",
+      caseId: "case-1",
+      commitmentPaymentRef: "pi_commit",
+    });
+
+    expect(JSON.parse(lastCall().init.body as string).open_pixel_url).toBeNull();
+  });
+
   it("includes the status and detail when the engine rejects a call", async () => {
     fetchMock.mockResolvedValue(new Response("not found", { status: 404 }));
     await expect(getNegotiation("missing")).rejects.toThrow("status 404: not found");
