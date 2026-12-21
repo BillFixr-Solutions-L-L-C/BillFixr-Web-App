@@ -37,6 +37,9 @@ const { data: cases } = await db.from("cases").select("*").eq("user_id", userId)
 const caseIds = (cases ?? []).map((c) => c.id);
 const { data: pays } = await db.from("payment_records").select("*").in("bill_id", billIds.length ? billIds : ["none"]);
 const { data: notifications } = await db.from("notifications").select("*").eq("user_id", userId);
+const inCases = caseIds.length ? caseIds : ["none"];
+const { data: letterEvents } = await db.from("letter_events").select("*").in("case_id", inCases);
+const { data: followUps } = await db.from("follow_ups").select("*").in("case_id", inCases);
 const { data: extractions } = await db
   .from("bill_extractions")
   .select("bill_id")
@@ -47,13 +50,15 @@ console.log(`  cases            ${caseIds.length}  (negotiations: ${(cases ?? []
 console.log(`  payment_records  ${(pays ?? []).length}`);
 console.log(`  bill_extractions ${(extractions ?? []).length}`);
 console.log(`  notifications    ${(notifications ?? []).length}`);
+console.log(`  letter_events    ${(letterEvents ?? []).length}`);
+console.log(`  follow_ups       ${(followUps ?? []).length}`);
 for (const c of cases ?? []) {
   console.log(`    case ${String(c.id).slice(0, 8)} status=${c.status} negotiation=${c.negotiation_id ?? "none"}`);
 }
 
 writeFileSync(
   `${SP}/qa-deleted-record.json`,
-  JSON.stringify({ userId, email, bills, cases, pays, extractions, notifications }, null, 2),
+  JSON.stringify({ userId, email, bills, cases, pays, extractions, notifications, letterEvents, followUps }, null, 2),
   "utf8",
 );
 console.log(`\nrecorded everything to ${SP}/qa-deleted-record.json`);
@@ -71,11 +76,23 @@ for (const bill of bills ?? []) {
   console.log(`storage ${bill.storage_url.slice(0, 40)}… ${error ? "FAILED: " + error.message : "removed"}`);
 }
 
+// Each step carries the ids it is scoped by, so it is skipped only when
+// its own key list is empty. This used to be one `billIds.length` check
+// covering every step, which also skipped notifications -- a user-keyed
+// table -- and so could leave behind the very row that makes the cascade
+// below fail.
 const steps = [
-  ["payment_records", () => db.from("payment_records").delete({ count: "exact" }).in("bill_id", billIds)],
-  ["bill_extractions", () => db.from("bill_extractions").delete({ count: "exact" }).in("bill_id", billIds)],
-  ["cases", () => db.from("cases").delete({ count: "exact" }).eq("user_id", userId)],
-  ["bills", () => db.from("bills").delete({ count: "exact" }).eq("user_id", userId)],
+  // letter_events and follow_ups both reference cases, so they go first.
+  // follow_ups is the one that blocks: sending an appeal letter moves the
+  // case to awaiting_response, which schedules follow-ups, so any run that
+  // actually sends a letter leaves rows here. Deleting the case then fails
+  // on follow_ups_case_id_fkey, and every later step fails behind it.
+  ["letter_events", caseIds, () => db.from("letter_events").delete({ count: "exact" }).in("case_id", caseIds)],
+  ["follow_ups", caseIds, () => db.from("follow_ups").delete({ count: "exact" }).in("case_id", caseIds)],
+  ["payment_records", billIds, () => db.from("payment_records").delete({ count: "exact" }).in("bill_id", billIds)],
+  ["bill_extractions", billIds, () => db.from("bill_extractions").delete({ count: "exact" }).in("bill_id", billIds)],
+  ["cases", [userId], () => db.from("cases").delete({ count: "exact" }).eq("user_id", userId)],
+  ["bills", [userId], () => db.from("bills").delete({ count: "exact" }).eq("user_id", userId)],
   // notifications references profiles.id with ON DELETE NO ACTION, and
   // profiles.id references auth.users with ON DELETE CASCADE -- so one
   // notification left behind makes the cascade fail and the auth user
@@ -83,10 +100,13 @@ const steps = [
   // every table above reported "deleted", and the last line said
   // "auth user: FAILED: Database error deleting user", which names
   // neither the table nor the constraint.
-  ["notifications", () => db.from("notifications").delete({ count: "exact" }).eq("user_id", userId)],
+  ["notifications", [userId], () => db.from("notifications").delete({ count: "exact" }).eq("user_id", userId)],
 ];
-for (const [name, run] of steps) {
-  if (billIds.length === 0 && name !== "cases") continue;
+for (const [name, keys, run] of steps) {
+  if (keys.length === 0) {
+    console.log(`${name}: skipped (nothing to key on)`);
+    continue;
+  }
   const { error, count } = await run();
   console.log(`${name}: ${error ? "FAILED: " + error.message : `deleted ${count}`}`);
 }
