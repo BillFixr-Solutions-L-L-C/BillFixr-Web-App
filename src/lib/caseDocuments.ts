@@ -58,6 +58,20 @@ export type CaseDocumentRow = {
   available: boolean;
 };
 
+/**
+ * Whether this row's state is something only the automation engine can tell
+ * us. The greyed-out placeholders are exactly those rows: every one of them
+ * is filled either by a letter the engine sent or by a reply it read. The
+ * bill, the analysis and the appeal letter come from the case record itself,
+ * so they are still knowable with the engine down.
+ *
+ * It matters because "Not yet available" is a claim about the case, and with
+ * the engine unreachable we are not in a position to make it.
+ */
+export function dependsOnEngine(row: CaseDocumentRow): boolean {
+  return !row.available && row.id.startsWith("pending-");
+}
+
 export function isCaseDocumentType(value: unknown): value is CaseDocumentType {
   return typeof value === "string" && (CASE_DOCUMENT_TYPES as readonly string[]).includes(value);
 }

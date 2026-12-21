@@ -408,6 +408,15 @@ export const MESSAGES = {
       "Your errors have been found and negotiation has started. Track the response and next steps from your Active Case.",
 
     "case.notYetAvailable": "Not yet available",
+    // Said instead of "Not yet available"/"Pending" when the service that
+    // tracks letters and replies could not be reached. "Not yet available"
+    // is a statement about the case; when we cannot ask, the honest answer
+    // is that we do not know (reported 2026-12-21, after a screenshot
+    // showed "Pending" beside a letter that had been sent and answered).
+    "case.cantCheckNow": "We couldn't check this just now",
+    "case.statusUnknown": "Unknown",
+    "case.engineUnreachable":
+      "We couldn't reach the service that sends your letters and reads your provider's replies, so some rows below are marked unknown rather than finished. Nothing has been lost — it's usually back within a minute.",
     "case.providerReply": "Your provider's reply",
     // The reply itself stays in the language the provider wrote it in --
     // normally English. Only our account of it is translated, which is
@@ -992,6 +1001,10 @@ export const MESSAGES = {
       "Encontramos los errores y comenzó la negociación. Siga la respuesta y los próximos pasos desde su Caso activo.",
 
     "case.notYetAvailable": "Aún no disponible",
+    "case.cantCheckNow": "No pudimos comprobarlo en este momento",
+    "case.statusUnknown": "Se desconoce",
+    "case.engineUnreachable":
+      "No pudimos conectar con el servicio que envía sus cartas y lee las respuestas de su proveedor, así que algunas filas aparecen como desconocidas en lugar de completadas. No se ha perdido nada: suele restablecerse en menos de un minuto.",
     "case.providerReply": "Respuesta de su proveedor",
     "case.providerReplyNote":
       "Esto es lo que nos envió su proveedor, tal como lo escribió (normalmente en inglés). Nuestro resumen de lo que significa está más arriba.",

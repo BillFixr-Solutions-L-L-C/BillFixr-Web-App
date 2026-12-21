@@ -365,3 +365,112 @@ describe("the list's Provider Response column", () => {
     expect(screen.queryByText("Received")).not.toBeInTheDocument();
   });
 });
+
+// A row that says "Not yet available" is a statement about the case. With
+// the engine unreachable we are in no position to make it: on 2026-12-21 a
+// screenshot taken while the free-tier engine was asleep showed Provider
+// Responses "Pending" and Follow Up Letter "Not yet available" on a case
+// whose letters had gone out and whose provider had already written back.
+describe("when the engine cannot be reached", () => {
+  function caseWithEngine(respond: (url: string) => Response | null) {
+    mock.reset();
+    mock.getUser.mockResolvedValue({ data: { user: { id: "user-1" } } });
+    mock.queueResult("cases", {
+      data: [{ ...CASE_ROW, negotiation_id: "neg-1", bill_id: "bill-1" }],
+      error: null,
+    });
+    mock.queueResult("app_settings", { data: { success_fee_percentage: 20 }, error: null });
+    mock.queueResult("letter_events", { data: [], error: null });
+    mock.queueResult("case_documents", { data: [], error: null });
+    global.fetch = vi.fn(async (url: string) => {
+      const answer = respond(String(url));
+      return answer ?? new Response(JSON.stringify({ changed: [] }), { status: 200 });
+    }) as unknown as typeof fetch;
+  }
+
+  const down = (url: string) =>
+    url.includes("/negotiation") ? new Response("", { status: 502 }) : null;
+
+  it("says it could not check rather than that nothing has arrived", async () => {
+    caseWithEngine(down);
+    const user = userEvent.setup();
+    render(<ActiveCasePage />);
+    await user.click(await screen.findByText("bill.pdf"));
+    await screen.findByText("Bill Analyzed");
+
+    const row = screen.getByText("Provider Responses").closest("div")?.parentElement?.parentElement;
+    expect(row!.textContent).toContain("We couldn't check this just now");
+    expect(row!.textContent).toContain("Unknown");
+    expect(row!.textContent).not.toContain("Not yet available");
+    expect(row!.textContent).not.toContain("Pending");
+  });
+
+  it("explains why, and offers the one thing that helps", async () => {
+    caseWithEngine(down);
+    const user = userEvent.setup();
+    render(<ActiveCasePage />);
+    await user.click(await screen.findByText("bill.pdf"));
+
+    const notice = await screen.findByRole("status");
+    expect(notice.textContent).toMatch(/couldn't reach the service/i);
+    expect(notice.textContent).toMatch(/Nothing has been lost/i);
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+  });
+
+  it("asks again when Try again is pressed, and clears once it answers", async () => {
+    let engineUp = false;
+    caseWithEngine((url) => {
+      if (!url.includes("/negotiation")) return null;
+      return engineUp
+        ? new Response(
+            JSON.stringify({ id: "neg-1", status: "DISPATCHED", messages: [OUR_LETTER] }),
+            { status: 200 },
+          )
+        : new Response("", { status: 502 });
+    });
+    const user = userEvent.setup();
+    render(<ActiveCasePage />);
+    await user.click(await screen.findByText("bill.pdf"));
+    await screen.findByRole("status");
+
+    engineUp = true;
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+
+    await vi.waitFor(() => expect(screen.queryByRole("status")).not.toBeInTheDocument());
+    // And the rows go back to describing the case rather than our reach.
+    expect(screen.queryByText(/We couldn't check this just now/)).not.toBeInTheDocument();
+    expect(screen.getAllByText("Not yet available").length).toBeGreaterThan(0);
+  });
+
+  // The engine answering "this case has no negotiation" is a real answer,
+  // not an outage -- those rows genuinely have nothing in them yet.
+  it("keeps the ordinary wording when the engine answers 404", async () => {
+    caseWithEngine((url) =>
+      url.includes("/negotiation") ? new Response(JSON.stringify({ error: "not found" }), { status: 404 }) : null,
+    );
+    const user = userEvent.setup();
+    render(<ActiveCasePage />);
+    await user.click(await screen.findByText("bill.pdf"));
+    await screen.findByText("Bill Analyzed");
+
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    const row = screen.getByText("Provider Responses").closest("div")?.parentElement?.parentElement;
+    expect(row!.textContent).toContain("Not yet available");
+    expect(row!.textContent).not.toContain("We couldn't check this");
+  });
+
+  it("does not mark the rows the case record answers for", async () => {
+    caseWithEngine(down);
+    const user = userEvent.setup();
+    render(<ActiveCasePage />);
+    await user.click(await screen.findByText("bill.pdf"));
+    await screen.findByText("Bill Analyzed");
+
+    // Whether an analysis exists is on the case row, so the engine being
+    // down says nothing about it -- overstating what we cannot see is the
+    // same mistake in the other direction.
+    const row = screen.getByText("Analysis Generated").closest("div")?.parentElement?.parentElement;
+    expect(row!.textContent).toContain("Not yet available");
+    expect(row!.textContent).not.toContain("We couldn't check this");
+  });
+});
