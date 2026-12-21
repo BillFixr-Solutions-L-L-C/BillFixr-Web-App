@@ -15,6 +15,41 @@ describe("summarizeLetterEvents", () => {
     expect(t.lastOpenedAt).toBe("2026-10-22T11:00:00Z");
   });
 
+  it("counts one open when the pixel and Resend both report the same one", () => {
+    // The live footgun this guards: open_tracking is a domain-wide toggle
+    // in Resend's dashboard, and switching it on makes Resend's webhook
+    // write an email.opened row alongside the self-hosted pixel's. The two
+    // ids can never collide, so counting rows would tell the customer a
+    // hospital opened one letter twice.
+    const t = summarizeLetterEvents(
+      [open("2026-10-21T09:00:12Z"), open("2026-10-21T09:00:41Z")],
+      SENT_AT,
+    );
+    expect(t.openCount).toBe(1);
+    expect(describeLetterTracking(t)).toBe("Opened once");
+  });
+
+  it("still counts opens in different minutes separately", () => {
+    const t = summarizeLetterEvents(
+      [open("2026-10-21T09:00:59Z"), open("2026-10-21T09:01:01Z")],
+      SENT_AT,
+    );
+    expect(t.openCount).toBe(2);
+    expect(describeLetterTracking(t)).toBe("Opened 2 times");
+  });
+
+  it("keeps an open whose timestamp will not parse", () => {
+    // Evidence of an open is worth more than a tidy number, and two bad
+    // rows must not collapse into one -- every NaN is the same value to a
+    // Set, so they are keyed on the raw string instead.
+    const t = summarizeLetterEvents(
+      [{ type: "email.opened", occurred_at: "not a date" }, { type: "email.opened", occurred_at: "also not" }],
+      SENT_AT,
+    );
+    expect(t.opened).toBe(true);
+    expect(t.openCount).toBe(2);
+  });
+
   it("takes the latest open regardless of the order events arrive in", () => {
     // Webhooks are not ordered, so the newest timestamp wins rather than
     // the last row seen.

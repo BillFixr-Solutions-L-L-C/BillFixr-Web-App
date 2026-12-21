@@ -27,10 +27,42 @@ export function summarizeLetterEvents(events: LetterEvent[], sentAt: string | nu
     sent: Boolean(sentAt) || events.some((e) => e.type === "email.sent"),
     delivered: events.some((e) => e.type === "email.delivered"),
     opened: opens.length > 0,
-    openCount: opens.length,
+    openCount: countDistinctOpens(opens),
     lastOpenedAt,
     bounced: events.some((e) => e.type === "email.bounced" || e.type === "email.complained"),
   };
+}
+
+// Opens are counted by the minute they fall in, not by the row.
+//
+// There are two possible writers, and nothing stops them describing the
+// same open twice. The self-hosted pixel already collapses a minute's hits
+// into one row (openEventId in ./letterOpenPixel), because a mail client
+// refetches the image every time a message is reopened. Resend's own open
+// tracking, if it is ever switched on, writes a second row through the
+// webhook under a Svix id that can never collide with the pixel's id -- so
+// one hospital opening one letter would read as "Opened 2 times".
+//
+// open_tracking is a property of the whole domain and one toggle away in
+// Resend's dashboard, which makes that a live footgun rather than a
+// hypothetical: nothing in this codebase would log an error, and the only
+// visible symptom would be a customer-facing number quietly twice its true
+// size. Counting minutes makes the figure independent of how many systems
+// happened to notice the same open.
+//
+// The cost is that two genuinely separate opens inside one minute count
+// once. That is already the pixel's own guarantee, so this makes the reader
+// agree with the writer rather than inventing a new rule.
+function countDistinctOpens(opens: LetterEvent[]): number {
+  const minutes = new Set<number | string>();
+  for (const open of opens) {
+    const at = new Date(open.occurred_at).getTime();
+    // An unparseable timestamp is still evidence of an open, so it is kept
+    // rather than dropped -- keyed on the raw string, because every NaN is
+    // the same value to a Set and distinct bad rows would collapse into one.
+    minutes.add(Number.isFinite(at) ? Math.floor(at / 60_000) : open.occurred_at);
+  }
+  return minutes.size;
 }
 
 // What the customer is told. Every state here is something we actually
