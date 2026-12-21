@@ -14,11 +14,36 @@ exactly as they do today.
 |---|---|
 | **Type** | `CNAME` |
 | **Name / Host** | `track` |
-| **Value / Points to / Target** | `links2.resend-dns.com` |
-| **TTL** | Leave as the default (or 3600) |
+| **Value / Points to / Target** | `links2.resend-dns.com.` |
+| **TTL** | 1 min is fine (same as the existing records) |
 | **Proxy / CDN** | Off, if your panel offers it |
 
 That is the whole change. One record.
+
+### The trailing dot matters in this panel
+
+Every CNAME already in this zone ends with a dot:
+
+```
+rp.postal.businessidentity.llc.
+key1.dkimroot.purelymail.com.
+fde0ef7fadcab1bb.vercel-dns-017.com.
+```
+
+So this panel expects the full address with the dot on the end, and the
+new record should match:
+
+```
+links2.resend-dns.com.
+```
+
+**If you leave the dot off**, a panel like this one usually treats the
+value as a name inside your own domain and quietly saves
+`links2.resend-dns.com.billfixr.com`, which points nowhere. If it
+refuses to save at all, the missing dot is the first thing to try.
+
+(An earlier version of this note said not to use a trailing dot. That was
+wrong for this panel — please use the dot, matching the records above.)
 
 ### If the Name field looks wrong
 
@@ -28,12 +53,37 @@ some want the whole thing:
 - `track`
 - `track.billfixr.com`
 
-Both mean the same address. Use whichever form your panel already uses
-for the existing records — if the other records show short names like
-`send`, use `track`.
+Both mean the same address. The existing records in this panel use short
+names, so **`track`** is the one to use here. The finished address must
+be exactly `track.billfixr.com`.
 
-**Please do not add a trailing dot or the word `www`.** The finished
-address must be exactly `track.billfixr.com`.
+### "But that address already works"
+
+It looks like it does. Right now:
+
+```
+track.billfixr.com  ->  66.223.49.89
+```
+
+That is **not** a real record. This zone has a wildcard `*` entry that
+answers for every name nobody has defined, so made-up names answer too:
+
+```
+anything-at-all.billfixr.com  ->  66.223.49.89
+```
+
+So "it already resolves" is not a reason to skip this record. A real
+CNAME always wins over the wildcard, so adding it takes effect
+immediately — but it also means a plain lookup cannot tell you whether it
+worked. Check the record type specifically:
+
+```
+nslookup -type=CNAME track.billfixr.com 8.8.8.8
+```
+
+Right answer: `track.billfixr.com canonical name = links2.resend-dns.com`.
+If you still get an IP address and no "canonical name" line, the record
+has not saved.
 
 ## Please do not change anything else
 
@@ -46,16 +96,11 @@ of these are edited or removed, our email stops working:
 
 Leave all three exactly as they are.
 
-## A warning about checking your work
+## How we confirm it
 
-This zone has a **wildcard `*` A record**. Because of it,
-`track.billfixr.com` will appear to work whether or not you added the
-record correctly — a lookup will return an answer either way. So please
-**do not use a DNS lookup to confirm it**; it will mislead you.
-
-We check it from our email provider's side instead, which reads the
-record directly. Just tell us when you have added it and we will confirm
-within a few minutes.
+We check it from our email provider's side, which reads the record
+directly rather than through a lookup. Just tell us when you have added
+it and we will confirm within a few minutes.
 
 ## What happens next
 
