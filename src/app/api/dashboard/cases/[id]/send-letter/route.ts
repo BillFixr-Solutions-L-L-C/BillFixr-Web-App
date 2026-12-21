@@ -4,6 +4,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { sendEmail } from "@/lib/email";
 import { escapeHtml } from "@/lib/html";
 import { letterToHtml } from "@/lib/letterFormat";
+import { openPixelUrl } from "@/lib/letterOpenPixel";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MAX_LETTER_LENGTH = 20000;
@@ -82,6 +83,15 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   }
 
   const senderName = profile?.name ?? "a BillFixr customer";
+
+  // Open tracking is served from BillFixr's own domain rather than Resend's
+  // tracking subdomain, which needs a DNS record in a zone BillFixr does not
+  // control. Null when there is no key to sign the URL with, in which case
+  // the letter goes out with no pixel rather than an unverifiable one.
+  const pixelUrl = openPixelUrl(id);
+  const pixel = pixelUrl
+    ? `<img src="${escapeHtml(pixelUrl)}" width="1" height="1" alt="" style="display:block;width:1px;height:1px;border:0" />`
+    : "";
   let sent: { id?: string } | null = null;
   try {
     sent = await sendEmail({
@@ -92,7 +102,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         letter,
       )}<p style="margin-top:24px;font-size:12px;color:#666">Sent on behalf of ${escapeHtml(
         senderName,
-      )} through BillFixr. Reply directly to this email to respond.</p></div>`,
+      )} through BillFixr. Reply directly to this email to respond.</p>${pixel}</div>`,
     });
   } catch (err) {
     // Roll the claim back so the customer can retry instead of being told
