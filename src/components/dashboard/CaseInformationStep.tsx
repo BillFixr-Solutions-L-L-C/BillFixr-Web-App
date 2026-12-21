@@ -4,8 +4,8 @@ import { useEffect, useState } from "react";
 import {
   describeMissing,
   isBlankOrNil,
+  isNilSentinel,
   missingRequiredInformation,
-  NIL_VALUE,
   REQUIRED_LABELS,
 } from "@/lib/requiredInformation";
 import { useT } from "@/lib/i18n/client";
@@ -19,8 +19,13 @@ const READING_STAGES: readonly ProgressStage[] = [
 ];
 
 // Editable fields on the step. Anything printed on the bill is filled in by
-// /extract; anything not found on the document is visually marked "NIL" so
-// the user never sees a silently blank form.
+// /extract; anything it could not find is left empty and the box says so in
+// its placeholder, so the user never faces a silently blank form.
+//
+// /extract reports a field it could not find as the literal string "NIL".
+// That sentinel stops here: it is never written into the form's state, because
+// a customer reading "NIL" in the Hospital Address box reads it as a value --
+// reported on 2026-12-21. The box is empty and the placeholder explains why.
 const FROM_BILL = [
   "clientName",
   "address",
@@ -41,6 +46,15 @@ const FROM_BILL = [
 // new bundle can be answered by the old route, and dropping the stage
 // would turn that into the blank form this whole chain of fixes is about.
 const RETRYABLE = new Set(["engine_busy", "engine_waking", "extract_timeout"]);
+
+// Shown in a box the reader could not fill. A placeholder, not a value: it is
+// grey, it does not survive a click into the field, and it is never saved.
+const NOT_ON_BILL = "Not found on your bill \u2014 please add it";
+
+// The two email fields are a different case: they are not printed on bills at
+// all, so "not found on your bill" would be true and useless. These are what
+// the Search by AI button is for.
+const SEARCH_OR_TYPE = "Search by AI, or type it in";
 
 function SparkIcon() {
   return (
@@ -127,6 +141,14 @@ const HOSPITAL: Field[] = [
   { key: "billingPhone", label: REQUIRED_LABELS.billingPhone, required: true },
 ];
 
+function placeholderFor(
+  field: Field,
+  notOnBill: ReadonlySet<keyof CaseInformation>,
+): string | undefined {
+  if (!notOnBill.has(field.key)) return undefined;
+  return field.searchable ? SEARCH_OR_TYPE : NOT_ON_BILL;
+}
+
 function Section({
   title,
   fields,
@@ -139,6 +161,7 @@ function Section({
   onSearch,
   searchingKey,
   notFound,
+  notOnBill,
   canSearch,
 }: {
   title: string;
@@ -154,6 +177,9 @@ function Section({
   // Fields whose lookup came back without an email. Asked for on
   // 2026-11-25: say so, and say they can fill it in themselves.
   notFound: ReadonlySet<keyof CaseInformation>;
+  // Boxes the reader came back empty-handed on, which get the explanatory
+  // placeholder. Separate from notFound, which is about an email lookup.
+  notOnBill: ReadonlySet<keyof CaseInformation>;
   // Whether the lookup has enough to go on. One hospital name covers
   // facilities in different towns -- Matthew Walker is in both Nashville
   // and Smyrna -- so without an address the search picks the wrong one and
@@ -177,9 +203,7 @@ function Section({
                 rows={3}
                 value={values[f.key]}
                 readOnly={!editing || f.readOnly}
-                onFocus={() => {
-                  if (editing && !f.readOnly && isBlankOrNil(values[f.key])) onChange(f.key, "");
-                }}
+                placeholder={placeholderFor(f, notOnBill)}
                 onChange={(e) => onChange(f.key, e.target.value)}
                 className="mt-1 w-full rounded-xl border border-primary-200 px-4 py-2.5 text-sm text-primary-800 read-only:bg-gray-50 read-only:text-gray-500 focus:border-primary-400 focus:outline-none"
               />
@@ -192,9 +216,7 @@ function Section({
                   type="text"
                   value={values[f.key]}
                   readOnly={!editing || f.readOnly}
-                  onFocus={() => {
-                    if (editing && !f.readOnly && isBlankOrNil(values[f.key])) onChange(f.key, "");
-                  }}
+                  placeholder={placeholderFor(f, notOnBill)}
                   onChange={(e) => onChange(f.key, e.target.value)}
                   className="w-full min-w-0 rounded-xl border border-primary-200 px-4 py-2.5 text-sm text-primary-800 read-only:bg-gray-50 read-only:text-gray-500 focus:border-primary-400 focus:outline-none"
                 />
@@ -263,7 +285,20 @@ export default function CaseInformationStep({
   onContinue: (saved?: CaseInformation) => void;
 }) {
   const t = useT();
-  const [values, setValues] = useState(initial);
+  // The sentinel is stripped on the way in as well as on the way out: a bill
+  // saved before this fix, or one patched by anything other than the
+  // information route, can still carry a literal "NIL" in the database.
+  const [values, setValues] = useState<CaseInformation>(() =>
+    Object.fromEntries(
+      Object.entries(initial).map(([k, v]) => [k, isNilSentinel(v) ? "" : v]),
+    ) as CaseInformation,
+  );
+  // Boxes the reader could not fill, which show NOT_ON_BILL as a placeholder.
+  // Seeded from a stored sentinel so a returning customer still sees why the
+  // box is empty; the reader adds to it below.
+  const [notOnBill, setNotOnBill] = useState<ReadonlySet<keyof CaseInformation>>(
+    () => new Set(FROM_BILL.filter((key) => isNilSentinel(initial[key]))),
+  );
   const [editing, setEditing] = useState<"personal" | "hospital" | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -351,18 +386,31 @@ export default function CaseInformationStep({
         return;
       }
       const fields = body.fields;
+      const unread = new Set<keyof CaseInformation>();
       setValues((v) => {
         const next = { ...v };
         for (const key of FROM_BILL) {
           if (!isBlankOrNil(next[key])) continue;
           const raw = String(fields[key] ?? "").trim();
-          next[key] = !isBlankOrNil(raw) ? raw : NIL_VALUE;
+          // isBlankOrNil, not isNilSentinel: the reader can answer with "NIL",
+          // with an empty string, or with nothing at all, and all three mean
+          // the same thing to the person looking at the box.
+          if (isBlankOrNil(raw)) unread.add(key);
+          else next[key] = raw;
+        }
+        return next;
+      });
+      setNotOnBill((current) => {
+        const next = new Set(current);
+        for (const key of FROM_BILL) {
+          if (unread.has(key)) next.add(key);
+          else next.delete(key);
         }
         return next;
       });
       if (body.hospitalDetailsFound === false) {
         setReadError(
-          "We couldn't find the hospital details on this bill (marked NIL) — click Edit to enter them or try reading again.",
+          "We couldn't find the hospital details on this bill — click Edit to enter them or try reading again.",
         );
       } else {
         setReadError(null);
@@ -583,6 +631,7 @@ export default function CaseInformationStep({
         onSearch={searchByAi}
         searchingKey={searching}
         notFound={notFound}
+        notOnBill={notOnBill}
         canSearch={!isBlankOrNil(values.hospitalAddress)}
       />
 
@@ -600,6 +649,7 @@ export default function CaseInformationStep({
         onSearch={searchByAi}
         searchingKey={searching}
         notFound={notFound}
+        notOnBill={notOnBill}
         canSearch={!isBlankOrNil(values.hospitalAddress)}
       />
 

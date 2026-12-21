@@ -99,13 +99,23 @@ describe("CaseInformationStep", () => {
     expect(screen.getByLabelText(/^Client Name/)).toHaveValue("AI Patient");
   });
 
-  it("marks the two unprinted email fields as NIL until the lookup or customer fills them", async () => {
+  it("leaves the two unprinted email fields empty, explained by a placeholder, not the word NIL", async () => {
     mockFetch({ extract: BILL_READ });
     renderStep();
 
     await waitFor(() => expect(screen.getByLabelText(/^Hospital Name/)).toHaveValue("Riverside General"));
-    expect(screen.getByLabelText(/^Billing Department Email/)).toHaveValue("NIL");
-    expect(screen.getByLabelText(/^Hospital Support Email/)).toHaveValue("NIL");
+    const billing = screen.getByLabelText(/^Billing Department Email/);
+    const support = screen.getByLabelText(/^Hospital Support Email/);
+    expect(billing).toHaveValue("");
+    expect(support).toHaveValue("");
+    // The sentinel /extract sends must never reach the box: a customer reads
+    // "NIL" sitting in a field as a value, which is what this whole change is
+    // about. The explanation belongs in the placeholder.
+    // An email is never printed on a bill, so these two say what to do about
+    // it rather than reporting that the reader did not find one.
+    expect(billing).toHaveAttribute("placeholder", expect.stringMatching(/Search by AI/i));
+    expect(support).toHaveAttribute("placeholder", expect.stringMatching(/Search by AI/i));
+    expect(document.body.textContent).not.toMatch(/\bNIL\b/);
   });
 
   it("never overwrites a value the customer already has when reading the bill", async () => {
@@ -379,8 +389,8 @@ describe("CaseInformationStep", () => {
     await waitFor(() => expect(screen.queryByText(/Searching/i)).not.toBeInTheDocument());
     expect(screen.queryByText(/No match for that hospital/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/doesn't publish a billing email/i)).not.toBeInTheDocument();
-    // The box stays marked NIL until they type an email in.
-    expect(screen.getByLabelText(/^Billing Department Email/)).toHaveValue("NIL");
+    // The box stays empty until they type an email in -- empty, not "NIL".
+    expect(screen.getByLabelText(/^Billing Department Email/)).toHaveValue("");
   });
 
   it("still lets them type it in when the lookup isn't available", async () => {
@@ -475,7 +485,7 @@ describe("CaseInformationStep", () => {
     expect(JSON.parse(retryCall[1].body)).toEqual({ force: true });
   });
 
-  it("fills missing hospital fields with NIL and shows retry notice when hospitalDetailsFound is false", async () => {
+  it("leaves unread hospital fields empty and shows the retry notice when hospitalDetailsFound is false", async () => {
     mockFetch({
       extract: {
         ok: true,
@@ -497,15 +507,37 @@ describe("CaseInformationStep", () => {
     });
     renderStep();
 
-    expect(await screen.findByRole("status")).toHaveTextContent(/marked NIL/i);
-    expect(screen.getByLabelText(/^Hospital Name/)).toHaveValue("NIL");
-    expect(screen.getByLabelText(/^Hospital Address/)).toHaveValue("NIL");
-    expect(screen.getByLabelText(/^Billing Phone Number/)).toHaveValue("NIL");
-    // Search by AI stays disabled when address is NIL
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      /couldn't find the hospital details on this bill/i,
+    );
+    expect(screen.getByLabelText(/^Hospital Name/)).toHaveValue("");
+    expect(screen.getByLabelText(/^Hospital Address/)).toHaveValue("");
+    expect(screen.getByLabelText(/^Billing Phone Number/)).toHaveValue("");
+    expect(screen.getByLabelText(/^Hospital Address/)).toHaveAttribute(
+      "placeholder",
+      expect.stringMatching(/Not found on your bill/i),
+    );
+    // Not one "NIL" anywhere on the page -- not in a box, not in the notice.
+    expect(document.body.textContent).not.toMatch(/\bNIL\b/);
+    // Search by AI stays disabled while the address is empty
     expect(screen.getAllByRole("button", { name: /Search by AI/ })[0]).toBeDisabled();
   });
 
-  it("strips NIL placeholders when saving so untouched NIL email fields never block saving", async () => {
+  it("strips a NIL stored on the bill row before it reaches a box", async () => {
+    // A bill saved before this fix, or patched by anything other than the
+    // information route, can still carry the literal string in the database.
+    mockFetch({ extract: { ok: false, body: { error: "unavailable" } } });
+    renderStep({ ...BLANK, hospitalName: "NIL", hospitalAddress: "nil" });
+
+    await waitFor(() => expect(screen.getByLabelText(/^Hospital Name/)).toHaveValue(""));
+    expect(screen.getByLabelText(/^Hospital Address/)).toHaveValue("");
+    expect(screen.getByLabelText(/^Hospital Name/)).toHaveAttribute(
+      "placeholder",
+      expect.stringMatching(/Not found on your bill/i),
+    );
+  });
+
+  it("saves unread fields as empty strings, never as the NIL sentinel", async () => {
     mockFetch({ extract: BILL_READ });
     const user = userEvent.setup();
     renderStep();
