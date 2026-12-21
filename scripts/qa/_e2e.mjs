@@ -154,17 +154,22 @@ try {
   step("PREFILLED BY THE ENGINE", JSON.stringify(prefill));
 
   // --- fill what is still required ---------------------------------------
+  // The extractor reports a field it could not find as the literal string
+  // "NIL", which is truthy -- so `prefill.x || fallback` kept "NIL" and the
+  // form refused to continue ("Add Hospital Address and Billing Phone
+  // Number before scanning this bill"). Treat it as absent.
+  const given = (v) => (typeof v === "string" && v.trim() && v.trim().toUpperCase() !== "NIL" ? v : "");
   const typed = {
-    clientName: prefill.clientName || "Jordan Taylor",
-    address: prefill.address || "41 Market Street, Burlington, VT 05401",
+    clientName: given(prefill.clientName) || "Jordan Taylor",
+    address: given(prefill.address) || "41 Market Street, Burlington, VT 05401",
     clientHospitalNumber: "QA-E2E-001",
-    hospitalName: prefill.hospitalName || "North Valley Hospital",
+    hospitalName: given(prefill.hospitalName) || "North Valley Hospital",
     // Always the sink, whatever the bill said: this is where the dispute
     // letter goes.
     billingManagerEmail: SINK,
-    hospitalAddress: prefill.hospitalAddress || "1 Hospital Way, Burlington, VT 05401",
+    hospitalAddress: given(prefill.hospitalAddress) || "1 Hospital Way, Burlington, VT 05401",
     supportEmail: SINK,
-    billingPhone: prefill.billingPhone || "802-555-0100",
+    billingPhone: given(prefill.billingPhone) || "802-555-0100",
   };
   // Every box is read-only until its section is put into edit mode --
   // readOnly={!editing || f.readOnly} -- and there is one Edit button per
