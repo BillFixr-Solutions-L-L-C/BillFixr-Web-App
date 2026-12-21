@@ -104,6 +104,65 @@ describe("POST /api/dashboard/cases/[id]/send-letter", () => {
     expect(call.html).toContain("<strong>bold</strong>");
   });
 
+  it("embeds the open pixel, served from our own domain", async () => {
+    // Resend's pixel needs a CNAME on track.billfixr.com, which the
+    // registrar's panel has refused. This one needs no DNS at all.
+    process.env.LETTER_TRACKING_SECRET = "send-letter-test-secret";
+    const uuid = "11111111-1111-1111-1111-111111111111";
+    happyPath();
+    serverMock.reset();
+    adminMock.reset();
+    serverMock.getUser.mockResolvedValue({ data: { user: USER } });
+    serverMock.queueResult("cases", { data: { ...OWN_CASE, id: uuid }, error: null });
+    serverMock.queueResult("payment_records", { data: { id: "pay-1" }, error: null });
+    serverMock.queueResult("profiles", { data: { name: "Jane", email: "jane@example.com" }, error: null });
+    adminMock.queueResult("cases", { data: [{ id: uuid }], error: null });
+
+    await POST(makeRequest({ providerEmail: "billing@hospital.org" }), {
+      params: Promise.resolve({ id: uuid }),
+    });
+
+    const { html } = sendEmail.mock.calls[0][0];
+    expect(html).toContain(`https://www.billfixr.com/api/track/open/${uuid}.`);
+    expect(html).toContain('width="1" height="1"');
+    // www, not the apex: the apex 308s to www and an image that is not
+    // followed through a redirect records nothing.
+    expect(html).not.toContain("https://billfixr.com/api/track");
+    delete process.env.LETTER_TRACKING_SECRET;
+  });
+
+  it("omits the pixel when the case id is not one the verifier would accept", async () => {
+    // The pixel route only trusts a uuid, so a token built from anything
+    // else is a pixel that can never record an open. Better none at all.
+    process.env.LETTER_TRACKING_SECRET = "send-letter-test-secret";
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    happyPath();
+
+    await POST(makeRequest({ providerEmail: "billing@hospital.org" }), { params });
+
+    const { html } = sendEmail.mock.calls[0][0];
+    expect(html).not.toContain("/api/track/open/");
+    delete process.env.LETTER_TRACKING_SECRET;
+  });
+
+  it("sends the letter without a pixel rather than an unverifiable one", async () => {
+    // No signing key: a pixel whose token cannot be verified would only
+    // ever log a rejection, so the letter is better off without it.
+    const savedKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    delete process.env.LETTER_TRACKING_SECRET;
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    happyPath();
+
+    const res = await POST(makeRequest({ providerEmail: "billing@hospital.org" }), { params });
+
+    expect(res.status).toBe(200);
+    const { html } = sendEmail.mock.calls[0][0];
+    expect(html).not.toContain("/api/track/open/");
+    expect(html).toContain("Please");
+    if (savedKey !== undefined) process.env.SUPABASE_SERVICE_ROLE_KEY = savedKey;
+  });
+
   it("stores the Resend message id so a tracking event can be matched to the case", async () => {
     happyPath();
     adminMock.queueResult("cases", { data: null, error: null });
