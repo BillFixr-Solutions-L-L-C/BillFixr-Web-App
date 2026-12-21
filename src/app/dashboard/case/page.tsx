@@ -427,6 +427,14 @@ export default function ActiveCasePage() {
   // Figma labels this "ADJUSTED BILL"; the stored type is new_bill.
   const adjustedBillDoc = docRows.find((d) => d.label === "New Bill" && d.available) ?? null;
 
+  // The corrected bill arrives two ways: uploaded by staff as a case
+  // document, or sent to the engine by the provider. Only the first used
+  // to reach this screen, so a case whose bill the engine was holding
+  // showed no way forward at all -- not the comparison, not the fee, not
+  // a download.
+  const correctedBillReady = Boolean(negotiation?.revised_bill_available);
+  const correctedBillPaid = Boolean(negotiation?.completion_paid);
+
   // The only way back to the case list from any non-list view — none of
   // them had one before, including mid-payment, so a user who clicked
   // into a case could only leave via the sidebar (which remounts this
@@ -626,14 +634,30 @@ export default function ActiveCasePage() {
           <div className="rounded-2xl bg-white p-6 shadow-sm">
             <div className="flex items-center justify-between">
               <p className="text-sm font-bold uppercase tracking-wide text-primary-700">{t("case.adjustedBill")}</p>
-              <button
-                type="button"
-                disabled
-                title={t("case.availableAfterPayment")}
-                className="cursor-not-allowed rounded-full border border-gray-200 px-4 py-2 text-xs font-semibold text-gray-400"
-              >
-                ⬇ Download as PDF
-              </button>
+              {/* A real download once it has been paid for. The engine
+                  releases the file at that point and this button was
+                  still disabled, so the thing the customer had just
+                  bought stayed out of reach on the screen they bought it
+                  from. */}
+              {correctedBillPaid && selectedCaseId ? (
+                <a
+                  href={`/api/dashboard/cases/${selectedCaseId}/revised-bill/pdf`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="rounded-full border border-primary-600 px-4 py-2 text-xs font-semibold text-primary-700"
+                >
+                  ⬇ Download as PDF
+                </a>
+              ) : (
+                <button
+                  type="button"
+                  disabled
+                  title={t("case.availableAfterPayment")}
+                  className="cursor-not-allowed rounded-full border border-gray-200 px-4 py-2 text-xs font-semibold text-gray-400"
+                >
+                  ⬇ Download as PDF
+                </button>
+              )}
             </div>
             {/* Blurred until the fee is paid: the adjusted bill is the
                 thing being bought, so it is shown enough to see it exists
@@ -831,16 +855,34 @@ export default function ActiveCasePage() {
             </ul>
           )}
 
-          {negotiation.revised_bill_available && selectedCaseId && (
-            <a
-              href={`/api/dashboard/cases/${selectedCaseId}/revised-bill/pdf`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="mt-4 inline-block rounded-full bg-primary-600 px-5 py-2 text-sm font-semibold text-white hover:bg-primary-700"
-            >
-              {t("case.viewCorrected")}
-            </a>
-          )}
+          {/* The corrected bill, once it is really here.
+              
+              Until now this was a bare link to the PDF, and the engine
+              holds that file behind the completion fee -- so a customer
+              told their bill was ready clicked it and got a 402 with
+              nowhere to go. The bill is what they are buying, so the
+              control has to lead to the payment, and only become a
+              download once the fee is paid. */}
+          {negotiation.revised_bill_available &&
+            selectedCaseId &&
+            (negotiation.completion_paid ? (
+              <a
+                href={`/api/dashboard/cases/${selectedCaseId}/revised-bill/pdf`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="mt-4 inline-block rounded-full bg-primary-600 px-5 py-2 text-sm font-semibold text-white hover:bg-primary-700"
+              >
+                {t("case.viewCorrected")}
+              </a>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setView("savings")}
+                className="mt-4 inline-block rounded-full bg-primary-600 px-5 py-2 text-sm font-semibold text-white hover:bg-primary-700"
+              >
+                {t("case.checkAndProceed")}
+              </button>
+            ))}
         </div>
       )}
 
@@ -999,7 +1041,7 @@ export default function ActiveCasePage() {
       {/* Figma 817:4455 puts this directly under Provider Response once the
           provider's adjusted bill has arrived. "Check and proceed" is what
           takes the customer to the bill comparison. */}
-      {adjustedBillDoc && (
+      {(adjustedBillDoc || correctedBillReady) && (
         <div className="mt-6 rounded-2xl bg-white p-6 shadow-sm">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <p className="text-sm font-semibold uppercase tracking-wide text-primary-700">{t("case.newBill")}</p>

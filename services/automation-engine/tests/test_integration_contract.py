@@ -44,7 +44,23 @@ def test_case_fee_rate_and_payment_references_are_kept():
     client.post(f"/api/negotiations/{neg_id}/accept", json={"accepted_amount": 149.99})
     client.post(
         f"/api/negotiations/{neg_id}/reply/upload",
-        data={"reply_type": "revised_bill", "reply_text": "Revised itemized bill attached."},
+        # A revised bill that actually carries the agreed figure.
+        #
+        # This fixture used to read "Revised itemized bill attached." --
+        # a sentence with no bill in it -- and the test passed, because
+        # the amount check only ran when a PDF was attached. So the one
+        # path where a customer is asked for money was the path with
+        # nothing verified, and the suite agreed with it. See
+        # test_a_promise_is_not_a_bill.py.
+        data={
+            "reply_type": "revised_bill",
+            "reply_text": (
+                "Revised itemized statement\n"
+                "Account #: ACC-INT-1\n"
+                "Adjustments applied as agreed.\n"
+                "Balance Due: $149.99\n"
+            ),
+        },
     )
     neg = client.get(f"/api/negotiations/{neg_id}").json()
     assert neg["status"] == "AWAITING_COMPLETION_FEE"

@@ -361,7 +361,49 @@ def add_client_notice(negotiation_id: str, subject: str, body: str) -> None:
 
 
 def looks_like_revised_bill(text: str, category: str) -> bool:
+    """Is this message ABOUT a revised bill? Not the same as carrying one."""
     return category == "ITEMIZED_BILL_PROVIDED" or bool(REVISED_BILL_PATTERN.search(text or ""))
+
+
+def revised_bill_has_arrived(
+    text: str,
+    category: str,
+    has_pdf: bool,
+    settled_amount: float,
+    expected_account: Optional[str] = None,
+) -> bool:
+    """Is the revised bill HERE, as opposed to promised?
+
+    These are not the same question and treating them as one charged a
+    customer for a document that did not exist (reported 2026-12-21). The
+    provider wrote "we will send the revised bill shortly"; that matched
+    REVISED_BILL_PATTERN -- which is satisfied by any sentence mentioning
+    a revised/updated/corrected/new bill, including our own letter quoted
+    back in a reply tail -- the case moved to AWAITING_COMPLETION_FEE, and
+    the client was asked to pay a share of a saving to unlock a "bill"
+    whose entire content was that promise.
+
+    A bill is a document, so the evidence has to be a document:
+
+      - a PDF attachment, which is the normal case; or
+      - a body that actually carries the figures, which `check_revised_bill`
+        already knows how to recognise.
+
+    Words alone are a promise. A promise leaves the case at
+    SETTLEMENT_AGREED, where the promise chase added in #82 asks for the
+    bill again after `promised_revised_bill_days` and, when those are
+    spent, hands it to an admin. That is exactly the flow Mr Adeniran
+    asked for: "if they accept then we move on till we receive the new
+    bill".
+    """
+    if has_pdf:
+        return True
+    if not looks_like_revised_bill(text, category):
+        return False
+    # No attachment, so the body has to be the bill. It is one if the
+    # agreed figure, or a zero balance, is actually printed in it.
+    check = check_revised_bill(text or "", settled_amount, expected_account=expected_account)
+    return bool(check["settled_amount_found"] or check["zero_balance_found"])
 
 
 def settle_and_request_revised_bill(neg: Dict[str, Any], accepted_amount: float) -> Dict[str, Any]:
@@ -923,14 +965,22 @@ async def process_revised_bill(
 ) -> Dict[str, Any]:
     """Reads the email and the PDF, checks the agreed amount, and only then asks the client to pay."""
     pdf_text = await read_pdf(pdf_bytes, filename) if pdf_bytes else ""
-    check = None
-    if pdf_bytes:
-        settled = float(neg.get("settled_amount") or neg.get("current_offer") or 0.0)
-        check = check_revised_bill(f"{email_text}\n{pdf_text}", settled, expected_account=neg.get("account_number"))
-        if not check["passed"]:
-            NegotiationRepository.update_fields(neg["id"], revised_bill_check_json=json.dumps(check))
-            request_bill_correction(neg, check)
-            return NegotiationRepository.get_negotiation(neg["id"])
+    # Checked whether or not there is an attachment.
+    #
+    # This used to run only `if pdf_bytes`, so a revised bill that arrived
+    # in the body of an email -- which is how plenty of billing offices
+    # send one -- reached the client with NOTHING verified: not the agreed
+    # figure, not the final balance, not even the account number. The one
+    # path where we ask a customer for money was the path with no check on
+    # it.
+    settled = float(neg.get("settled_amount") or neg.get("current_offer") or 0.0)
+    check = check_revised_bill(
+        f"{email_text}\n{pdf_text}", settled, expected_account=neg.get("account_number")
+    )
+    if not check["passed"]:
+        NegotiationRepository.update_fields(neg["id"], revised_bill_check_json=json.dumps(check))
+        request_bill_correction(neg, check)
+        return NegotiationRepository.get_negotiation(neg["id"])
     pdf_path = save_pdf(neg["id"], pdf_bytes) if pdf_bytes else None
     bill_text = "\n\n".join(part.strip() for part in (email_text, pdf_text) if part and part.strip())
     return receive_revised_bill(neg, bill_text, pdf_path, check)
@@ -1090,8 +1140,17 @@ Analyze this hospital response according to the JSON schema.
         new_status = status_map.get(cat, "IN_REVIEW")
         # After settlement, an itemized or revised bill is the hospital's revised bill.
         pdf = next((a for a in (attachments or []) if a["filename"].lower().endswith(".pdf")), None)
-        is_revised_bill = neg.get("status") == "SETTLEMENT_AGREED" and (
-            looks_like_revised_bill(hospital_message_text, cat) or pdf is not None
+        # The bill has to be HERE, not promised -- see
+        # revised_bill_has_arrived(). This used to accept a sentence
+        # mentioning a revised bill, so "we will send it shortly" moved
+        # the case to AWAITING_COMPLETION_FEE and billed the client for a
+        # document nobody had sent.
+        is_revised_bill = neg.get("status") == "SETTLEMENT_AGREED" and revised_bill_has_arrived(
+            hospital_message_text,
+            cat,
+            has_pdf=pdf is not None,
+            settled_amount=float(neg.get("settled_amount") or neg.get("current_offer") or 0.0),
+            expected_account=neg.get("account_number"),
         )
         if is_revised_bill:
             new_status = "AWAITING_COMPLETION_FEE"
