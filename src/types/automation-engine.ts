@@ -318,4 +318,9 @@ export type StartNegotiationInput = {
   commitmentPaymentRef: string;
   // The completion fee rate for this case, for example from the admin pricing settings.
   completionFeeRate?: number;
+  // The signed open-tracking pixel for this case. The engine stores it and
+  // puts it in every letter it sends, and cannot mint one of its own -- the
+  // signing key never leaves the web app. Null when there is nothing to
+  // sign with, which costs the case open tracking and nothing else.
+  openPixelUrl?: string | null;
 };

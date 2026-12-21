@@ -29,6 +29,7 @@ from typing import Dict, Any, Optional
 from engine.env import load_service_env
 
 from engine.config import ADVOCATE_EMAIL
+from engine.letter_open_pixel import pixel_html
 
 load_service_env(override=True)
 logger = logging.getLogger("billfixr.email")
@@ -372,6 +373,7 @@ class EmailDispatcher:
         patient_name: str = "",
         account_number: str = "",
         provider_name: str = "",
+        open_pixel_url: str = "",
     ) -> str:
         """
         Builds a high-impact, executive HTML email packet formatted specifically
@@ -498,6 +500,7 @@ class EmailDispatcher:
           <strong>NOTICE:</strong> This account is in dispute. Please pause collection activity and credit reporting while the dispute is reviewed.<br>
           Dispatched securely via <strong>BillFixr Patient Advocacy Engine</strong> &bull; Thread Tracking Ref: {tracking_code}
         </div>
+        {pixel_html(open_pixel_url)}
       </td>
     </tr>
   </table>
@@ -525,6 +528,9 @@ class EmailDispatcher:
         patient_name: str = "",
         account_number: str = "",
         provider_name: str = "",
+        # Signed by the web app and stored on the negotiation. Dropped
+        # silently if it is not one of ours -- see engine/letter_open_pixel.
+        open_pixel_url: str = "",
     ) -> Dict[str, Any]:
         """
         Dispatches dispute letter connecting both hospital contacts (Billing & Support/Advocacy)
@@ -606,6 +612,7 @@ class EmailDispatcher:
             patient_name=patient_name,
             account_number=account_number,
             provider_name=provider_name,
+            open_pixel_url=open_pixel_url,
         )
 
         receipt = {

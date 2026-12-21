@@ -158,12 +158,14 @@ describe("GET /api/track/open/[token]", () => {
     expect(upsertCalls()).toHaveLength(1);
   });
 
-  it("ignores a hit on a case whose letter has not been sent", async () => {
+  it("records an engine letter, which leaves no letter_sent_at behind", async () => {
+    // The automation engine sends on its own schedule and does not write
+    // letter_sent_at. Requiring it dropped every open on an engine letter.
     queueCase({ id: CASE_ID, letter_sent_at: null, letter_message_id: null });
 
     await call(validToken());
 
-    expect(upsertCalls()).toHaveLength(0);
+    expect(upsertCalls()).toHaveLength(1);
   });
 
   it("still serves the image when the case has been deleted", async () => {

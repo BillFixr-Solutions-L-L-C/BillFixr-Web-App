@@ -295,6 +295,7 @@ export async function startNegotiation(input: StartNegotiationInput): Promise<Au
       commitment_payment_ref: input.commitmentPaymentRef,
       completion_fee_rate: input.completionFeeRate,
       external_ref: input.caseId,
+      open_pixel_url: input.openPixelUrl ?? null,
     }),
   );
   return readJson(response, "start negotiation");

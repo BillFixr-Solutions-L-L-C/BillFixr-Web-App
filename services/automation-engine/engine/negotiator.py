@@ -451,6 +451,7 @@ Sincerely,
         in_reply_to=last_parent_id,
         references=thread_refs,
         tags=case_tags(neg.get("external_ref")),
+        open_pixel_url=neg.get("open_pixel_url") or "",
         # From the record, never scraped back out of the letter --
         # see _letterhead_value in engine/email_dispatcher.py.
         patient_name=neg.get("patient_name") or "",
@@ -582,6 +583,7 @@ def send_counter_offer(neg: Dict[str, Any], next_offer: float, their_offer: floa
         in_reply_to=last_parent_id,
         references=thread_refs,
         tags=case_tags(neg.get("external_ref")),
+        open_pixel_url=neg.get("open_pixel_url") or "",
         # From the record, never scraped back out of the letter --
         # see _letterhead_value in engine/email_dispatcher.py.
         patient_name=neg.get("patient_name") or "",
@@ -651,6 +653,7 @@ def send_dispute_rebuttal(neg: Dict[str, Any]) -> Dict[str, Any]:
         in_reply_to=last_parent_id,
         references=thread_refs,
         tags=case_tags(neg.get("external_ref")),
+        open_pixel_url=neg.get("open_pixel_url") or "",
         # From the record, never scraped back out of the letter --
         # see _letterhead_value in engine/email_dispatcher.py.
         patient_name=neg.get("patient_name") or "",
@@ -708,6 +711,7 @@ Sincerely,
         sender_email=ADVOCATE_EMAIL, include_legal_attachment=False,
         in_reply_to=last_parent_id, references=thread_refs,
         tags=case_tags(neg.get("external_ref")),
+        open_pixel_url=neg.get("open_pixel_url") or "",
         # From the record, never scraped back out of the letter --
         # see _letterhead_value in engine/email_dispatcher.py.
         patient_name=neg.get("patient_name") or "",
@@ -878,6 +882,7 @@ def send_promise_chase(neg: Dict[str, Any], kind: str, step: int) -> Dict[str, A
         in_reply_to=last_parent_id,
         references=thread_refs,
         tags=case_tags(neg.get("external_ref")),
+        open_pixel_url=neg.get("open_pixel_url") or "",
         # From the record, never scraped back out of the letter --
         # see _letterhead_value in engine/email_dispatcher.py.
         patient_name=neg.get("patient_name") or "",
