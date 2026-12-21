@@ -2,9 +2,10 @@
 
 Please add the single record below to the DNS zone for **billfixr.com**.
 
-It lets us see when a hospital opens one of the letters we send on a
-customer's behalf. Nothing else changes: no new mailbox is needed, no
-email address changes, and the addresses we already send from
+It is the tracking record our email provider asks for, and it is the
+last one outstanding — the domain currently shows as partly verified
+because of it. Nothing else changes: no new mailbox is needed, no email
+address changes, and the addresses we already send from
 (`notifications@billfixr.com` and `advocate@billfixr.com`) keep working
 exactly as they do today.
 
