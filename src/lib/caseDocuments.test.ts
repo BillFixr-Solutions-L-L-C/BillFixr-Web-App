@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { buildCaseDocumentRows, formatFileSize, isCaseDocumentType, opensInNewTab } from "./caseDocuments";
+import {
+  buildCaseDocumentRows,
+  dependsOnEngine,
+  formatFileSize,
+  isCaseDocumentType,
+  opensInNewTab,
+} from "./caseDocuments";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 function supabaseWithSignedUrls(): SupabaseClient {
@@ -503,5 +509,41 @@ describe("buildCaseDocumentRows — the provider's reply is a document too", () 
     expect(staff.find((r) => r.id === "provider-replies")!.sublabel).toBe("RE: Formal Billing Dispute");
     const customer = await buildCaseDocumentRows(supabaseWithSignedUrls(), { ...BASE, providerReplies: [reply] });
     expect(customer.find((r) => r.id === "provider-replies")!.sublabel).toBeNull();
+  });
+});
+
+describe("dependsOnEngine", () => {
+  const row = (over: Partial<Awaited<ReturnType<typeof buildCaseDocumentRows>>[number]>) => ({
+    id: "x",
+    label: "X",
+    status: "Sent" as const,
+    date: null,
+    sizeLabel: null,
+    previewUrl: null,
+    downloadUrl: null,
+    available: false,
+    ...over,
+  });
+
+  it("covers the greyed-out rows the engine alone can fill", () => {
+    expect(dependsOnEngine(row({ id: "pending-provider_response" }))).toBe(true);
+    expect(dependsOnEngine(row({ id: "pending-follow_up_letter" }))).toBe(true);
+    expect(dependsOnEngine(row({ id: "pending-new_bill" }))).toBe(true);
+  });
+
+  it("leaves out rows the case record answers for", () => {
+    // Whether a bill was uploaded, an analysis run or the appeal letter
+    // sent is all on the case itself, so an unreachable engine says
+    // nothing about them and they must keep their ordinary wording.
+    expect(dependsOnEngine(row({ id: "analysis" }))).toBe(false);
+    expect(dependsOnEngine(row({ id: "appeal-letter" }))).toBe(false);
+    expect(dependsOnEngine(row({ id: "original-bill" }))).toBe(false);
+  });
+
+  it("leaves out a row that is already filled", () => {
+    // A row with something in it is a fact we hold, whatever the engine
+    // is doing -- marking it unknown would withdraw a true statement.
+    expect(dependsOnEngine(row({ id: "pending-new_bill", available: true }))).toBe(false);
+    expect(dependsOnEngine(row({ id: "engine-msg-1", available: true }))).toBe(false);
   });
 });

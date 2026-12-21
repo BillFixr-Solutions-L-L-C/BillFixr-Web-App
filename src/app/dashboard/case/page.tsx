@@ -9,7 +9,7 @@ import WatermarkOverlay from "@/components/dashboard/WatermarkOverlay";
 import { createClient } from "@/lib/supabase/client";
 import { pollPaymentStatus } from "@/lib/pollPaymentStatus";
 import { getBillDocuments, type BillDocument } from "@/lib/billDocuments";
-import { buildCaseDocumentRows, opensInNewTab, type CaseDocumentRow } from "@/lib/caseDocuments";
+import { buildCaseDocumentRows, dependsOnEngine, opensInNewTab, type CaseDocumentRow } from "@/lib/caseDocuments";
 import { summarizeLetterEvents, describeLetterTracking, type LetterEvent } from "@/lib/letterTracking";
 import { stripQuotedTail } from "@/lib/quotedEmail";
 import { COMPLETED_STATUSES } from "@/lib/caseStatus";
@@ -228,6 +228,15 @@ export default function ActiveCasePage() {
   // Declared before the effect that reads it; the engine fetch that fills
   // it lives further down with the rest of the negotiation state.
   const [negotiation, setNegotiation] = useState<AutomationNegotiation | null>(null);
+  // Why there is no negotiation on screen, which is not the same question
+  // as whether there is one. "none" means this case has not started one, or
+  // has one and we read it; "unreachable" means we asked and could not get
+  // an answer. The rows below say different things in those two cases --
+  // see case.cantCheckNow.
+  const [engineReach, setEngineReach] = useState<"ok" | "none" | "unreachable">("none");
+  // Bumped by the "Try again" button on the unreachable notice, which is
+  // the only thing a customer can usefully do about it.
+  const [engineAttempt, setEngineAttempt] = useState(0);
   useEffect(() => {
     const supabase = createClient();
     let cancelled = false;
@@ -377,15 +386,25 @@ export default function ActiveCasePage() {
     let cancelled = false;
     (async () => {
       if (!selectedCase?.negotiation_id) {
-        if (!cancelled) setNegotiation(null);
+        if (!cancelled) {
+          setNegotiation(null);
+          setEngineReach("none");
+        }
         return;
       }
-      const res = await fetch(`/api/dashboard/cases/${selectedCase.id}/negotiation`);
+      const res = await fetch(`/api/dashboard/cases/${selectedCase.id}/negotiation`).catch(() => null);
       if (cancelled) return;
       // A failure here means we cannot say where the case stands, so the
-      // page shows nothing rather than a stale or invented status.
-      const fetched = res.ok ? ((await res.json()) as AutomationNegotiation) : null;
+      // page shows nothing rather than a stale or invented status -- and
+      // now says that it cannot say, rather than letting every row that
+      // depends on this answer read as a finished "Not yet available".
+      //
+      // A 404 is not a failure: it means this case has no negotiation, which
+      // is a real answer. Anything else (502/503 from the route when the
+      // engine is down, or no response at all) is us being unable to ask.
+      const fetched = res?.ok ? ((await res.json()) as AutomationNegotiation) : null;
       setNegotiation(fetched);
+      setEngineReach(res?.ok ? "ok" : res?.status === 404 ? "none" : "unreachable");
 
       // That request also reconciles cases.status server-side, so the row
       // we loaded can already be out of date. Reflecting it here saves a
@@ -401,7 +420,9 @@ export default function ActiveCasePage() {
     return () => {
       cancelled = true;
     };
-  }, [selectedCase]);
+  }, [selectedCase, engineAttempt]);
+
+  const engineUnreachable = engineReach === "unreachable";
 
   const negotiationStatus = negotiation ? describeNegotiationStatus(negotiation.status, writeLanguage) : null;
   const negotiationSavings = negotiation ? agreedSavings(negotiation) : null;
@@ -920,6 +941,21 @@ export default function ActiveCasePage() {
 
       <div className="grid gap-6 lg:grid-cols-[1fr_auto]">
         <div className="rounded-2xl bg-white p-6 shadow-sm">
+          {engineUnreachable && (
+            <div
+              role="status"
+              className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-sm text-amber-800"
+            >
+              <span>{t("case.engineUnreachable")}</span>
+              <button
+                type="button"
+                onClick={() => setEngineAttempt((n) => n + 1)}
+                className="rounded-full border border-amber-400 bg-white px-3.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+              >
+                {t("dash.tryAgain")}
+              </button>
+            </div>
+          )}
           {rowsToShow.map((doc) => (
             <div
               key={doc.id}
@@ -932,7 +968,11 @@ export default function ActiveCasePage() {
                     {doc.label}
                   </p>
                   <p className="text-xs text-gray-400">
-                    {doc.available ? doc.status : t("case.notYetAvailable")}
+                    {doc.available
+                      ? doc.status
+                      : engineUnreachable && dependsOnEngine(doc)
+                        ? t("case.cantCheckNow")
+                        : t("case.notYetAvailable")}
                     {doc.sizeLabel ? ` · ${doc.sizeLabel}` : ""}
                     {doc.date
                       ? ` · ${new Date(doc.date).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}`
@@ -993,7 +1033,13 @@ export default function ActiveCasePage() {
                   )}
                 </div>
               ) : (
-                <span className="text-sm text-gray-400">{doc.available ? "—" : "Pending"}</span>
+                <span className="text-sm text-gray-400">
+                  {doc.available
+                    ? "—"
+                    : engineUnreachable && dependsOnEngine(doc)
+                      ? t("case.statusUnknown")
+                      : t("case.pending")}
+                </span>
               )}
             </div>
           ))}
