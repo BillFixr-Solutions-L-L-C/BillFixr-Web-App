@@ -126,22 +126,50 @@ export default async function DocumentAnalysisPage({ params }: { params: Promise
   // Never for staff. Re-scan spends the customer's allowance and Proceed
   // writes to their provider; both are the customer's to press, on their
   // own case.
-  const atDecisionPoint =
-    !viewingAsStaff && Boolean(caseRow) && !caseRow!.letter_sent_at && !caseRow!.negotiation_id;
+  //
+  // A case is under way once it has a negotiation or a letter already
+  // sent. Both this and the appeal letter below are derived from that one
+  // flag rather than spelling the condition out twice: they are the same
+  // question -- has the customer committed this case yet -- and two copies
+  // of it are how the controls and the letter drifted apart in the first
+  // place.
+  const underWay = Boolean(caseRow?.negotiation_id || caseRow?.letter_sent_at);
+  const atDecisionPoint = !viewingAsStaff && Boolean(caseRow) && !underWay;
 
   // Documents stay watermarked until the case is completed.
   const inProgress = Boolean(caseRow) && !isCaseCompleted(caseRow!.status);
 
-  const appealLetter = caseRow
-    ? {
-        caseId: caseRow.id,
-        text: caseRow.appeal_letter_text,
-        providerEmail: caseRow.provider_email ?? bill.provider_email ?? null,
-        sentAt: caseRow.letter_sent_at,
-        watermark: inProgress ? "BillFixr" : null,
-        canGenerate: analyzed && !viewingAsStaff && !caseRow.letter_sent_at,
-      }
-    : null;
+  // The appeal letter belongs to a case that is already under way.
+  //
+  // Keying this off caseRow alone put a readable, clickable "Appeal
+  // Letter" panel -- and a button offering to draft one -- on the analysis
+  // of a bill the customer had neither re-scanned nor pressed Proceed on
+  // (reported 2026-12-21). Proceed is what produces the letter: the engine
+  // drafts it, sends it, stamps letter_sent_at and reads the text back
+  // onto the case (see startNegotiation). Before that there is no letter
+  // any provider has seen and none the customer has agreed to send, so
+  // showing one here offers a draft that is not the version that goes out
+  // -- the same reason the Active Case row is gated on letter_sent_at
+  // rather than on the text alone (see buildCaseDocumentRows).
+  //
+  // Staff are exempt: they read the letter on cases they do not decide,
+  // and both the re-scan and Proceed controls are already hidden for them.
+  const appealLetter =
+    caseRow && (underWay || viewingAsStaff)
+      ? {
+          caseId: caseRow.id,
+          text: caseRow.appeal_letter_text,
+          providerEmail: caseRow.provider_email ?? bill.provider_email ?? null,
+          sentAt: caseRow.letter_sent_at,
+          watermark: inProgress ? "BillFixr" : null,
+          // Generation is Proceed's job now, so there is nothing left for a
+          // customer to generate by the time they can see this card. Kept
+          // as an expression rather than a bare false so that a case which
+          // somehow reaches here with a negotiation but no sent letter
+          // still does not offer to draft a second one over the engine's.
+          canGenerate: analyzed && !viewingAsStaff && !underWay,
+        }
+      : null;
 
   return (
     <DocumentAnalysisClient

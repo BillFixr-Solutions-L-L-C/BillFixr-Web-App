@@ -54,6 +54,13 @@ const CASE = {
   rescan_count: 0,
 };
 
+// props is Record<string, unknown>, so reading fields off the captured
+// appeal letter needs a shape. Only the fields these tests assert on.
+type CapturedAppealLetter = { text: string | null; sentAt: string | null; canGenerate: boolean };
+function appealLetterOf(captured: Record<string, unknown>): CapturedAppealLetter | null {
+  return (captured.appealLetter ?? null) as CapturedAppealLetter | null;
+}
+
 async function renderPage() {
   props = {};
   render(await DocumentAnalysisPage({ params: Promise.resolve({ id: "bill-1" }) }));
@@ -102,6 +109,68 @@ describe("the analysis page's actions", () => {
     expect((await renderPage()).atDecisionPoint).toBe(false);
   });
 
+});
+
+// Reported 2026-12-21: "The Appeal letter should not be attached to the
+// analysis where they haven't rescan even clicked on proceed ... it is
+// when I proceed the Appeal letter be generated and will be on the flow
+// where client can click, to view it or download it."
+describe("the appeal letter on the analysis page", () => {
+  it("is absent before the customer has proceeded", async () => {
+    // The AI writes a draft as soon as the bill is analysed. That draft is
+    // still editable and no provider has seen it, so offering it here
+    // shows a version that is not the one that goes out.
+    mock.queueResult("bills", { data: BILL, error: null });
+    mock.queueResult("cases", { data: { ...CASE, appeal_letter_text: "Dear Billing Department" }, error: null });
+
+    expect((await renderPage()).appealLetter).toBeNull();
+  });
+
+  it("appears once Proceed has started the negotiation", async () => {
+    mock.queueResult("bills", { data: BILL, error: null });
+    mock.queueResult("cases", {
+      data: { ...CASE, negotiation_id: "neg-1", appeal_letter_text: "Dear Billing Department" },
+      error: null,
+    });
+
+    const appealLetter = appealLetterOf(await renderPage());
+
+    expect(appealLetter).not.toBeNull();
+    expect(appealLetter!.text).toBe("Dear Billing Department");
+  });
+
+  it("appears once the letter has been sent", async () => {
+    mock.queueResult("bills", { data: BILL, error: null });
+    mock.queueResult("cases", {
+      data: {
+        ...CASE,
+        status: "letter_sent",
+        letter_sent_at: "2026-12-21T20:44:39Z",
+        appeal_letter_text: "Dear Billing Department",
+      },
+      error: null,
+    });
+
+    const appealLetter = appealLetterOf(await renderPage());
+
+    expect(appealLetter).not.toBeNull();
+    expect(appealLetter!.sentAt).toBe("2026-12-21T20:44:39Z");
+  });
+
+  it("never offers the customer a draft of their own", async () => {
+    // Generation is Proceed's job: the engine writes the letter, sends it
+    // and startNegotiation reads the text back. By the time the card is
+    // visible there is nothing left to generate, and drafting a second
+    // letter over the engine's would be a different document from the one
+    // the provider holds.
+    mock.queueResult("bills", { data: BILL, error: null });
+    mock.queueResult("cases", { data: { ...CASE, negotiation_id: "neg-1" }, error: null });
+
+    expect(appealLetterOf(await renderPage())!.canGenerate).toBe(false);
+  });
+});
+
+describe("the analysis page's actions, continued", () => {
   it("does not decide it on the commitment fee", async () => {
     // The other candidate, and the wrong one: the $5 is paid before the
     // bill is read, so "analysed but unpaid" never happens and gating on
@@ -154,6 +223,18 @@ describe("an admin opening a customer's analysis", () => {
 
     await expect(renderPage()).rejects.toThrow();
     expect(adminMock.from).not.toHaveBeenCalled();
+  });
+
+  it("still shows them the appeal letter on a case at the decision point", async () => {
+    // Staff read the case, they do not decide it -- and the controls that
+    // would commit it are already withheld from them, so the reason the
+    // customer must not see a draft here does not apply.
+    asStaff("full", { letter_sent_at: null, negotiation_id: null });
+
+    const captured = await renderPage();
+
+    expect(appealLetterOf(captured)).not.toBeNull();
+    expect(appealLetterOf(captured)!.canGenerate).toBe(false);
   });
 
   it("never offers them Re-scan or Proceed", async () => {
