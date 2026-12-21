@@ -30,7 +30,27 @@ services:
     dockerfilePath: ./Dockerfile
     plan: free
     region: oregon
-    healthCheckPath: /api/health
+    # No healthCheckPath, deliberately.
+    #
+    # Render polls it with a 5-second timeout that is not configurable. On
+    # this plan -- 512MB and a shared CPU -- the engine misses that window
+    # under any real load, so Render declared it unhealthy and killed it,
+    # over and over: the event log for 2026-12-21 is "HTTP health check
+    # failed (timed out after 5 seconds)" every minute or two, all day,
+    # interleaved with nonZeroExit 137. A customer who pressed Re-scan or
+    # Proceed during one of those windows was told we could not read their
+    # bill or could not start the negotiation; both were just the engine
+    # being absent (reported by Segun, 2026-12-21 16:15).
+    #
+    # Without it Render checks that the port is open, which is the question
+    # that can actually be answered in time. services/render.yaml reaches
+    # the same conclusion from the other direction -- private services get
+    # no HTTP health check at all -- so this is the two files agreeing
+    # rather than a special case.
+    #
+    # This does NOT address the 137s, which are out-of-memory kills and a
+    # separate fault. It stops the restart loop we were inflicting on
+    # ourselves, not the memory pressure underneath it.
     envVars:
       - key: ENABLE_DEMO_UI
         value: "0"
