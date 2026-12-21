@@ -30,6 +30,16 @@ export const REQUIRED_LABELS: Record<keyof RequiredInformation, string> = {
 
 export const NIL_VALUE = "NIL";
 
+/**
+ * True when a value is exactly the "NIL" not-found sentinel /extract sends for
+ * a field it could not read off the document. Distinct from a blank: a blank
+ * box is simply unanswered, while NIL means the reader looked and found
+ * nothing, which is worth telling the customer.
+ */
+export function isNilSentinel(value: string | null | undefined): boolean {
+  return typeof value === "string" && value.trim().toUpperCase() === NIL_VALUE;
+}
+
 /** True when a field is empty or holds the "NIL" not-found sentinel. */
 export function isBlankOrNil(value: string | null | undefined): boolean {
   if (!value) return true;

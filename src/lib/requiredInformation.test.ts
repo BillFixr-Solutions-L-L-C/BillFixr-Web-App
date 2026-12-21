@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeMissing, missingRequiredInformation } from "./requiredInformation";
+import { describeMissing, isNilSentinel, missingRequiredInformation } from "./requiredInformation";
 
 const COMPLETE = {
   clientName: "Jane",
@@ -43,5 +43,20 @@ describe("describeMissing", () => {
     expect(describeMissing(["a", "b", "c", "d"])).toBe(
       "Fill in all 4 remaining required fields before scanning this bill.",
     );
+  });
+});
+
+describe("isNilSentinel", () => {
+  it("recognises only the sentinel itself, not an empty or a real value", () => {
+    expect(isNilSentinel("NIL")).toBe(true);
+    expect(isNilSentinel(" nil ")).toBe(true);
+    expect(isNilSentinel("")).toBe(false);
+    expect(isNilSentinel("   ")).toBe(false);
+    expect(isNilSentinel(null)).toBe(false);
+    expect(isNilSentinel(undefined)).toBe(false);
+    // A blank is "unanswered"; NIL is "we looked and found nothing". The form
+    // tells those apart, so this must not treat a blank as the sentinel.
+    expect(isNilSentinel("NILES COMMUNITY HOSPITAL")).toBe(false);
+    expect(isNilSentinel("Nil Desperandum Clinic")).toBe(false);
   });
 });
