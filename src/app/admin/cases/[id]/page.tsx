@@ -202,9 +202,14 @@ export default async function CaseDetailPage({ params }: { params: Promise<{ id:
       ? {
           receivedAt: negotiation.revised_bill_received_at ?? null,
           hasPdf: negotiation.revised_bill_has_pdf,
-          unlocked: negotiation.completion_paid,
         }
       : null,
+    // Staff are not the ones being charged. The fee withholds the
+    // corrected bill from the CUSTOMER until they pay for it; the team
+    // working the case needs the file to work the case, and reads it
+    // from storage rather than through the customer's route. The row
+    // still shows the real payment state below, so nobody has to guess.
+    completionFeePaid: true,
   });
 
   const tracking = summarizeLetterEvents(events, caseRow.letter_sent_at);

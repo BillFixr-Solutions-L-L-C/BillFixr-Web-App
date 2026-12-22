@@ -165,15 +165,32 @@ export type CaseDocumentSource = {
   // this list (reported 2026-12-21: "Hospital sent the new bill but it
   // wasn't uploaded to the client profile").
   //
-  // `unlocked` is the completion fee, which the engine enforces on its
-  // own and will not release the file without. The row is listed either
-  // way, because whether the provider has answered is not a question the
-  // customer should have to pay to have answered truthfully.
-  revisedBill?: { receivedAt: string | null; hasPdf: boolean; unlocked: boolean } | null;
+  // The row is listed whether or not the fee is paid, because whether
+  // the provider has answered is not a question the customer should have
+  // to pay to have answered truthfully. What the fee buys is the file --
+  // see `completionFeePaid`.
+  revisedBill?: { receivedAt: string | null; hasPdf: boolean } | null;
   // Where that bill can be served from. A caller with no route for it
   // passes nothing and the row renders without links rather than
   // pointing at a 404 -- same rule as the engine letters.
   revisedBillUrl?: string | null;
+  /**
+   * Whether the success fee on this case has been paid.
+   *
+   * The corrected bill IS the thing the fee buys, so it is the one
+   * document in this list that is withheld rather than merely
+   * watermarked -- and that applies however it arrived. The engine
+   * enforces it for the bill a provider emailed, but a bill staff
+   * uploaded by hand goes into `case_documents` like any other file and
+   * was served to the customer with no fee check at all: watermarked,
+   * viewable and downloadable (reported 2026-12-21).
+   *
+   * Left undefined this reads as NOT paid, which locks the row. That is
+   * the safe direction for a default: a caller that has forgotten to
+   * establish payment withholds a document it could have shown, rather
+   * than giving away the one the business runs on.
+   */
+  completionFeePaid?: boolean;
   stored: {
     id: string;
     type: string;
@@ -248,6 +265,9 @@ export async function buildCaseDocumentRows(
 
   const engineLetters = source.engineLetters ?? [];
   const replies = source.providerReplies ?? [];
+  // Undefined means the caller never established it, which is treated as
+  // unpaid -- see `completionFeePaid`.
+  const feePaid = source.completionFeePaid === true;
   // Which greyed-out placeholders an engine letter already answers for.
   const filledSlots = new Set(engineLetters.map((l) => l.slot).filter((s): s is CaseDocumentType => s !== null));
 
@@ -282,7 +302,7 @@ export async function buildCaseDocumentRows(
         // paid. A link that answers 402 is worse than no link: it reads
         // as a broken document rather than a withheld one, which is what
         // `locked` is for.
-        const url = revised.hasPdf && revised.unlocked ? (source.revisedBillUrl ?? null) : null;
+        const url = revised.hasPdf && feePaid ? (source.revisedBillUrl ?? null) : null;
         rows.push({
           id: "revised-bill",
           label: CASE_DOCUMENT_LABELS.new_bill,
@@ -295,7 +315,7 @@ export async function buildCaseDocumentRows(
           previewUrl: url,
           downloadUrl: url ? `${url}?download=1` : null,
           available: true,
-          locked: !revised.unlocked,
+          locked: !feePaid,
         });
         // A new_bill that WAS uploaded still renders below, on its own
         // row -- the same rule as provider_response. Staff uploading a
@@ -355,6 +375,11 @@ export async function buildCaseDocumentRows(
           previewUrl: `/api/dashboard/case-documents/${stored.id}`,
           downloadUrl: `/api/dashboard/case-documents/${stored.id}?download=1`,
         };
+    // The corrected bill is withheld until the fee is paid no matter who
+    // filed it. Staff uploading a scan of the same document does not make
+    // it a different document, and this list was offering View and
+    // Download on it.
+    const lockedBill = type === "new_bill" && !feePaid;
     rows.push({
       id: stored.id,
       label: CASE_DOCUMENT_LABELS[type],
@@ -363,6 +388,7 @@ export async function buildCaseDocumentRows(
       date: stored.received_on ?? stored.created_at,
       sizeLabel: formatFileSize(stored.size_bytes),
       ...urls,
+      ...(lockedBill ? { previewUrl: null, downloadUrl: null, locked: true } : {}),
       available: true,
     });
   }

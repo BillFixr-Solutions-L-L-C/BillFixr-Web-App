@@ -4,6 +4,7 @@ import { createClient } from "@/lib/supabase/server";
 import { isCaseCompleted } from "@/lib/caseStatus";
 import { buildCaseDocumentRows } from "@/lib/caseDocuments";
 import { loadNegotiation } from "@/lib/caseEngineLetters";
+import { isSuccessFeePaid } from "@/lib/successFeePaid";
 import { engineLetters, providerReplies } from "@/lib/negotiationDocuments";
 import ProviderReplyCard from "@/components/dashboard/ProviderReplyCard";
 import PageHeading from "@/components/dashboard/PageHeading";
@@ -44,6 +45,9 @@ export default async function CompletedCaseDetailPage({ params }: { params: Prom
   // the replies we got.
   const negotiation = await loadNegotiation(caseRow.negotiation_id);
   const replies = providerReplies(negotiation);
+  // Only asked when the engine cannot answer it -- a case with no
+  // negotiation still has a corrected bill if staff uploaded one.
+  const feePaid = negotiation ? false : await isSuccessFeePaid(supabase, id);
 
   const documents = await buildCaseDocumentRows(supabase, {
     bill: bill ? { filename: bill.filename, storage_url: bill.storage_url, uploaded_at: bill.uploaded_at } : null,
@@ -83,9 +87,13 @@ export default async function CompletedCaseDetailPage({ params }: { params: Prom
       ? {
           receivedAt: negotiation.revised_bill_received_at ?? null,
           hasPdf: negotiation.revised_bill_has_pdf,
-          unlocked: negotiation.completion_paid,
         }
       : null,
+    // Read from the payment, not from the case reaching this page. A case
+    // is `resolved` -- which isCaseCompleted() counts as completed --
+    // BEFORE the success fee is charged, so "it is on the completed
+    // screen" is not the same claim as "it has been paid for".
+    completionFeePaid: negotiation ? negotiation.completion_paid : feePaid,
     revisedBillUrl: `/api/dashboard/cases/${id}/revised-bill/pdf`,
   });
 

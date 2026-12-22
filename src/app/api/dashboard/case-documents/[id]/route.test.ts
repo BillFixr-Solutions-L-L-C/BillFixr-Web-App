@@ -107,3 +107,78 @@ describe("GET /api/dashboard/case-documents/[id]", () => {
     expect(res.status).toBe(404);
   });
 });
+
+// Reported 2026-12-21: viewing and downloading the new bill has to be
+// gated on the success fee. The provider-emailed copy was gated by the
+// engine; the identical copy staff uploaded by hand came through here,
+// watermarked but free. A watermark is not a paywall.
+describe("GET /api/dashboard/case-documents/[id] and the corrected bill", () => {
+  function queueBill(status: string, type = "new_bill") {
+    serverMock.queueResult("case_documents", {
+      data: {
+        id: "doc-1",
+        type,
+        filename: "corrected.pdf",
+        storage_url: "user-1/case-documents/case-1/corrected.pdf",
+        user_id: USER.id,
+        case_id: "case-1",
+        cases: { status },
+      },
+      error: null,
+    });
+  }
+  const feeRows = (paid: boolean) =>
+    serverMock.queueResult("payment_records", { data: paid ? [{ id: "pay-1" }] : [], error: null });
+
+  it("refuses the corrected bill until the success fee is paid", async () => {
+    queueBill("paid");
+    feeRows(false);
+    const res = await GET(makeRequest(), PARAMS);
+    // 402, not 404: the document is real and the customer is entitled to
+    // know it exists. What is missing is the payment.
+    expect(res.status).toBe(402);
+    expect(adminMock.storageDownload).not.toHaveBeenCalled();
+  });
+
+  it("refuses the download as well as the view", async () => {
+    queueBill("paid");
+    feeRows(false);
+    const res = await GET(makeRequest(true), PARAMS);
+    expect(res.status).toBe(402);
+  });
+
+  it("serves it once the fee is paid", async () => {
+    queueBill("paid");
+    feeRows(true);
+    const res = await GET(makeRequest(), PARAMS);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("application/pdf");
+  });
+
+  it("is not fooled by a case that merely looks finished", async () => {
+    // `resolved` passes isCaseCompleted(), and a case is resolved BEFORE
+    // the success fee is charged: resolved -> payment_pending -> paid ->
+    // closed. Reading the status instead of the payment hands the bill
+    // over one step early.
+    queueBill("resolved");
+    feeRows(false);
+    const res = await GET(makeRequest(), PARAMS);
+    expect(res.status).toBe(402);
+  });
+
+  it("treats a failed payment lookup as unpaid", async () => {
+    queueBill("paid");
+    serverMock.queueResult("payment_records", { data: null, error: { message: "boom" } });
+    const res = await GET(makeRequest(), PARAMS);
+    expect(res.status).toBe(402);
+  });
+
+  it("still serves every other document type without a fee", async () => {
+    // The gate is the corrected bill alone. The acknowledgement letter and
+    // the provider's response are part of working the case, not the thing
+    // being sold, and locking those would be a different product.
+    queueBill("scanning", "provider_response");
+    const res = await GET(makeRequest(), PARAMS);
+    expect(res.status).toBe(200);
+  });
+});
