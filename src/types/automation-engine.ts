@@ -297,6 +297,11 @@ export type AutomationNegotiation = {
   promise_chase_exhausted_reason?: string | null;
   revised_bill_available: boolean;
   revised_bill_has_pdf: boolean;
+  /** When the engine read the hospital's corrected bill. The document
+   *  list dates the "New Bill" row from this. Optional because a
+   *  negotiation settled before the engine recorded it has no value, and
+   *  an undated row is right where an invented date is not. */
+  revised_bill_received_at?: string | null;
   revised_bill_check?: AutomationRevisedBillCheck;
   messages: AutomationMessage[];
   created_at: string;

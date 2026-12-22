@@ -547,3 +547,115 @@ describe("dependsOnEngine", () => {
     expect(dependsOnEngine(row({ id: "engine-msg-1", available: true }))).toBe(false);
   });
 });
+
+describe("buildCaseDocumentRows — the corrected bill the engine is holding", () => {
+  // Reported 2026-12-21: "Hospital sent the new bill but it wasn't
+  // uploaded to the client profile." Nobody uploads it -- the hospital
+  // emails it and the engine reads it out of its own inbox -- so the row
+  // looked only at `stored` and stayed greyed out forever.
+  const paid = { receivedAt: "2026-12-19T09:00:00Z", hasPdf: true, unlocked: true };
+
+  it("lists the bill as received instead of as not available yet", async () => {
+    const rows = await buildCaseDocumentRows(supabaseWithSignedUrls(), {
+      ...BASE,
+      revisedBill: paid,
+      revisedBillUrl: "/api/dashboard/cases/c1/revised-bill/pdf",
+    });
+    const row = rows.find((r) => r.label === "New Bill");
+    expect(row?.available).toBe(true);
+    expect(row?.status).toBe("Received");
+    expect(row?.date).toBe("2026-12-19T09:00:00Z");
+    // and no second row beside it contradicting the first
+    expect(rows.filter((r) => r.label === "New Bill")).toHaveLength(1);
+    expect(rows.some((r) => r.id === "pending-new_bill")).toBe(false);
+  });
+
+  it("is openable and downloadable once the fee is paid", async () => {
+    const rows = await buildCaseDocumentRows(supabaseWithSignedUrls(), {
+      ...BASE,
+      revisedBill: paid,
+      revisedBillUrl: "/api/dashboard/cases/c1/revised-bill/pdf",
+    });
+    const row = rows.find((r) => r.label === "New Bill");
+    expect(row?.previewUrl).toBe("/api/dashboard/cases/c1/revised-bill/pdf");
+    expect(row?.downloadUrl).toBe("/api/dashboard/cases/c1/revised-bill/pdf?download=1");
+    expect(row?.locked).toBe(false);
+  });
+
+  it("says it has arrived, but offers no link, until the fee is paid", async () => {
+    const rows = await buildCaseDocumentRows(supabaseWithSignedUrls(), {
+      ...BASE,
+      revisedBill: { ...paid, unlocked: false },
+      revisedBillUrl: "/api/dashboard/cases/c1/revised-bill/pdf",
+    });
+    const row = rows.find((r) => r.label === "New Bill");
+    // Both halves matter. Whether the provider has answered is not a
+    // question the customer should have to pay to have answered
+    // truthfully, and a link that answers 402 reads as a broken
+    // document rather than a withheld one.
+    expect(row?.available).toBe(true);
+    expect(row?.locked).toBe(true);
+    expect(row?.previewUrl).toBeNull();
+    expect(row?.downloadUrl).toBeNull();
+  });
+
+  it("offers no link when the hospital sent text but no PDF", async () => {
+    const rows = await buildCaseDocumentRows(supabaseWithSignedUrls(), {
+      ...BASE,
+      revisedBill: { ...paid, hasPdf: false },
+      revisedBillUrl: "/api/dashboard/cases/c1/revised-bill/pdf",
+    });
+    const row = rows.find((r) => r.label === "New Bill");
+    expect(row?.available).toBe(true);
+    expect(row?.previewUrl).toBeNull();
+  });
+
+  it("still says it arrived when the caller has nowhere to serve it from", async () => {
+    // The admin screen: the engine will not release the file to anyone
+    // until the fee is paid, so it passes no URL at all.
+    const rows = await buildCaseDocumentRows(supabaseWithSignedUrls(), { ...BASE, revisedBill: paid });
+    const row = rows.find((r) => r.label === "New Bill");
+    expect(row?.available).toBe(true);
+    expect(row?.previewUrl).toBeNull();
+  });
+
+  it("leaves the date empty rather than inventing one", async () => {
+    const rows = await buildCaseDocumentRows(supabaseWithSignedUrls(), {
+      ...BASE,
+      revisedBill: { ...paid, receivedAt: null },
+    });
+    expect(rows.find((r) => r.label === "New Bill")?.date).toBeNull();
+  });
+
+  it("shows both an emailed bill and one staff uploaded by hand", async () => {
+    // Two different events. A scan someone filed is not the email the
+    // provider sent, and the case should show both.
+    const rows = await buildCaseDocumentRows(supabaseWithSignedUrls(), {
+      ...BASE,
+      revisedBill: paid,
+      stored: [
+        {
+          id: "d9",
+          type: "new_bill",
+          filename: "corrected.pdf",
+          storage_url: "u/corrected.pdf",
+          size_bytes: 2048,
+          received_on: "2026-12-20T00:00:00Z",
+          created_at: "2026-12-20T00:00:00Z",
+        },
+      ],
+    });
+    const billRows = rows.filter((r) => r.label === "New Bill");
+    expect(billRows).toHaveLength(2);
+    expect(billRows.map((r) => r.id)).toEqual(["revised-bill", "d9"]);
+  });
+
+  it("keeps the greyed-out placeholder when no bill has arrived at all", async () => {
+    const rows = await buildCaseDocumentRows(supabaseWithSignedUrls(), { ...BASE, revisedBill: null });
+    const row = rows.find((r) => r.id === "pending-new_bill");
+    expect(row?.available).toBe(false);
+    // and it is still an engine-dependent row, so an unreachable engine
+    // retracts the claim rather than repeating it
+    expect(dependsOnEngine(row!)).toBe(true);
+  });
+});
