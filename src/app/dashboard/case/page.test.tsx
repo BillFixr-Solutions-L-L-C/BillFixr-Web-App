@@ -82,6 +82,59 @@ describe("ActiveCasePage back navigation", () => {
   });
 });
 
+// Asked for 2026-12-21: "the tracking pixel should be for only admin."
+// The opens are still recorded and the admin case screen still reads
+// them; what changed is that the customer is not shown the figure.
+describe("what the customer is told about their letter", () => {
+  const LETTER_CASE = {
+    ...CASE_ROW,
+    status: "letter_sent",
+    appeal_letter_text: "Dear Billing Department",
+    letter_sent_at: "2026-02-01T10:00:00Z",
+  };
+
+  function withEvents(events: { type: string; occurred_at: string }[]) {
+    // beforeEach has already queued a case without a sent letter; without
+    // clearing it the page consumes that one and the assertions below
+    // would pass or fail for the wrong reason.
+    mock.reset();
+    mock.getUser.mockResolvedValue({ data: { user: { id: "user-1" } } });
+    mock.queueResult("cases", { data: [LETTER_CASE], error: null });
+    mock.queueResult("app_settings", { data: { success_fee_percentage: 30 }, error: null });
+    mock.queueResult("letter_events", { data: events, error: null });
+    mock.queueResult("case_documents", { data: [], error: null });
+  }
+
+  it("never mentions an open, however many the pixel recorded", async () => {
+    const user = userEvent.setup();
+    withEvents([
+      { type: "email.delivered", occurred_at: "2026-02-01T10:00:05Z" },
+      { type: "email.opened", occurred_at: "2026-02-01T11:00:00Z" },
+      { type: "email.opened", occurred_at: "2026-02-02T11:00:00Z" },
+    ]);
+
+    render(<ActiveCasePage />);
+    await user.click(await screen.findByText("bill.pdf"));
+    await screen.findByText("Appeal Letter");
+
+    expect(document.body.textContent).not.toMatch(/opened/i);
+    expect(screen.getByText("Delivered", { exact: false })).toBeInTheDocument();
+  });
+
+  it("still tells them when the letter failed to arrive", async () => {
+    // A bounce is the one thing here the customer can act on, so it is
+    // not swept up with the open figure.
+    const user = userEvent.setup();
+    withEvents([{ type: "email.bounced", occurred_at: "2026-02-01T10:00:05Z" }]);
+
+    render(<ActiveCasePage />);
+    await user.click(await screen.findByText("bill.pdf"));
+    await screen.findByText("Appeal Letter");
+
+    expect(screen.getByText("Delivery failed", { exact: false })).toBeInTheDocument();
+  });
+});
+
 // The customer's example, verbatim: a $2,000 bill reduced to $500.
 // Savings are $1,500 and the fee is a share of that, never of the $500.
 async function openComparison(user: ReturnType<typeof userEvent.setup>) {
