@@ -42,7 +42,7 @@ async function loadOwnedCase(id: string): Promise<OwnedCase> {
 
   const { data: caseRow } = await supabase
     .from("cases")
-    .select("id, user_id, status, bill_id, negotiation_id, savings_found, adjusted_total, appeal_letter_text")
+    .select("id, user_id, status, bill_id, negotiation_id, savings_found, adjusted_total, appeal_letter_text, last_provider_reply_at")
     .eq("id", id)
     .single();
   // One answer for "no such case" and "not yours": an id that is not

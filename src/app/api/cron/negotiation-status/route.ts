@@ -118,7 +118,7 @@ export async function GET(request: Request) {
   // nothing to learn from this.
   const { data: cases, error } = await admin
     .from("cases")
-    .select("id, user_id, status, negotiation_id, savings_found, adjusted_total")
+    .select("id, user_id, status, negotiation_id, savings_found, adjusted_total, last_provider_reply_at")
     .not("negotiation_id", "is", null)
     .in("status", ["uploaded", "scanning", "analyzed", "letter_sent", "awaiting_response"]);
 
