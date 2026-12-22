@@ -14,6 +14,7 @@ import { buildCaseDocumentRows, type CaseDocumentSource } from "@/lib/caseDocume
 import CaseDocumentList from "@/components/dashboard/CaseDocumentList";
 import LetterDeliveryPanel from "@/components/admin/LetterDeliveryPanel";
 import { canCloseAsDisputed, canCloseForNoResponse, patientBalance, providerHasResponded } from "@/lib/negotiationStatus";
+import { isTransientEngineFailure } from "@/lib/engineRetry";
 import { isCaseCompleted } from "@/lib/caseStatus";
 import ManualOverridePanel from "@/components/admin/ManualOverridePanel";
 import HeldSettlementPanel from "@/components/admin/HeldSettlementPanel";
@@ -73,11 +74,30 @@ export default async function CaseDetailPage({ params }: { params: Promise<{ id:
   // Asked for only so a held settlement can be surfaced and released. The
   // page must still render when the engine is down or not configured —
   // an admin looking at a case does not need the engine to read it.
+  // Whether the engine could be asked at all, which is not the same
+  // question as whether this case has a negotiation.
+  //
+  // This used to swallow every failure into `negotiation = null`, and a
+  // null negotiation renders exactly like a case the provider has never
+  // answered: no engine letters, no provider replies, every row reading
+  // "not available yet". So while the engine was down -- which on the
+  // free plan is a routine state, and on 2026-12-21 was most of the day --
+  // the admin screen quietly asserted that letters and replies did not
+  // exist, on cases where the customer's own screen was showing them.
+  // Reported by Segun, 2026-12-21: "All the provider response, the follow
+  // up letter on a case is not showing for the admin but showing for the
+  // client."
+  //
+  // A 404 is a real answer and still means no negotiation. Only a shed or
+  // a timeout means we could not ask -- the same split the customer's
+  // Active Case screen makes, see src/app/dashboard/case/page.tsx.
   let negotiation: AutomationNegotiation | null = null;
+  let engineUnreachable = false;
   if (caseRow.negotiation_id && isBackendConfigured("automation-engine")) {
     try {
       negotiation = await getNegotiation(caseRow.negotiation_id);
     } catch (err) {
+      engineUnreachable = isTransientEngineFailure(err);
       console.error("Could not read the negotiation for case", id, err);
     }
   }
@@ -187,6 +207,26 @@ export default async function CaseDetailPage({ params }: { params: Promise<{ id:
         ← Back to Dashboard
       </Link>
       <h1 className="mb-6 font-serif text-3xl font-bold text-gray-900">Case Detail: #{id.slice(0, 8)}</h1>
+
+      {/*
+        Page-level rather than beside the document list: an unreachable
+        engine empties the letters, the replies and the settlement panels
+        alike, so marking one list would still leave the rest of the screen
+        quietly understating the case.
+      */}
+      {engineUnreachable && (
+        <div
+          role="status"
+          className="mb-6 rounded-2xl border border-warning/30 bg-warning/10 p-4 text-sm text-gray-800"
+        >
+          <p className="font-semibold">The automation engine could not be reached.</p>
+          <p className="mt-1">
+            Letters it sent and replies it has read are missing from this page — including any that the
+            customer can already see on their own case. Nothing here means the provider has not responded.
+            Reload once the engine is back.
+          </p>
+        </div>
+      )}
 
       <div className="grid gap-6 lg:grid-cols-[1fr_320px]">
         <div className="flex flex-col gap-6">
