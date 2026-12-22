@@ -181,3 +181,55 @@ describe("CaseDocumentList", () => {
     expect(screen.queryByRole("link", { name: /Download/ })).not.toBeInTheDocument();
   });
 });
+
+// A received-but-withheld row is neither of the two states this list knew
+// how to draw. "✓ Received" beside two dead buttons reads as a broken
+// document; "Not available yet" is a lie about a bill the hospital has
+// already sent.
+describe("CaseDocumentList and the corrected bill it is holding back", () => {
+  const LOCKED: CaseDocumentRow = {
+    id: "revised-bill",
+    label: "New Bill",
+    status: "Received",
+    date: "2026-12-19T09:00:00Z",
+    sizeLabel: null,
+    previewUrl: null,
+    downloadUrl: null,
+    available: true,
+    locked: true,
+  };
+
+  it("says the bill arrived and says why it cannot be opened", () => {
+    render(<CaseDocumentList documents={[LOCKED]} />);
+    expect(screen.getByText(/Received/)).toBeTruthy();
+    expect(screen.getByText(/Unlocks once the success fee is paid/)).toBeTruthy();
+    expect(screen.queryByText("Not available yet")).toBeNull();
+    // and nothing to click, because there is nothing we will serve
+    expect(screen.queryByRole("button", { name: /View/ })).toBeNull();
+    expect(screen.queryByRole("link", { name: /Download/ })).toBeNull();
+  });
+
+  it("drops the notice once the fee is paid", () => {
+    render(
+      <CaseDocumentList
+        documents={[
+          {
+            ...LOCKED,
+            locked: false,
+            previewUrl: "/api/dashboard/cases/c1/revised-bill/pdf",
+            downloadUrl: "/api/dashboard/cases/c1/revised-bill/pdf?download=1",
+          },
+        ]}
+      />,
+    );
+    expect(screen.queryByText(/Unlocks once the success fee is paid/)).toBeNull();
+    expect(screen.getByRole("button", { name: /View/ })).toBeTruthy();
+    expect(screen.getByRole("link", { name: /Download/ })).toBeTruthy();
+  });
+
+  it("says nothing about unlocking on a row that is simply not there yet", () => {
+    render(<CaseDocumentList documents={[PENDING]} />);
+    expect(screen.getByText("Not available yet")).toBeTruthy();
+    expect(screen.queryByText(/Unlocks once the success fee is paid/)).toBeNull();
+  });
+});

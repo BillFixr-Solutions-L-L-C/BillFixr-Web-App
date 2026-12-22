@@ -299,6 +299,19 @@ export default function ActiveCasePage() {
         // disagree about it.
         providerReplies: engineProviderReplies(negotiation),
         providerReplyAnchor: "#provider-reply",
+        // The corrected bill, which until now reached this screen only
+        // when staff had uploaded it by hand. The panel below already
+        // knew better -- `correctedBillReady` reads the engine -- so the
+        // same case was saying "New Bill / Received" in one place and
+        // "Not available yet" in the list directly above it.
+        revisedBill: negotiation?.revised_bill_available
+          ? {
+              receivedAt: negotiation.revised_bill_received_at ?? null,
+              hasPdf: negotiation.revised_bill_has_pdf,
+              unlocked: negotiation.completion_paid,
+            }
+          : null,
+        revisedBillUrl: `/api/dashboard/cases/${selectedCase.id}/revised-bill/pdf`,
         engineLetterUrl: (messageId) =>
           `/api/dashboard/cases/${selectedCase.id}/engine-letter/${messageId}`,
       });

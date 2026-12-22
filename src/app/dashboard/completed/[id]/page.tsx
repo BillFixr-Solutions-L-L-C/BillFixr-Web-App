@@ -75,6 +75,18 @@ export default async function CompletedCaseDetailPage({ params }: { params: Prom
     // downloaded -- it is their email, not a document they filed.
     providerReplies: replies,
     providerReplyAnchor: replies.length ? "#provider-reply" : undefined,
+    // A completed case is a paid case, so the corrected bill is unlocked
+    // here by the same reasoning that drops the watermark above. This is
+    // the document the whole case was for; it was missing from the
+    // "full documented record" this page promises.
+    revisedBill: negotiation?.revised_bill_available
+      ? {
+          receivedAt: negotiation.revised_bill_received_at ?? null,
+          hasPdf: negotiation.revised_bill_has_pdf,
+          unlocked: negotiation.completion_paid,
+        }
+      : null,
+    revisedBillUrl: `/api/dashboard/cases/${id}/revised-bill/pdf`,
   });
 
   const stats = [

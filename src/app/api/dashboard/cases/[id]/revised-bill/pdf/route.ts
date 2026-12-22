@@ -13,8 +13,13 @@ import { isBackendConfigured } from "@/lib/aiStack";
 // customer's bill. INTEGRATION.md calls this out specifically: "Check
 // that the signed-in user owns the case before calling it, including the
 // PDF route."
-export async function GET(_request: Request, { params }: { params: Promise<{ id: string }> }) {
+export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  // Same rule as the appeal letter: ?download=1 saves it, anything else
+  // views it. The document list offers both, and before this the
+  // Download beside the corrected bill opened it inline like the View
+  // next to it.
+  const asAttachment = new URL(request.url).searchParams.get("download") === "1";
 
   const supabase = await createClient();
   const {
@@ -63,12 +68,15 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
   }
 
   // Streamed rather than buffered: this is a scan from a hospital and can
-  // be large. inline, not attachment — an active case is view-only, and
-  // the filename never comes from the engine's headers.
+  // be large. The filename never comes from the engine's headers.
+  //
+  // It is only reachable at all once the fee is paid -- the engine's 402
+  // above is what enforces that -- so a customer who asks to save a copy
+  // of the bill they have bought gets one.
   return new Response(upstream.body, {
     headers: {
       "Content-Type": "application/pdf",
-      "Content-Disposition": `inline; filename="revised-bill-${id}.pdf"`,
+      "Content-Disposition": `${asAttachment ? "attachment" : "inline"}; filename="revised-bill-${id}.pdf"`,
       "Cache-Control": "private, no-store",
     },
   });

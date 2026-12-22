@@ -192,6 +192,19 @@ export default async function CaseDetailPage({ params }: { params: Promise<{ id:
     providerReplies: replies,
     providerReplyAnchor: replies.length ? "#provider-replies" : undefined,
     engineLetterUrl: (messageId) => `/api/admin/cases/${id}/engine-letter/${messageId}`,
+    // Whether the corrected bill has arrived is the question this screen
+    // exists to answer, and the list was answering it wrongly. No URL:
+    // the engine refuses to release the file until the completion fee is
+    // paid, whoever is asking, so the row says received-and-locked
+    // rather than linking at a 402. Staff needing the file itself have
+    // the provider's email on the panel below.
+    revisedBill: negotiation?.revised_bill_available
+      ? {
+          receivedAt: negotiation.revised_bill_received_at ?? null,
+          hasPdf: negotiation.revised_bill_has_pdf,
+          unlocked: negotiation.completion_paid,
+        }
+      : null,
   });
 
   const tracking = summarizeLetterEvents(events, caseRow.letter_sent_at);

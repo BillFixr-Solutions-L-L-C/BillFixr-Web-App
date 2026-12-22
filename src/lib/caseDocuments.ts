@@ -56,6 +56,17 @@ export type CaseDocumentRow = {
   // Rows the case hasn't produced yet still render, greyed out, so the
   // customer can see what the process will produce.
   available: boolean;
+  /**
+   * The document exists and we are holding it back, which is not the same
+   * as not having it. Only the corrected bill is ever locked: it is the
+   * thing the success fee buys, so it is listed as received -- with its
+   * real arrival date -- and served once the fee is paid.
+   *
+   * Without this a locked row is indistinguishable from an empty one:
+   * same greyed-out View, same greyed-out Download, and nothing saying
+   * why.
+   */
+  locked?: boolean;
 };
 
 /**
@@ -144,6 +155,25 @@ export type CaseDocumentSource = {
   // as a file. A caller that renders no replies passes nothing and the
   // row says Received without offering a link.
   providerReplyAnchor?: string;
+  // The corrected bill the provider sent back, as the engine knows it.
+  //
+  // Like the engine's letters and the provider's replies above, this is
+  // never a file anybody uploaded -- the hospital emails it and the
+  // engine reads it out of its own inbox. So the "New Bill" row sat at
+  // "Not available yet" on cases where the bill had demonstrably
+  // arrived, which is the third time this same gap has been found in
+  // this list (reported 2026-12-21: "Hospital sent the new bill but it
+  // wasn't uploaded to the client profile").
+  //
+  // `unlocked` is the completion fee, which the engine enforces on its
+  // own and will not release the file without. The row is listed either
+  // way, because whether the provider has answered is not a question the
+  // customer should have to pay to have answered truthfully.
+  revisedBill?: { receivedAt: string | null; hasPdf: boolean; unlocked: boolean } | null;
+  // Where that bill can be served from. A caller with no route for it
+  // passes nothing and the row renders without links rather than
+  // pointing at a 404 -- same rule as the engine letters.
+  revisedBillUrl?: string | null;
   stored: {
     id: string;
     type: string;
@@ -243,7 +273,37 @@ export async function buildCaseDocumentRows(
   for (const type of TYPE_ORDER) {
     // The corrected bill is the last thing to arrive, so everything we
     // sent belongs above it.
-    if (type === "new_bill") rows.push(...engineRows);
+    if (type === "new_bill") {
+      rows.push(...engineRows);
+
+      const revised = source.revisedBill;
+      if (revised) {
+        // Linked only when there is a PDF to serve AND the fee has been
+        // paid. A link that answers 402 is worse than no link: it reads
+        // as a broken document rather than a withheld one, which is what
+        // `locked` is for.
+        const url = revised.hasPdf && revised.unlocked ? (source.revisedBillUrl ?? null) : null;
+        rows.push({
+          id: "revised-bill",
+          label: CASE_DOCUMENT_LABELS.new_bill,
+          status: "Received",
+          // The engine records when it read the bill. Null on a
+          // negotiation old enough to predate that column, and a null
+          // date renders as a dash rather than as today.
+          date: revised.receivedAt,
+          sizeLabel: null,
+          previewUrl: url,
+          downloadUrl: url ? `${url}?download=1` : null,
+          available: true,
+          locked: !revised.unlocked,
+        });
+        // A new_bill that WAS uploaded still renders below, on its own
+        // row -- the same rule as provider_response. Staff uploading a
+        // scan by hand and the provider emailing one are two different
+        // events and the case should show both.
+        if (!source.stored.some((d) => d.type === type)) continue;
+      }
+    }
 
     // A reply the engine read fills this row even with nothing uploaded.
     if (type === "provider_response" && replies.length > 0) {
