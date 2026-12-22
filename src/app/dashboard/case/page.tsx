@@ -10,7 +10,7 @@ import { createClient } from "@/lib/supabase/client";
 import { pollPaymentStatus } from "@/lib/pollPaymentStatus";
 import { getBillDocuments, type BillDocument } from "@/lib/billDocuments";
 import { buildCaseDocumentRows, dependsOnEngine, opensInNewTab, type CaseDocumentRow } from "@/lib/caseDocuments";
-import { summarizeLetterEvents, describeLetterTracking, type LetterEvent } from "@/lib/letterTracking";
+import { summarizeLetterEvents, describeLetterDelivery, type LetterEvent } from "@/lib/letterTracking";
 import { stripQuotedTail } from "@/lib/quotedEmail";
 import { COMPLETED_STATUSES } from "@/lib/caseStatus";
 import { agreedSavings, clientNotices, describeNegotiationStatus, providerHasResponded } from "@/lib/negotiationStatus";
@@ -980,23 +980,18 @@ export default function ActiveCasePage() {
                   </p>
                   {doc.id === "appeal-letter" && letterTracking.sent && (
                     <p
-                      // Amber was for "delivered, not opened yet", which
-                      // read as something needing attention. Delivery is
-                      // just a fact, and since opens stay off it would sit
-                      // amber for ever — so only a real failure is coloured
-                      // as one, and an open as good news.
-                      className={`text-xs ${
-                        letterTracking.bounced
-                          ? "text-danger"
-                          : letterTracking.opened
-                            ? "text-primary-600"
-                            : "text-gray-500"
-                      }`}
+                      // Delivery is a fact and a failure is actionable, so
+                      // only a failure is coloured as one.
+                      //
+                      // No open count and no "last opened": those are the
+                      // team's to read, not the customer's (asked for
+                      // 2026-12-21). They are still recorded and still
+                      // shown on the admin case screen -- see
+                      // describeLetterDelivery for why a pixel load is a
+                      // figure the team can weigh and the customer cannot.
+                      className={`text-xs ${letterTracking.bounced ? "text-danger" : "text-gray-500"}`}
                     >
-                      {describeLetterTracking(letterTracking)}
-                      {letterTracking.lastOpenedAt
-                        ? ` · last opened ${new Date(letterTracking.lastOpenedAt).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`
-                        : ""}
+                      {describeLetterDelivery(letterTracking)}
                     </p>
                   )}
                 </div>

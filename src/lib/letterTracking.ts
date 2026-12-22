@@ -76,12 +76,25 @@ function countDistinctOpens(opens: LetterEvent[]): number {
 // customer might chase a provider who had in fact already replied.
 // "Delivered" is the whole of what we know. Same reasoning as leaving out
 // "Forwarded" (see summarizeLetterEvents).
-export function describeLetterTracking(t: LetterTracking): string {
+//
+// **Opens are deliberately absent here** (asked for 2026-12-21: "the
+// tracking pixel should be for only admin"). They are still counted, and
+// the team still reads them through describeProviderEngagement and
+// LetterDeliveryPanel -- this is about who is shown the figure, not
+// whether it is recorded.
+//
+// Keeping them out of the customer's view is also the honest call. An open
+// is a pixel load, not a person reading: blocked images make it silent for
+// a provider who read every word, and a mail gateway makes it fire for one
+// who never saw it. That is a signal the team can weigh against everything
+// else it knows about a case, and a customer cannot -- for them it reads
+// as "the hospital has / hasn't read my letter", which it does not mean.
+//
+// Renamed from describeLetterTracking when opens came out, so the name no
+// longer promises more than the function reports.
+export function describeLetterDelivery(t: LetterTracking): string {
   if (!t.sent) return "Not sent yet";
   if (t.bounced) return "Delivery failed";
-  if (t.opened) {
-    return t.openCount === 1 ? "Opened once" : `Opened ${t.openCount} times`;
-  }
   if (t.delivered) return "Delivered";
   return "Sent";
 }

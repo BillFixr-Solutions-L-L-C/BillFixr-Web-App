@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeProviderEngagement, summarizeLetterEvents, describeLetterTracking } from "./letterTracking";
+import { describeProviderEngagement, summarizeLetterEvents, describeLetterDelivery } from "./letterTracking";
 
 const SENT_AT = "2026-10-20T10:00:00Z";
 const open = (at: string) => ({ type: "email.opened", occurred_at: at });
@@ -26,7 +26,6 @@ describe("summarizeLetterEvents", () => {
       SENT_AT,
     );
     expect(t.openCount).toBe(1);
-    expect(describeLetterTracking(t)).toBe("Opened once");
   });
 
   it("still counts opens in different minutes separately", () => {
@@ -35,7 +34,6 @@ describe("summarizeLetterEvents", () => {
       SENT_AT,
     );
     expect(t.openCount).toBe(2);
-    expect(describeLetterTracking(t)).toBe("Opened 2 times");
   });
 
   it("keeps an open whose timestamp will not parse", () => {
@@ -61,7 +59,7 @@ describe("summarizeLetterEvents", () => {
     const t = summarizeLetterEvents([{ type: "email.delivered", occurred_at: SENT_AT }], SENT_AT);
     expect(t.delivered).toBe(true);
     expect(t.opened).toBe(false);
-    expect(describeLetterTracking(t)).toBe("Delivered");
+    expect(describeLetterDelivery(t)).toBe("Delivered");
   });
 
   it("does not claim the letter is unopened when no open was recorded", () => {
@@ -69,29 +67,47 @@ describe("summarizeLetterEvents", () => {
     // it: a blocked tracking pixel looks exactly the same. The copy must
     // not turn that silence into a claim.
     const t = summarizeLetterEvents([{ type: "email.delivered", occurred_at: SENT_AT }], SENT_AT);
-    expect(describeLetterTracking(t)).not.toMatch(/not opened|unopened/i);
+    expect(describeLetterDelivery(t)).not.toMatch(/not opened|unopened/i);
   });
 
   it("reports a bounce ahead of anything else", () => {
     const t = summarizeLetterEvents([{ type: "email.bounced", occurred_at: SENT_AT }], SENT_AT);
-    expect(describeLetterTracking(t)).toBe("Delivery failed");
+    expect(describeLetterDelivery(t)).toBe("Delivery failed");
   });
 
   it("knows a letter was sent even before any event arrives", () => {
     const t = summarizeLetterEvents([], SENT_AT);
     expect(t.sent).toBe(true);
-    expect(describeLetterTracking(t)).toBe("Sent");
+    expect(describeLetterDelivery(t)).toBe("Sent");
   });
 
   it("says nothing was sent when nothing was", () => {
     const t = summarizeLetterEvents([], null);
     expect(t.sent).toBe(false);
-    expect(describeLetterTracking(t)).toBe("Not sent yet");
+    expect(describeLetterDelivery(t)).toBe("Not sent yet");
   });
 
-  it("reads naturally for a single open", () => {
-    const t = summarizeLetterEvents([open("2026-10-21T09:00:00Z")], SENT_AT);
-    expect(describeLetterTracking(t)).toBe("Opened once");
+  it("never tells the customer about opens, however many there are", () => {
+    // Asked for 2026-12-21: the open figure is the team's, not the
+    // customer's. It is still counted -- the admin screen reads it -- so
+    // this asserts on what is SAID, not on what is recorded.
+    const once = summarizeLetterEvents([open("2026-10-21T09:00:00Z")], SENT_AT);
+    const twice = summarizeLetterEvents([open("2026-10-21T09:00:00Z"), open("2026-10-22T09:00:00Z")], SENT_AT);
+
+    expect(once.openCount).toBe(1);
+    expect(twice.openCount).toBe(2);
+    for (const t of [once, twice]) {
+      expect(describeLetterDelivery(t)).not.toMatch(/open/i);
+      expect(describeLetterDelivery(t)).toBe("Sent");
+    }
+  });
+
+  it("still reports a delivery failure, which is the customer's to act on", () => {
+    const t = summarizeLetterEvents(
+      [{ type: "email.bounced", occurred_at: SENT_AT }, open("2026-10-21T09:00:00Z")],
+      SENT_AT,
+    );
+    expect(describeLetterDelivery(t)).toBe("Delivery failed");
   });
 });
 
