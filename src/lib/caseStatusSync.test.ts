@@ -273,3 +273,168 @@ describe("telling the customer", () => {
     expect(notifyCustomer).not.toHaveBeenCalled();
   });
 });
+
+// Reported 2026-12-21: "Notification is not coming in for every response
+// coming from the provider, Notification only came once, for the first
+// response from provider."
+//
+// The announcement used to live inside the once-per-case status
+// transition, so a provider's second and third replies said nothing.
+describe("a notification for every provider reply", () => {
+  // The sync now makes two different updates to `cases`: the claim on
+  // last_provider_reply_at, and the status advance. This records them
+  // separately so a test can say which one it means, and lets the claim
+  // be failed on its own to simulate a lost race.
+  function replyClient({ claimWins = true, statusAdvances = true } = {}) {
+    const updates: Record<string, unknown>[] = [];
+    const client = {
+      from(table: string) {
+        if (table === "cases") {
+          return {
+            update(values: Record<string, unknown>) {
+              updates.push(values);
+              const claiming = "last_provider_reply_at" in values;
+              const won = claiming ? claimWins : statusAdvances;
+              const chain = {
+                eq: () => chain,
+                is: () => chain,
+                select: async () => ({ data: won ? [{ id: "case-1" }] : [], error: null }),
+              };
+              return chain;
+            },
+          };
+        }
+        return {
+          select: () => ({ eq: () => ({ single: async () => ({ data: PROFILE }) }) }),
+        };
+      },
+    };
+    return { client: client as never, updates };
+  }
+
+  function reply(id: string, receivedAt: string, subject = "RE: dispute") {
+    return {
+      id,
+      direction: "INBOUND",
+      sender: "billing@hospital.example",
+      subject,
+      content_markdown: "We are reviewing the account.",
+      created_at: receivedAt,
+      analysis: null,
+      proposed_action: null,
+    };
+  }
+
+  function negWithReplies(messages: unknown[], status = "REPLY_RECEIVED") {
+    return { ...(neg(status) as object), messages } as never;
+  }
+
+  beforeEach(() => {
+    sendEmail.mockReset();
+    sendEmail.mockResolvedValue(undefined);
+    notifyAdmins.mockReset();
+    notifyAdmins.mockResolvedValue({ sent: 1 });
+    notifyCustomer.mockReset();
+    notifyCustomer.mockResolvedValue({ sent: 1 });
+  });
+
+  it("announces a second reply on a case that already reached response_received", async () => {
+    // The exact reported case: the status cannot advance again, so the
+    // old code returned before reaching any notification.
+    const { client } = replyClient({ statusAdvances: false });
+
+    await syncCaseFromNegotiation(
+      client,
+      { id: "case-1", user_id: "user-1", status: "response_received", last_provider_reply_at: "2026-12-20T10:00:00Z" },
+      negWithReplies([reply("m2", "2026-12-21T10:00:00Z")]),
+    );
+
+    expect(notifyCustomer).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ userId: "user-1", type: "provider_replied" }),
+    );
+  });
+
+  it("says nothing, and writes nothing, when a later poll sees the same reply again", async () => {
+    // Both halves matter. Re-announcing would spam the customer; writing
+    // the same high-water mark back on every poll would mean a database
+    // write per case per poll for no news. The cron sweeps every case, so
+    // that is the difference between a quiet run and a pointless one.
+    const { client, updates } = replyClient({ statusAdvances: false });
+
+    await syncCaseFromNegotiation(
+      client,
+      { id: "case-1", user_id: "user-1", status: "response_received", last_provider_reply_at: "2026-12-21T10:00:00Z" },
+      negWithReplies([reply("m2", "2026-12-21T10:00:00Z")]),
+    );
+
+    expect(notifyCustomer).not.toHaveBeenCalled();
+    expect(notifyAdmins).not.toHaveBeenCalled();
+    expect(updates).not.toContainEqual(expect.objectContaining({ last_provider_reply_at: expect.anything() }));
+  });
+
+  it("announces each of two replies that arrived between polls", async () => {
+    const { client } = replyClient({ statusAdvances: false });
+
+    await syncCaseFromNegotiation(
+      client,
+      { id: "case-1", user_id: "user-1", status: "response_received", last_provider_reply_at: "2026-12-20T10:00:00Z" },
+      negWithReplies([reply("m2", "2026-12-21T09:00:00Z"), reply("m3", "2026-12-21T11:00:00Z")]),
+    );
+
+    expect(notifyCustomer).toHaveBeenCalledTimes(2);
+  });
+
+  it("records the newest reply as the high-water mark", async () => {
+    const { client, updates } = replyClient({ statusAdvances: false });
+
+    await syncCaseFromNegotiation(
+      client,
+      { id: "case-1", user_id: "user-1", status: "response_received", last_provider_reply_at: "2026-12-20T10:00:00Z" },
+      negWithReplies([reply("m2", "2026-12-21T09:00:00Z"), reply("m3", "2026-12-21T11:00:00Z")]),
+    );
+
+    expect(updates).toContainEqual({ last_provider_reply_at: "2026-12-21T11:00:00Z" });
+  });
+
+  it("stays silent when another poll claimed the same reply first", async () => {
+    // Two polls read the same old mark; only one may announce.
+    const { client } = replyClient({ claimWins: false, statusAdvances: false });
+
+    await syncCaseFromNegotiation(
+      client,
+      { id: "case-1", user_id: "user-1", status: "response_received", last_provider_reply_at: "2026-12-20T10:00:00Z" },
+      negWithReplies([reply("m2", "2026-12-21T10:00:00Z")]),
+    );
+
+    expect(notifyCustomer).not.toHaveBeenCalled();
+  });
+
+  it("still announces once when the negotiation carries no messages at all", async () => {
+    // The floor: a caller handing over a summary with no messages must
+    // not silently stop notifying. This is the pre-existing behaviour.
+    const { client } = replyClient();
+
+    await syncCaseFromNegotiation(
+      client,
+      { id: "case-1", user_id: "user-1", status: "awaiting_response" },
+      neg("REPLY_RECEIVED"),
+    );
+
+    expect(notifyCustomer).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not announce twice when the reply was already announced by name", async () => {
+    // Belt and braces: the floor must not fire on top of the per-reply
+    // path, or the first reply would notify twice.
+    const { client } = replyClient();
+
+    await syncCaseFromNegotiation(
+      client,
+      { id: "case-1", user_id: "user-1", status: "awaiting_response", last_provider_reply_at: null },
+      negWithReplies([reply("m1", "2026-12-21T10:00:00Z")]),
+    );
+
+    expect(notifyCustomer).toHaveBeenCalledTimes(1);
+  });
+});

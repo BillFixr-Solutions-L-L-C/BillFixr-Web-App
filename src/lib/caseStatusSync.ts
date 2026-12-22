@@ -4,6 +4,7 @@ import { customerLanguage } from "@/lib/language";
 import { renderEmailCard, emailParagraph } from "@/lib/emailTemplate";
 import { escapeHtml } from "@/lib/html";
 import { providerHasResponded } from "@/lib/negotiationStatus";
+import { providerReplies } from "@/lib/negotiationDocuments";
 import { syncSettlementFigures } from "@/lib/settlementFigures";
 import { notifyAdmins } from "@/lib/adminNotifications";
 import type { AutomationNegotiation } from "@/types/automation-engine";
@@ -46,13 +47,94 @@ export type CaseStatusSyncResult =
  * or past that point — which is what makes it safe to call on every poll
  * and keeps the notification to exactly one send per case.
  */
+/**
+ * Tells the customer and the team about any provider reply newer than the
+ * last one they were told about, then moves the high-water mark.
+ *
+ * Never throws: like notifyCustomer and notifyAdmins, the thing being
+ * announced has already happened, and failing a status sync because a
+ * bell could not be rung would be the wrong trade.
+ *
+ * The mark is advanced with a conditional update on its own previous
+ * value, so two concurrent polls that both read the same old mark cannot
+ * both announce -- the second matches no row. That is the same guard the
+ * status transition uses, applied to the question actually being asked.
+ */
+async function announceNewReplies(
+  admin: SupabaseClient,
+  caseRow: { id: string; user_id: string; last_provider_reply_at?: string | null },
+  negotiation: Partial<Pick<AutomationNegotiation, "messages">>,
+): Promise<{ announced: number }> {
+  try {
+    // The caller may hand over a negotiation summary with no messages on
+    // it at all, which is not the same as one that has none.
+    const replies = providerReplies(negotiation.messages ? { messages: negotiation.messages } : null);
+    if (replies.length === 0) return { announced: 0 };
+
+    // providerReplies sorts newest first.
+    const newest = replies[0].receivedAt;
+    const newestAt = Date.parse(newest);
+    if (!Number.isFinite(newestAt)) return { announced: 0 };
+
+    const seenAt = caseRow.last_provider_reply_at ? Date.parse(caseRow.last_provider_reply_at) : null;
+    // Strictly newer. Equal means this is the same reply we announced,
+    // seen again by another poll.
+    if (seenAt !== null && Number.isFinite(seenAt) && newestAt <= seenAt) return { announced: 0 };
+
+    const unannounced = replies.filter((r) => {
+      const at = Date.parse(r.receivedAt);
+      if (!Number.isFinite(at)) return false;
+      return seenAt === null || !Number.isFinite(seenAt) ? true : at > seenAt;
+    });
+
+    // Claim the mark BEFORE announcing, conditional on the value we read.
+    // A poll that loses this race announces nothing, rather than both
+    // polls sending and the customer getting it twice.
+    const claim = admin.from("cases").update({ last_provider_reply_at: newest }).eq("id", caseRow.id);
+    const { data: claimed, error } = await (caseRow.last_provider_reply_at
+      ? claim.eq("last_provider_reply_at", caseRow.last_provider_reply_at)
+      : claim.is("last_provider_reply_at", null)
+    ).select("id");
+    if (error) {
+      console.error("Could not record the newest provider reply for", caseRow.id, error.message);
+      return { announced: 0 };
+    }
+    if (!claimed || claimed.length === 0) return { announced: 0 };
+
+    // One notice per reply, not one per batch: two replies that arrive
+    // between polls are two things the provider said.
+    for (const reply of unannounced) {
+      await notifyAdmins(admin, {
+        type: "provider_replied",
+        message: `A provider replied — case ${caseRow.id.slice(0, 8)}${
+          reply.subject ? `: ${reply.subject}` : ""
+        }`,
+        domain: "negotiation",
+      });
+      await notifyCustomer(admin, { userId: caseRow.user_id, type: "provider_replied" });
+    }
+    return { announced: unannounced.length };
+  } catch (err) {
+    console.error("Could not announce provider replies for", caseRow.id, err);
+    return { announced: 0 };
+  }
+}
+
 export async function syncCaseFromNegotiation(
   admin: SupabaseClient,
-  caseRow: { id: string; user_id: string; status: string; savings_found?: number | null; adjusted_total?: number | null },
+  caseRow: {
+    id: string;
+    user_id: string;
+    status: string;
+    savings_found?: number | null;
+    adjusted_total?: number | null;
+    last_provider_reply_at?: string | null;
+  },
   negotiation: Pick<
     AutomationNegotiation,
     "status" | "total_billed" | "original_balance_due" | "settled_amount"
-  >,
+  > &
+    Partial<Pick<AutomationNegotiation, "messages">>,
 ): Promise<CaseStatusSyncResult> {
   // The settlement figures first, and outside every early return below:
   // the success fee is computed from cases.savings_found, so the column
@@ -85,6 +167,29 @@ export async function syncCaseFromNegotiation(
     console.error("Could not sync settlement figures for", caseRow.id, err);
   }
 
+  // Every reply is news, and the status transition below is not.
+  //
+  // This used to live inside that transition, which is deliberately
+  // once-per-case -- it is what stops two concurrent polls announcing the
+  // same reply twice. But a provider's SECOND reply, and the third,
+  // announced nothing: the case was already at `response_received`, the
+  // conditional update matched no row, and this function returned before
+  // reaching the notification. Reported 2026-12-21: "Notification only
+  // came once, for the first response from provider."
+  //
+  // Polls repeating and replies repeating are different questions. This
+  // one is answered by a high-water mark over the replies themselves:
+  // cases.last_provider_reply_at holds the newest reply anyone has been
+  // told about, so a newer one is owed a notification however many times
+  // this runs, and an unchanged one is owed nothing however many polls
+  // see it.
+  //
+  // Deliberately above the `providerHasResponded` gate: a negotiation can
+  // carry a new inbound message while its status says something else
+  // entirely (settled, held for review), and a reply on a case that is no
+  // longer advanceable is still a reply the team needs to see.
+  const { announced } = await announceNewReplies(admin, caseRow, negotiation);
+
   if (!providerHasResponded(negotiation.status)) {
     return { changed: false, reason: "no_response_yet" };
   }
@@ -114,20 +219,40 @@ export async function syncCaseFromNegotiation(
   // A held settlement is the one that matters most. The engine parks it
   // when a finding needs a person, and until somebody opens that case the
   // negotiation cannot finish — there was nothing anywhere that said so.
-  const held = negotiation.status === "HELD_FOR_REVIEW";
-  await notifyAdmins(admin, {
-    type: held ? "settlement_held" : "provider_replied",
-    message: held
-      ? `A provider replied and the settlement needs review before we accept — case ${caseRow.id.slice(0, 8)}`
-      : `A provider replied — case ${caseRow.id.slice(0, 8)}`,
-    domain: "negotiation",
-  });
+  // A held settlement is announced here, because it genuinely belongs to
+  // the transition: the engine parks a settlement when a finding needs a
+  // person, and until somebody opens that case the negotiation cannot
+  // finish.
+  if (negotiation.status === "HELD_FOR_REVIEW") {
+    await notifyAdmins(admin, {
+      type: "settlement_held",
+      message: `A provider replied and the settlement needs review before we accept — case ${caseRow.id.slice(0, 8)}`,
+      domain: "negotiation",
+    });
+  }
 
-  // And the customer, in the same once-per-case block. The email below
-  // says the same thing, but email is a message, not a record: someone
-  // who opens the dashboard next week with the mail archived had no way
-  // to see that the provider ever answered.
-  await notifyCustomer(admin, { userId: caseRow.user_id, type: "provider_replied" });
+  // "A provider replied" normally comes from announceNewReplies above,
+  // which fires for every reply instead of only the one that moved the
+  // status. This is the floor under it.
+  //
+  // That function can only speak if it has a reply to point at, and a
+  // caller is free to hand over a negotiation summary carrying no
+  // messages. Without this, such a caller would announce nothing at all,
+  // and the regression -- no notification rather than one too few --
+  // would be worse than the bug being fixed. So when the status says a
+  // provider answered and no reply was announceable, the transition still
+  // says it once, exactly as it always did.
+  if (announced === 0) {
+    await notifyAdmins(admin, {
+      type: "provider_replied",
+      message: `A provider replied — case ${caseRow.id.slice(0, 8)}`,
+      domain: "negotiation",
+    });
+    // Email is a message, not a record: someone who opens the dashboard
+    // next week with the mail archived had no way to see that the
+    // provider ever answered.
+    await notifyCustomer(admin, { userId: caseRow.user_id, type: "provider_replied" });
+  }
 
   let emailed = false;
   // communication_language, not the display cookie: what the customer

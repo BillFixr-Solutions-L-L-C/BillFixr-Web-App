@@ -76,7 +76,7 @@ export async function GET() {
   // would otherwise refuse.
   const { data: cases, error } = await supabase
     .from("cases")
-    .select("id, user_id, status, negotiation_id, savings_found, adjusted_total")
+    .select("id, user_id, status, negotiation_id, savings_found, adjusted_total, last_provider_reply_at")
     .eq("user_id", user.id)
     .not("negotiation_id", "is", null)
     .not("status", "in", `(${[...COMPLETED_STATUSES, "response_received"].join(",")})`)

@@ -89,7 +89,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
 
   const { data: caseRow } = await supabase
     .from("cases")
-    .select("id, user_id, status, negotiation_id, savings_found, adjusted_total")
+    .select("id, user_id, status, negotiation_id, savings_found, adjusted_total, last_provider_reply_at")
     .eq("id", id)
     .single();
   if (!caseRow) {
