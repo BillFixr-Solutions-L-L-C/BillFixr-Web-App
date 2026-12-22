@@ -3,6 +3,7 @@ import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { isCaseCompleted } from "@/lib/caseStatus";
 import { watermarkDocument } from "@/lib/watermarkDocument";
+import { isSuccessFeePaid } from "@/lib/successFeePaid";
 
 // Case documents used to be handed out as signed storage URLs, which meant
 // the bytes never passed through us and could not carry a watermark — the
@@ -13,6 +14,14 @@ import { watermarkDocument } from "@/lib/watermarkDocument";
 // The customer's own uploaded bill is deliberately NOT routed through
 // here: it is their document, they already have it, and stamping it would
 // protect nothing.
+//
+// A watermark is not a paywall. The corrected bill is the one document in
+// here that is sold rather than marked -- it is the whole point of the
+// success fee -- and this route was serving it to anyone who owned the
+// case, viewable and downloadable, with the engine's paywall sitting
+// uselessly beside it on a different route (reported 2026-12-21). The
+// provider-emailed copy was locked; the identical copy staff uploaded by
+// hand was not.
 
 const CONTENT_TYPES: Record<string, string> = {
   pdf: "application/pdf",
@@ -41,7 +50,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   // rather than this route trying to remember the rule.
   const { data: doc } = await supabase
     .from("case_documents")
-    .select("id, filename, storage_url, user_id, cases(status)")
+    .select("id, type, filename, storage_url, user_id, case_id, cases(status)")
     .eq("id", id)
     .single();
 
@@ -51,6 +60,17 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
 
   const caseRow = Array.isArray(doc.cases) ? doc.cases[0] : doc.cases;
   const inProgress = !caseRow || !isCaseCompleted(caseRow.status);
+
+  // Checked against the payment, not against the case status: a case is
+  // `resolved` -- which isCaseCompleted() counts as completed -- before
+  // the fee is charged, and `closed` cases exist that never owed one.
+  //
+  // 402 rather than 404. The document is real and the customer is
+  // entitled to know it exists; what is missing is the payment, and
+  // saying so is the difference between a paywall and a bug.
+  if (doc.type === "new_bill" && !(doc.case_id && (await isSuccessFeePaid(supabase, doc.case_id)))) {
+    return NextResponse.json({ error: "The revised bill unlocks once the fee is paid." }, { status: 402 });
+  }
 
   const admin = createAdminClient();
   const { data: blob, error } = await admin.storage.from("bills").download(doc.storage_url);

@@ -308,9 +308,9 @@ export default function ActiveCasePage() {
           ? {
               receivedAt: negotiation.revised_bill_received_at ?? null,
               hasPdf: negotiation.revised_bill_has_pdf,
-              unlocked: negotiation.completion_paid,
             }
           : null,
+        completionFeePaid: Boolean(negotiation?.completion_paid),
         revisedBillUrl: `/api/dashboard/cases/${selectedCase.id}/revised-bill/pdf`,
         engineLetterUrl: (messageId) =>
           `/api/dashboard/cases/${selectedCase.id}/engine-letter/${messageId}`,

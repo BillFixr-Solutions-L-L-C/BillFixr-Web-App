@@ -553,12 +553,13 @@ describe("buildCaseDocumentRows — the corrected bill the engine is holding", (
   // uploaded to the client profile." Nobody uploads it -- the hospital
   // emails it and the engine reads it out of its own inbox -- so the row
   // looked only at `stored` and stayed greyed out forever.
-  const paid = { receivedAt: "2026-12-19T09:00:00Z", hasPdf: true, unlocked: true };
+  const arrived = { receivedAt: "2026-12-19T09:00:00Z", hasPdf: true };
 
   it("lists the bill as received instead of as not available yet", async () => {
     const rows = await buildCaseDocumentRows(supabaseWithSignedUrls(), {
       ...BASE,
-      revisedBill: paid,
+      revisedBill: arrived,
+      completionFeePaid: true,
       revisedBillUrl: "/api/dashboard/cases/c1/revised-bill/pdf",
     });
     const row = rows.find((r) => r.label === "New Bill");
@@ -573,7 +574,8 @@ describe("buildCaseDocumentRows — the corrected bill the engine is holding", (
   it("is openable and downloadable once the fee is paid", async () => {
     const rows = await buildCaseDocumentRows(supabaseWithSignedUrls(), {
       ...BASE,
-      revisedBill: paid,
+      revisedBill: arrived,
+      completionFeePaid: true,
       revisedBillUrl: "/api/dashboard/cases/c1/revised-bill/pdf",
     });
     const row = rows.find((r) => r.label === "New Bill");
@@ -585,7 +587,8 @@ describe("buildCaseDocumentRows — the corrected bill the engine is holding", (
   it("says it has arrived, but offers no link, until the fee is paid", async () => {
     const rows = await buildCaseDocumentRows(supabaseWithSignedUrls(), {
       ...BASE,
-      revisedBill: { ...paid, unlocked: false },
+      revisedBill: arrived,
+      completionFeePaid: false,
       revisedBillUrl: "/api/dashboard/cases/c1/revised-bill/pdf",
     });
     const row = rows.find((r) => r.label === "New Bill");
@@ -602,7 +605,8 @@ describe("buildCaseDocumentRows — the corrected bill the engine is holding", (
   it("offers no link when the hospital sent text but no PDF", async () => {
     const rows = await buildCaseDocumentRows(supabaseWithSignedUrls(), {
       ...BASE,
-      revisedBill: { ...paid, hasPdf: false },
+      revisedBill: { ...arrived, hasPdf: false },
+      completionFeePaid: true,
       revisedBillUrl: "/api/dashboard/cases/c1/revised-bill/pdf",
     });
     const row = rows.find((r) => r.label === "New Bill");
@@ -613,7 +617,11 @@ describe("buildCaseDocumentRows — the corrected bill the engine is holding", (
   it("still says it arrived when the caller has nowhere to serve it from", async () => {
     // The admin screen: the engine will not release the file to anyone
     // until the fee is paid, so it passes no URL at all.
-    const rows = await buildCaseDocumentRows(supabaseWithSignedUrls(), { ...BASE, revisedBill: paid });
+    const rows = await buildCaseDocumentRows(supabaseWithSignedUrls(), {
+      ...BASE,
+      revisedBill: arrived,
+      completionFeePaid: true,
+    });
     const row = rows.find((r) => r.label === "New Bill");
     expect(row?.available).toBe(true);
     expect(row?.previewUrl).toBeNull();
@@ -622,7 +630,8 @@ describe("buildCaseDocumentRows — the corrected bill the engine is holding", (
   it("leaves the date empty rather than inventing one", async () => {
     const rows = await buildCaseDocumentRows(supabaseWithSignedUrls(), {
       ...BASE,
-      revisedBill: { ...paid, receivedAt: null },
+      revisedBill: { ...arrived, receivedAt: null },
+      completionFeePaid: true,
     });
     expect(rows.find((r) => r.label === "New Bill")?.date).toBeNull();
   });
@@ -632,7 +641,8 @@ describe("buildCaseDocumentRows — the corrected bill the engine is holding", (
     // provider sent, and the case should show both.
     const rows = await buildCaseDocumentRows(supabaseWithSignedUrls(), {
       ...BASE,
-      revisedBill: paid,
+      revisedBill: arrived,
+      completionFeePaid: true,
       stored: [
         {
           id: "d9",
@@ -657,5 +667,80 @@ describe("buildCaseDocumentRows — the corrected bill the engine is holding", (
     // and it is still an engine-dependent row, so an unreachable engine
     // retracts the claim rather than repeating it
     expect(dependsOnEngine(row!)).toBe(true);
+  });
+});
+
+describe("buildCaseDocumentRows — the corrected bill is what the fee buys", () => {
+  // The lock has to follow the document, not the route it arrived by.
+  // Staff uploading a scan of the corrected bill does not make it a
+  // different document, and this list was offering View and Download on
+  // that copy with no fee check anywhere behind it.
+  const storedBill = [
+    {
+      id: "d9",
+      type: "new_bill",
+      filename: "corrected.pdf",
+      storage_url: "u/corrected.pdf",
+      size_bytes: 2048,
+      received_on: "2026-12-20T00:00:00Z",
+      created_at: "2026-12-20T00:00:00Z",
+    },
+  ];
+
+  it("offers no link on an uploaded corrected bill until the fee is paid", async () => {
+    const rows = await buildCaseDocumentRows(supabaseWithSignedUrls(), {
+      ...BASE,
+      stored: storedBill,
+      completionFeePaid: false,
+    });
+    const row = rows.find((r) => r.id === "d9");
+    expect(row?.available).toBe(true);
+    expect(row?.locked).toBe(true);
+    expect(row?.previewUrl).toBeNull();
+    expect(row?.downloadUrl).toBeNull();
+  });
+
+  it("serves it once the fee is paid", async () => {
+    const rows = await buildCaseDocumentRows(supabaseWithSignedUrls(), {
+      ...BASE,
+      stored: storedBill,
+      completionFeePaid: true,
+    });
+    const row = rows.find((r) => r.id === "d9");
+    expect(row?.locked).toBeUndefined();
+    expect(row?.previewUrl).toBe("/api/dashboard/case-documents/d9");
+    expect(row?.downloadUrl).toBe("/api/dashboard/case-documents/d9?download=1");
+  });
+
+  it("locks it when the caller never established whether the fee was paid", async () => {
+    // The safe direction for a default. A caller that has forgotten to
+    // work out the payment state withholds a document it could have
+    // shown, rather than giving away the one the business runs on.
+    const rows = await buildCaseDocumentRows(supabaseWithSignedUrls(), { ...BASE, stored: storedBill });
+    expect(rows.find((r) => r.id === "d9")?.locked).toBe(true);
+  });
+
+  it("locks it even on a signed-storage caller, which is how staff read it", async () => {
+    const rows = await buildCaseDocumentRows(supabaseWithSignedUrls(), {
+      ...BASE,
+      stored: storedBill,
+      signStored: true,
+      completionFeePaid: false,
+    });
+    expect(rows.find((r) => r.id === "d9")?.previewUrl).toBeNull();
+  });
+
+  it("locks nothing else on the case", async () => {
+    const rows = await buildCaseDocumentRows(supabaseWithSignedUrls(), {
+      ...BASE,
+      completionFeePaid: false,
+      stored: [{ ...storedBill[0], id: "d8", type: "provider_response" }],
+    });
+    const row = rows.find((r) => r.id === "d8");
+    expect(row?.locked).toBeUndefined();
+    expect(row?.previewUrl).toBe("/api/dashboard/case-documents/d8");
+    // and the bill the customer uploaded themselves is never locked --
+    // it is their own document and they already have it
+    expect(rows.find((r) => r.id === "original-bill")?.previewUrl).toBeTruthy();
   });
 });
