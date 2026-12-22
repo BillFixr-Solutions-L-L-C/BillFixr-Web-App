@@ -24,6 +24,65 @@ const PENDING: CaseDocumentRow = {
   available: false,
 };
 
+// Reported 2026-12-21: "if I click on provider response it is showing
+// case details and not the provider response."
+//
+// Two rows in this list point into the app rather than at a file: the
+// analysis is a page, and the provider's reply is a panel further down the
+// same screen. Both were being handed to the document viewer, which puts
+// the url in an <iframe> -- and an in-page anchor resolves to the current
+// page, so the modal filled with the case screen itself.
+describe("CaseDocumentList rows that point into the app", () => {
+  const REPLY_ANCHOR: CaseDocumentRow = {
+    id: "provider-replies",
+    label: "Provider Responses",
+    status: "Received",
+    date: "2026-12-20",
+    sizeLabel: null,
+    previewUrl: "#provider-replies",
+    downloadUrl: null,
+    available: true,
+  };
+  const ANALYSIS_PAGE: CaseDocumentRow = {
+    ...REPLY_ANCHOR,
+    id: "analysis",
+    label: "Analysis Generated",
+    previewUrl: "/dashboard/documents/bill-1",
+  };
+
+  it("takes you to the reply panel instead of opening a viewer", () => {
+    render(<CaseDocumentList documents={[REPLY_ANCHOR]} />);
+
+    const view = screen.getByRole("link", { name: /View/ });
+    expect(view).toHaveAttribute("href", "#provider-replies");
+
+    fireEvent.click(view);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("navigates to the analysis page rather than framing it", () => {
+    render(<CaseDocumentList documents={[ANALYSIS_PAGE]} />);
+
+    expect(screen.getByRole("link", { name: /View/ })).toHaveAttribute(
+      "href",
+      "/dashboard/documents/bill-1",
+    );
+    expect(screen.queryByRole("button", { name: /View/ })).not.toBeInTheDocument();
+  });
+
+  it("still opens a real file in the viewer", () => {
+    // The fix must not turn every row into a link: a signed storage URL
+    // and the appeal letter's /api/ route are files, and opening those
+    // over the page is the behaviour this list exists for.
+    for (const url of ["https://signed/doc", "/api/admin/cases/c1/appeal-letter"]) {
+      const { unmount } = render(<CaseDocumentList documents={[{ ...REPLY_ANCHOR, previewUrl: url }]} />);
+      expect(screen.getByRole("button", { name: /View/ })).toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: /View/ })).not.toBeInTheDocument();
+      unmount();
+    }
+  });
+});
+
 describe("CaseDocumentList", () => {
   it("shows an available document's size and status", () => {
     render(<CaseDocumentList documents={[AVAILABLE]} />);

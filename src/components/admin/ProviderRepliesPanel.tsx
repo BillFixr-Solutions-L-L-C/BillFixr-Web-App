@@ -22,7 +22,10 @@ export default function ProviderRepliesPanel({ replies }: { replies: ProviderRep
   if (replies.length === 0) return null;
 
   return (
-    <div className="rounded-2xl bg-white p-6 shadow-sm">
+    // The id is the target of the "Provider Responses" row in the document
+    // list above (providerReplyAnchor on the admin case page). Without it
+    // that row pointed at an anchor nothing answered to.
+    <div id="provider-replies" className="rounded-2xl bg-white p-6 shadow-sm">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <p className="text-sm font-semibold uppercase tracking-wide text-primary-700">Provider Replies</p>
         <span className="text-xs text-gray-400">
