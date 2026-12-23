@@ -60,26 +60,76 @@ export type CaseStatusSyncResult =
  * both announce -- the second matches no row. That is the same guard the
  * status transition uses, applied to the question actually being asked.
  */
+/**
+ * Writes to the customer to say their provider answered.
+ *
+ * Lifted out of the status transition on 2026-12-23. It used to sit
+ * there and nowhere else, which made it once per case: the second reply
+ * from a billing office, and the third, produced an in-app notice and no
+ * email at all, because the transition had already happened and returned
+ * long before. Reported as "the notifications is not coming in to the
+ * client every time a new message comes in from the provider".
+ *
+ * Returns whether anything was sent. Never throws: the reply has already
+ * arrived and is already recorded, and an unreachable mail provider must
+ * not fail the sync that recorded it.
+ */
+async function emailProviderResponded(
+  admin: SupabaseClient,
+  caseRow: { id: string; user_id: string },
+): Promise<boolean> {
+  // communication_language, not the display cookie: what the customer
+  // chose when they first arrived is what we write to them in, however
+  // they have since set the website. See src/lib/language.ts.
+  const { data: profile } = await admin
+    .from("profiles")
+    .select("name, email, communication_language")
+    .eq("id", caseRow.user_id)
+    .single();
+  if (!profile?.email) return false;
+  try {
+    const copy = emailCopy("responseReceived", customerLanguage(profile));
+    await sendEmail({
+      to: profile.email,
+      subject: copy.subject,
+      html: renderEmailCard({
+        title: copy.heading,
+        heading: copy.heading,
+        bodyHtml: emailParagraph(
+          `${escapeHtml(greeting(profile.name, customerLanguage(profile)))} ${escapeHtml(copy.body)}`,
+        ),
+        cta: { text: copy.cta, href: "https://billfixr.com/dashboard/case" },
+      }),
+    });
+    return true;
+  } catch (err) {
+    // Best effort, exactly as the route this replaces had it: the status
+    // change already succeeded and must not be rolled back over an email.
+    console.error("Case status email failed for", caseRow.id, err);
+    return false;
+  }
+}
+
 async function announceNewReplies(
   admin: SupabaseClient,
   caseRow: { id: string; user_id: string; last_provider_reply_at?: string | null },
   negotiation: Partial<Pick<AutomationNegotiation, "messages">>,
-): Promise<{ announced: number }> {
+): Promise<{ announced: number; emailed: boolean }> {
   try {
     // The caller may hand over a negotiation summary with no messages on
     // it at all, which is not the same as one that has none.
     const replies = providerReplies(negotiation.messages ? { messages: negotiation.messages } : null);
-    if (replies.length === 0) return { announced: 0 };
+    if (replies.length === 0) return { announced: 0, emailed: false };
 
     // providerReplies sorts newest first.
     const newest = replies[0].receivedAt;
     const newestAt = Date.parse(newest);
-    if (!Number.isFinite(newestAt)) return { announced: 0 };
+    if (!Number.isFinite(newestAt)) return { announced: 0, emailed: false };
 
     const seenAt = caseRow.last_provider_reply_at ? Date.parse(caseRow.last_provider_reply_at) : null;
     // Strictly newer. Equal means this is the same reply we announced,
     // seen again by another poll.
-    if (seenAt !== null && Number.isFinite(seenAt) && newestAt <= seenAt) return { announced: 0 };
+    if (seenAt !== null && Number.isFinite(seenAt) && newestAt <= seenAt) return { announced: 0, emailed: false };
 
     const unannounced = replies.filter((r) => {
       const at = Date.parse(r.receivedAt);
@@ -97,9 +147,9 @@ async function announceNewReplies(
     ).select("id");
     if (error) {
       console.error("Could not record the newest provider reply for", caseRow.id, error.message);
-      return { announced: 0 };
+      return { announced: 0, emailed: false };
     }
-    if (!claimed || claimed.length === 0) return { announced: 0 };
+    if (!claimed || claimed.length === 0) return { announced: 0, emailed: false };
 
     // One notice per reply, not one per batch: two replies that arrive
     // between polls are two things the provider said.
@@ -113,10 +163,16 @@ async function announceNewReplies(
       });
       await notifyCustomer(admin, { userId: caseRow.user_id, type: "provider_replied" });
     }
-    return { announced: unannounced.length };
+
+    // One email for the batch, not one per reply. The in-app notices
+    // above are the record -- one for each thing the provider said -- and
+    // this is the nudge that sends them to read it. Two replies that
+    // landed between polls are one trip to the dashboard.
+    const emailed = await emailProviderResponded(admin, caseRow);
+    return { announced: unannounced.length, emailed };
   } catch (err) {
     console.error("Could not announce provider replies for", caseRow.id, err);
-    return { announced: 0 };
+    return { announced: 0, emailed: false };
   }
 }
 
@@ -188,7 +244,7 @@ export async function syncCaseFromNegotiation(
   // carry a new inbound message while its status says something else
   // entirely (settled, held for review), and a reply on a case that is no
   // longer advanceable is still a reply the team needs to see.
-  const { announced } = await announceNewReplies(admin, caseRow, negotiation);
+  const { announced, emailed: emailedForReply } = await announceNewReplies(admin, caseRow, negotiation);
 
   if (!providerHasResponded(negotiation.status)) {
     return { changed: false, reason: "no_response_yet" };
@@ -254,37 +310,13 @@ export async function syncCaseFromNegotiation(
     await notifyCustomer(admin, { userId: caseRow.user_id, type: "provider_replied" });
   }
 
-  let emailed = false;
-  // communication_language, not the display cookie: what the customer
-  // chose when they first arrived is what we write to them in, however
-  // they have since set the website. See src/lib/language.ts.
-  const { data: profile } = await admin
-    .from("profiles")
-    .select("name, email, communication_language")
-    .eq("id", caseRow.user_id)
-    .single();
-  if (profile?.email) {
-    try {
-      const copy = emailCopy("responseReceived", customerLanguage(profile));
-      await sendEmail({
-        to: profile.email,
-        subject: copy.subject,
-        html: renderEmailCard({
-          title: copy.heading,
-          heading: copy.heading,
-          bodyHtml: emailParagraph(
-            `${escapeHtml(greeting(profile.name, customerLanguage(profile)))} ${escapeHtml(copy.body)}`,
-          ),
-          cta: { text: copy.cta, href: "https://billfixr.com/dashboard/case" },
-        }),
-      });
-      emailed = true;
-    } catch (err) {
-      // Best effort, exactly as the route this replaces had it: the status
-      // change already succeeded and must not be rolled back over an email.
-      console.error("Case status email failed for", caseRow.id, err);
-    }
-  }
+  // The same floor as the notice above, for the same reason: when a
+  // caller hands over a negotiation summary with no messages on it,
+  // nothing was announceable and nothing has been emailed, so the
+  // transition still writes to them exactly as it always did. When a
+  // reply WAS announced, announceNewReplies has already sent it -- doing
+  // it again here would be the same mail twice for one reply.
+  const emailed = announced > 0 ? emailedForReply : await emailProviderResponded(admin, caseRow);
 
   return { changed: true, from: caseRow.status, to: "response_received", emailed };
 }
