@@ -24,6 +24,7 @@ anything that only works on one of them fails there.
 """
 
 import sqlite3
+import base64
 import json
 import os
 import re
@@ -292,6 +293,12 @@ def init_db():
         ("revised_bill_markdown", "TEXT"),
         ("revised_bill_received_at", "TEXT"),
         ("revised_bill_pdf_path", "TEXT"),
+        # The PDF itself, base64-encoded. revised_bill_pdf_path points into
+        # the container filesystem, which on Render free is wiped on every
+        # deploy and every spin-down -- so the path survived and the file did
+        # not, and the one document the customer pays for answered 404. The
+        # bytes live in the row for the same reason the row exists at all.
+        ("revised_bill_pdf_b64", "TEXT"),
         ("revised_bill_check_json", "TEXT"),
         # Payment references from the web app's payment provider, and its fee rate for this case
         ("commitment_payment_ref", "TEXT"),
@@ -450,6 +457,34 @@ class NegotiationRepository:
         return row["revised_bill_pdf_path"] if row else None
 
     @staticmethod
+    def get_revised_bill_pdf_bytes(negotiation_id: str) -> Optional[bytes]:
+        """The stored PDF itself, or None when this negotiation has no usable copy.
+
+        Falls back to the on-disk file for negotiations whose bill arrived
+        before the bytes were stored in the row, and for those the file may
+        well be gone -- which is the whole reason the column exists.
+        """
+        conn = get_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT revised_bill_pdf_b64 FROM negotiations WHERE id = ? OR tracking_code = ?",
+            (negotiation_id, negotiation_id),
+        )
+        row = cursor.fetchone()
+        conn.close()
+        encoded = row["revised_bill_pdf_b64"] if row else None
+        if encoded:
+            try:
+                return base64.b64decode(encoded)
+            except Exception as exc:
+                print(f"[REVISED-BILL] {negotiation_id}: stored PDF will not decode ({exc})", flush=True)
+        path = NegotiationRepository.get_revised_bill_pdf_path(negotiation_id)
+        if path and os.path.exists(path):
+            with open(path, "rb") as f:
+                return f.read()
+        return None
+
+    @staticmethod
     def get_revised_bill(negotiation_id: str) -> Optional[str]:
         """Reads the revised bill directly, bypassing the paywall check in get_negotiation."""
         conn = get_connection()
@@ -585,10 +620,16 @@ class NegotiationRepository:
         # The revised bill is only released once the completion fee is paid.
         neg["completion_paid"] = bool(neg.get("completion_paid"))
         neg["commitment_paid"] = bool(neg.get("commitment_paid"))
-        neg["revised_bill_has_pdf"] = bool(neg.get("revised_bill_pdf_path"))
+        neg["revised_bill_has_pdf"] = bool(
+            neg.get("revised_bill_pdf_b64") or neg.get("revised_bill_pdf_path")
+        )
         neg["revised_bill_available"] = bool(neg.get("revised_bill_markdown")) or neg["revised_bill_has_pdf"]
         # The file path never leaves the server, and the text is hidden until the fee is paid.
         neg.pop("revised_bill_pdf_path", None)
+        # Nor do the bytes: this dict is the body of every negotiation
+        # response, and a scanned hospital bill would be megabytes of
+        # base64 on each one. The PDF has its own endpoint.
+        neg.pop("revised_bill_pdf_b64", None)
         if not neg["completion_paid"]:
             neg["revised_bill_markdown"] = None
         if neg.get("revised_bill_check_json"):

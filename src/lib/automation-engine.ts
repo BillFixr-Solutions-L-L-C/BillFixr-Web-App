@@ -600,6 +600,13 @@ export async function fetchRevisedBillPdf(negotiationId: string): Promise<Respon
   return automationEngineFetch(`/api/negotiations/${negotiationId}/revised-bill/pdf`);
 }
 
+// GET /api/negotiations/{id}/revised-bill/staff-pdf — the same file without the
+// completion-fee gate, for the team working the case. Admin-gate every
+// caller: the engine does not, it trusts the API key.
+export async function fetchRevisedBillStaffPdf(negotiationId: string): Promise<Response> {
+  return automationEngineFetch(`/api/negotiations/${negotiationId}/revised-bill/staff-pdf`);
+}
+
 // POST /api/negotiations/{id}/dispatch-fallback — sends the dispute letter via
 // e-Fax (Phaxio) or Certified Mail (Lob) when email bounces or is unavailable.
 export async function dispatchFallbackChannel(

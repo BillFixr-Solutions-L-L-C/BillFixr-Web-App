@@ -194,17 +194,20 @@ export default async function CaseDetailPage({ params }: { params: Promise<{ id:
     providerReplyAnchor: replies.length ? "#provider-replies" : undefined,
     engineLetterUrl: (messageId) => `/api/admin/cases/${id}/engine-letter/${messageId}`,
     // Whether the corrected bill has arrived is the question this screen
-    // exists to answer, and the list was answering it wrongly. No URL:
-    // the engine refuses to release the file until the completion fee is
-    // paid, whoever is asking, so the row says received-and-locked
-    // rather than linking at a 402. Staff needing the file itself have
-    // the provider's email on the panel below.
+    // exists to answer, and the list was answering it wrongly. It now
+    // links to the file as well: the engine's completion-fee gate exists
+    // to withhold the bill from the CUSTOMER, and staff were reaching it
+    // through the customer's route and getting that gate, so the team
+    // checking the corrected bill against the agreed figure could not
+    // open it. /revised-bill/pdf below is admin-gated and goes to the
+    // engine's staff route, which skips the fee.
     revisedBill: negotiation?.revised_bill_available
       ? {
           receivedAt: negotiation.revised_bill_received_at ?? null,
           hasPdf: negotiation.revised_bill_has_pdf,
         }
       : null,
+    revisedBillUrl: `/api/admin/cases/${id}/revised-bill/pdf`,
     // Staff are not the ones being charged. The fee withholds the
     // corrected bill from the CUSTOMER until they pay for it; the team
     // working the case needs the file to work the case, and reads it

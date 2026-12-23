@@ -5,7 +5,7 @@ FastAPI Server for BillFixr: AI Medical Bill Auditor and Negotiator.
 import hmac
 import os
 from typing import Optional, Dict, Any
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
@@ -1654,6 +1654,18 @@ async def get_revised_bill(negotiation_id: str):
         "has_pdf": bool(NegotiationRepository.get_revised_bill_pdf_path(negotiation_id)),
     }
 
+def _revised_bill_pdf_response(negotiation_id: str) -> Response:
+    """The stored PDF, or 404. Says nothing about who may see it -- callers decide that."""
+    pdf_bytes = NegotiationRepository.get_revised_bill_pdf_bytes(negotiation_id)
+    if not pdf_bytes:
+        raise HTTPException(status_code=404, detail="No PDF was received for this bill.")
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": 'inline; filename="revised-bill.pdf"'},
+    )
+
+
 @app.get("/api/negotiations/{negotiation_id}/revised-bill/pdf")
 async def get_revised_bill_pdf(negotiation_id: str):
     neg = NegotiationRepository.get_negotiation(negotiation_id)
@@ -1664,10 +1676,28 @@ async def get_revised_bill_pdf(negotiation_id: str):
             status_code=402,
             detail={"message": "Pay the completion fee to access your new bill.", "completion_fee": neg.get("completion_fee")},
         )
-    path = NegotiationRepository.get_revised_bill_pdf_path(negotiation_id)
-    if not path or not os.path.exists(path):
-        raise HTTPException(status_code=404, detail="No PDF was received for this bill.")
-    return FileResponse(path, media_type="application/pdf", filename="revised-bill.pdf", content_disposition_type="inline")
+    return _revised_bill_pdf_response(negotiation_id)
+
+
+@app.get("/api/negotiations/{negotiation_id}/revised-bill/staff-pdf")
+async def get_revised_bill_staff_pdf(negotiation_id: str):
+    """The same file, without the completion-fee gate.
+
+    The fee withholds the corrected bill from the CUSTOMER until they pay
+    for it. It was also withholding it from the team working the case,
+    whoever asked -- so the people who are supposed to check the bill
+    against the agreed figure could not open the bill. That is not what
+    the paywall is for.
+
+    This route is reachable only with the engine API key, which lives in
+    the web app. The web app admin-gates it; the customer-facing route
+    above is a different URL and never reaches this one, so there is no
+    flag a customer request could flip to get here.
+    """
+    neg = NegotiationRepository.get_negotiation(negotiation_id)
+    if not neg:
+        raise HTTPException(status_code=404, detail="Negotiation session not found.")
+    return _revised_bill_pdf_response(negotiation_id)
 
 # The demo UI is for demos only. Set ENABLE_DEMO_UI=0 in production.
 ENABLE_DEMO_UI = os.getenv("ENABLE_DEMO_UI", "1") == "1"
