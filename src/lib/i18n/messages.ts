@@ -385,6 +385,23 @@ export const MESSAGES = {
     "info.searching": "Searching…",
 
     // --- payment ---
+    // --- HIPAA authorization (upload flow, before the fee) ---
+    "hipaa.title": "Authorize us to act for you",
+    "hipaa.intro":
+      "Your provider may only discuss your bill with someone you have authorized in writing. Read this authorization, then sign it below.",
+    "hipaa.documentLabel": "Authorization document",
+    "hipaa.fullName": "Your full legal name",
+    "hipaa.fullNameHint": "Typing your name here is your signature.",
+    "hipaa.dob": "Your date of birth",
+    "hipaa.dobHint": "Your provider uses this to confirm the account is yours.",
+    "hipaa.agree":
+      "I have read this authorization and I authorize BillFixr to act as my representative for this bill.",
+    "hipaa.submit": "I authorize",
+    "hipaa.signing": "Recording your authorization…",
+    "hipaa.signedOn": "Signed on {date}",
+    "hipaa.missingInfo":
+      "We still need your hospital and account details. Go back and complete your case information first.",
+    "hipaa.error": "We could not record your authorization. Please try again.",
     "pay.commitmentFee": "Commitment fee",
     "pay.proceed": "Proceed to Payment",
     "pay.confirm": "Confirm Payment",
@@ -980,6 +997,23 @@ export const MESSAGES = {
     "info.searchByAi": "Buscar con IA",
     "info.searching": "Buscando…",
 
+    // --- HIPAA authorization (upload flow, before the fee) ---
+    "hipaa.title": "Autorízanos a actuar en tu nombre",
+    "hipaa.intro":
+      "Tu proveedor solo puede hablar de tu factura con alguien a quien hayas autorizado por escrito. Lee esta autorización y fírmala abajo.",
+    "hipaa.documentLabel": "Documento de autorización",
+    "hipaa.fullName": "Tu nombre legal completo",
+    "hipaa.fullNameHint": "Escribir tu nombre aquí es tu firma.",
+    "hipaa.dob": "Tu fecha de nacimiento",
+    "hipaa.dobHint": "Tu proveedor la usa para confirmar que la cuenta es tuya.",
+    "hipaa.agree":
+      "He leído esta autorización y autorizo a BillFixr a actuar como mi representante para esta factura.",
+    "hipaa.submit": "Autorizo",
+    "hipaa.signing": "Registrando tu autorización…",
+    "hipaa.signedOn": "Firmada el {date}",
+    "hipaa.missingInfo":
+      "Todavía necesitamos los datos de tu hospital y tu cuenta. Vuelve y completa la información de tu caso primero.",
+    "hipaa.error": "No pudimos registrar tu autorización. Inténtalo de nuevo.",
     "pay.commitmentFee": "Cuota de compromiso",
     "pay.proceed": "Ir al pago",
     "pay.confirm": "Confirmar pago",

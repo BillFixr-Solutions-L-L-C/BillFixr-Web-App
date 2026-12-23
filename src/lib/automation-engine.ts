@@ -303,6 +303,8 @@ export async function startNegotiation(input: StartNegotiationInput): Promise<Au
       support_email: input.supportEmail ?? "",
       commitment_paid: true,
       commitment_payment_ref: input.commitmentPaymentRef,
+      hipaa_authorization: input.hipaaAuthorization,
+      patient_dob: input.patientDob,
       completion_fee_rate: input.completionFeeRate,
       external_ref: input.caseId,
       open_pixel_url: input.openPixelUrl ?? null,

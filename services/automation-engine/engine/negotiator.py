@@ -80,8 +80,20 @@ def generate_hipaa_authorization(
     account_number: str,
     dob: str = "On File"
 ) -> str:
-    """
-    Generates a formal HIPAA Designation of Authorized Representative form (45 CFR § 164.508).
+    """An UNEXECUTED authorization form. Never send this to a provider.
+
+    The patient signs their authorization in the web app, which composes
+    the text, records the signature and passes the signed document to
+    /api/negotiations/start. This remains only for a negotiation started
+    without one -- a QA run, or a caller that predates the field -- so
+    the record has something in the column.
+
+    It used to close with "Signed: <name> (Electronically signed &
+    verified)" over "Date: Current Date". Read quickly, that is a signed
+    form; it was nothing of the kind, and the one document whose entire
+    value is that it was executed is the last one to be ambiguous about
+    it. It now says what it is, so enclosing it by mistake misleads
+    nobody.
     """
     return f"""# DESIGNATION OF AUTHORIZED REPRESENTATIVE & HIPAA RELEASE OF INFORMATION
 **(Pursuant to 45 C.F.R. § 164.508 and State Patient Privacy Laws)**
@@ -101,9 +113,11 @@ This authorization permits {provider_name} to release and discuss with my design
 **4. REVOCATION & EXPIRATION:**
 This authorization remains valid for one (1) year from the date of execution or until written revocation is provided to the billing office. A photocopy or electronic reproduction of this authorization shall be considered as valid as the original.
 
-**ELECTRONIC SIGNATURE & CONSENT:**
-Signed: *{patient_name}* (Electronically signed & verified)  
-Date: Current Date
+**NOT EXECUTED:**
+This form has not been signed. No signature, date of execution or identity
+verification has been recorded for it, and it does not authorize
+{provider_name} to disclose anything to anybody. It is a blank awaiting the
+patient's signature.
 """
 
 # Statuses where autopilot must not send follow-ups: settled, finished, or waiting on a person.
@@ -1181,31 +1195,57 @@ def send_promise_acknowledgement(neg: Dict[str, Any], kind: str, status: str) ->
     return receipt
 
 
-def build_authorisation_request_answer_markdown(neg: Dict[str, Any], said_on: Optional[str]) -> str:
+def authorisation_is_signed(neg: Dict[str, Any]) -> bool:
+    """Whether this case holds an authorisation the patient actually signed.
+
+    From the recorded flag and not from the text, because the text alone
+    cannot be read for this: the engine's own template used to close with
+    a signature line and a literal "Current Date", and read quickly it
+    looked executed. The web app composes, shows and records the real
+    one, and tells us so when the negotiation starts.
+    """
+    return bool(neg.get("hipaa_authorization_signed")) and bool(
+        (neg.get("hipaa_authorization_text") or "").strip()
+    )
+
+
+def build_authorisation_request_answer_markdown(
+    neg: Dict[str, Any], said_on: Optional[str], enclosed: bool = False
+) -> str:
     """The answer to a provider who wants the patient's written authorisation.
 
-    What this letter must not do is the whole of its design. It must not
-    claim an authorisation exists, enclose one, or describe one as
-    signed: nothing in this product collects a patient signature, and
-    `generate_hipaa_authorization` renders an unexecuted template --
-    "Signed: <name> (Electronically signed & verified)", "Date: Current
-    Date", "Date of Birth: On File". Sending that to a covered entity
-    would assert an execution that never happened, on the one document
-    whose entire value is that it was executed.
+    Two answers, and which one is true depends on the case. Until
+    2026-12-23 only the second could be: nothing in this product
+    collected a patient signature, and the engine's own form was an
+    unexecuted template, so the letter said the authorisation was being
+    obtained and asked nothing further of the provider. Patients now sign
+    in the web app before any letter goes out, so for a case started
+    since then the honest answer is the document itself.
 
-    So it says the true thing instead: the request is noted, the
-    authorisation is being obtained, and nothing further is asked of them
-    until it is. The provider is entitled to withhold the account
-    information until then, and this letter does not pretend otherwise.
+    Neither version may claim an execution that did not happen. That is
+    the whole design of this letter: it is the one document whose entire
+    value is that it was executed.
     """
     on_date = f" of {said_on}" if said_on else ""
-    return f"""# Authorisation request received - Account #{neg['account_number']}
+    head = f"""# Authorisation request received - Account #{neg['account_number']}
 
 **Provider:** {neg['provider_name']}
 **Patient:** {neg['patient_name']}
 **Account #:** {neg['account_number']}
 **Tracking Ref:** {neg['tracking_code']}
+"""
+    if enclosed:
+        return head + f"""
+Thank you for your message{on_date}. The written authorisation you have asked for is enclosed below. It was signed electronically by {neg['patient_name']}, who gave their full legal name and date of birth and affirmed the designation; the enclosure carries the date of signature, and we retain the record of it.
 
+It appoints us as {neg['patient_name']}'s representative for the billing and financial records of this account only, under 45 C.F.R. 164.508. It does not extend to psychotherapy notes or substance abuse records, and it may be revoked in writing at any time.
+
+With that in your hands, we ask that you respond to the dispute set out in our earlier letter, and that this account remain noted as in dispute with collection activity and credit reporting paused while it is reviewed.
+
+Sincerely,
+**BillFixr Patient Financial Advocacy (Auto-Pilot)**
+"""
+    return head + f"""
 Thank you for your message{on_date}. We note your requirement for written authorisation from {neg['patient_name']} before this account is discussed with us, and we are obtaining it.
 
 We are not asking you to release any account information until that authorisation is in your hands. We will provide it to this thread, and we will not press the matters set out in our dispute until we have.
@@ -1239,8 +1279,9 @@ def answer_authorisation_request(neg: Dict[str, Any]) -> Dict[str, Any]:
     last_parent_id = neg.get("last_message_id") or root_msg_id
     thread_refs = f"{root_msg_id} {last_parent_id}".strip() if root_msg_id != last_parent_id else root_msg_id
     subject = f"Re: Authorisation request received [{tracking_code}]"
+    enclosed = authorisation_is_signed(neg)
     body = build_authorisation_request_answer_markdown(
-        neg, said_at.strftime("%B %d, %Y") if said_at else None
+        neg, said_at.strftime("%B %d, %Y") if said_at else None, enclosed=enclosed
     )
 
     receipt = email_dispatcher.dispatch_dispute_packet(
@@ -1251,13 +1292,13 @@ def answer_authorisation_request(neg: Dict[str, Any]) -> Dict[str, Any]:
         tracking_code=tracking_code,
         patient_email="",
         sender_email=ADVOCATE_EMAIL,
-        # Deliberately False, and not for the usual reason. This is the
-        # one letter whose subject IS the authorisation, so enclosing the
-        # stored hipaa_auth_text is the obvious move and the wrong one:
-        # it is an unexecuted template that prints a signature line and a
-        # literal "Current Date". Nothing collects a patient signature in
-        # this product -- see build_authorisation_request_answer_markdown.
-        include_legal_attachment=False,
+        # This is the one letter whose subject IS the authorisation, so
+        # it encloses it -- but only where one was signed. The stored
+        # text is otherwise the engine's unexecuted template, and sending
+        # that to a covered entity would assert an execution that never
+        # happened.
+        hipaa_authorization_text=neg.get("hipaa_authorization_text") or "",
+        include_legal_attachment=enclosed,
         in_reply_to=last_parent_id,
         references=thread_refs,
         tags=case_tags(neg.get("external_ref")),
@@ -1281,7 +1322,11 @@ def answer_authorisation_request(neg: Dict[str, Any]) -> Dict[str, Any]:
             "generated_at": now.isoformat(),
         },
         proposed_action={
-            "recommended_action": "Obtain the patient's written authorisation. Nothing else moves until it exists."
+            "recommended_action": (
+                "The signed authorisation has been sent. Press the dispute."
+                if enclosed
+                else "Obtain the patient's written authorisation. Nothing else moves until it exists."
+            )
         },
         status="SENT",
         message_id_header=receipt.get("message_id"),
@@ -1289,14 +1334,24 @@ def answer_authorisation_request(neg: Dict[str, Any]) -> Dict[str, Any]:
         references_header=thread_refs,
     )
     NegotiationRepository.update_fields(neg["id"], auth_request_answered_at=now.isoformat())
-    add_client_notice(
-        neg["id"],
-        "Your provider needs your written authorisation",
-        "Your provider will not discuss this bill with us until they have written authorisation from you. "
-        "We have confirmed to them that we are obtaining it and asked them to pause collection activity "
-        "meanwhile. Our team will contact you to complete it. Nothing else on your case moves until it is "
-        "done, and you do not need to contact the provider yourself.",
-    )
+    if enclosed:
+        add_client_notice(
+            neg["id"],
+            "We sent your provider the authorisation you signed",
+            "Your provider asked for written authorisation before discussing this bill with us. We have "
+            "sent them the authorisation you signed when you started this case and asked them to answer "
+            "the dispute. There is nothing for you to do, and you do not need to contact the provider "
+            "yourself.",
+        )
+    else:
+        add_client_notice(
+            neg["id"],
+            "Your provider needs your written authorisation",
+            "Your provider will not discuss this bill with us until they have written authorisation from you. "
+            "We have confirmed to them that we are obtaining it and asked them to pause collection activity "
+            "meanwhile. Our team will contact you to complete it. Nothing else on your case moves until it is "
+            "done, and you do not need to contact the provider yourself.",
+        )
     return receipt
 
 

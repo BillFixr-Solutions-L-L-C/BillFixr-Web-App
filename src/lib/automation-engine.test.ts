@@ -14,6 +14,10 @@ import {
 } from "./automation-engine";
 import type { AutomationAuditResult } from "@/types/automation-engine";
 
+// Stands in for the text src/lib/hipaaAuthorization.ts composes; what
+// matters here is that the client forwards it untouched.
+const SIGNED_AUTHORIZATION = "# DESIGNATION OF AUTHORIZED REPRESENTATIVE ... Signed: **Jordan Taylor**";
+
 const fetchMock = vi.fn();
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -66,7 +70,9 @@ describe("automation engine client", () => {
       initialOffer: 150,
       hospitalEmail: "billing@hospital.example",
       caseId: "case-1",
-      commitmentPaymentRef: "pi_commit",
+      hipaaAuthorization: SIGNED_AUTHORIZATION,
+    patientDob: "1984-03-02",
+    commitmentPaymentRef: "pi_commit",
       completionFeeRate: 0.15,
     });
 
@@ -98,7 +104,9 @@ describe("automation engine client", () => {
       initialOffer: 150,
       hospitalEmail: "billing@hospital.example",
       caseId: "case-1",
-      commitmentPaymentRef: "pi_commit",
+      hipaaAuthorization: SIGNED_AUTHORIZATION,
+    patientDob: "1984-03-02",
+    commitmentPaymentRef: "pi_commit",
       openPixelUrl: "https://www.billfixr.com/api/track/open/case.sig",
     });
 
@@ -119,7 +127,9 @@ describe("automation engine client", () => {
       initialOffer: 150,
       hospitalEmail: "billing@hospital.example",
       caseId: "case-1",
-      commitmentPaymentRef: "pi_commit",
+      hipaaAuthorization: SIGNED_AUTHORIZATION,
+    patientDob: "1984-03-02",
+    commitmentPaymentRef: "pi_commit",
     });
 
     expect(JSON.parse(lastCall().init.body as string).open_pixel_url).toBeNull();

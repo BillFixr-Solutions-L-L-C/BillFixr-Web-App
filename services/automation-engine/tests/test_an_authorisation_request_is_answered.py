@@ -27,16 +27,23 @@ template prints
     Date: Current Date
     Date of Birth: On File
 
-and nothing in this product collects a patient signature or a date of
-birth -- the web app never sends `patient_dob`, and neither the Terms nor
-the compliance page appoints BillFixr as anyone's representative. Sending
-that to a covered entity asserts an execution that never happened, on the
-one document whose whole value is that it was executed.
+and at the time nothing in this product collected a patient signature or
+a date of birth. Sending that to a covered entity asserts an execution
+that never happened, on the one document whose whole value is that it
+was executed.
 
-So the answer says the true thing: the request is noted, the
+So the answer said the true thing: the request is noted, the
 authorisation is being obtained, and nothing is asked of them until it
-is. Collecting a real signature is a separate piece of work, decided
-against for now on 2026-12-23.
+is.
+
+**Superseded in part, later the same day.** Patients now sign the
+authorisation in the web app before any letter goes out, and a provider
+who asks for it is sent it -- see tests/test_the_patient_actually_signs.py.
+The letter in THIS file is what a case with nothing signed still says,
+which is every case started before the capture existed, and it must go
+on saying it. The template, meanwhile, now declares itself NOT EXECUTED
+rather than printing a signature line, so the refusal below is pinned to
+a property the template asserts about itself.
 """
 
 import asyncio
@@ -151,6 +158,9 @@ def test_the_two_answerable_sets_stay_in_step():
 
 
 def test_the_letter_never_claims_an_authorisation_exists():
+    """On a case with no signed authorisation. A case that HAS one says
+    the opposite, and must -- see the enclosure tests in
+    tests/test_the_patient_actually_signs.py."""
     neg = _at(_make()["id"], status="HIPAA_AUTH_PENDING")
     body = build_authorisation_request_answer_markdown(neg, "December 01, 2026")
     lowered = body.lower()
@@ -168,26 +178,31 @@ def test_the_letter_never_claims_an_authorisation_exists():
 
 
 def test_the_stored_form_is_not_quietly_posted_out():
-    """The one letter whose subject IS the authorisation, so enclosing
-    the stored template is the obvious move and the wrong one."""
+    """Where nothing was signed, the stored text is the engine's own
+    unexecuted template, and this is the one letter whose subject IS the
+    authorisation -- so enclosing it is the obvious move and the wrong
+    one. A signed case encloses it on purpose; the flag is what tells
+    the two apart."""
     neg = _at(_make()["id"], status="HIPAA_AUTH_PENDING")
     sent, dispatch = _answer(neg)
     assert sent is True
     kwargs = dispatch.call_args.kwargs
     assert kwargs["include_legal_attachment"] is False
-    # Not handed over at all, so a later default flip cannot post it.
-    assert not kwargs.get("hipaa_authorization_text")
     assert "Electronically signed" not in kwargs["letter_markdown"]
 
 
-def test_the_template_it_refuses_to_send_really_is_unexecuted():
-    """If this ever stops being true -- if a real signature and date get
-    captured -- the refusal above is the thing to revisit, so it is
-    pinned to the reason rather than left as a bare rule."""
+def test_the_template_it_refuses_to_send_says_so_itself():
+    """The refusal above is pinned to its reason rather than left as a
+    bare rule. The template used to close with "Signed: <name>
+    (Electronically signed & verified)" over a literal "Date: Current
+    Date", which read as executed; a patient's real authorisation is now
+    captured in the web app, so the template is only ever the fallback
+    for a case started without one, and it has to say that plainly."""
     form = generate_hipaa_authorization("Jordan Q. Testcase", "QA Test Medical Center", "ACC-AUTH-1")
-    assert "(Electronically signed & verified)" in form
-    assert "Date: Current Date" in form
-    assert "**Date of Birth:** On File" in form
+    assert "NOT EXECUTED" in form
+    assert "has not been signed" in form
+    assert "(Electronically signed & verified)" not in form
+    assert "Date: Current Date" not in form
 
 
 # --- what it does say ------------------------------------------------------
