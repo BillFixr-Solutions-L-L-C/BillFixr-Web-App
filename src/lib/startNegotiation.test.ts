@@ -68,6 +68,12 @@ const EXTRACTION = {
   confidence: 0.9,
 };
 
+// Stands in for what src/lib/hipaaAuthorization.ts composes and the
+// route stores verbatim. Only its presence and its passing-through
+// matter here.
+const SIGNED_AUTHORIZATION =
+  "# DESIGNATION OF AUTHORIZED REPRESENTATIVE & HIPAA RELEASE OF INFORMATION ... Signed: **Jordan Taylor**";
+
 // What bill_extractions.result actually holds — the whole processing
 // response, with the extraction nested inside processed_documents. Using
 // the bare extraction here instead is what hid the unwrapping bug: the
@@ -93,6 +99,13 @@ function readyToStart({
   > | null,
   fee = { processor_ref: "pi_1" } as { processor_ref: string | null } | null,
   stored = { result: STORED } as { result: unknown } | null,
+  // The patient's signed authorisation. Every letter this sends calls us
+  // their authorised representative, so a case without one does not
+  // start -- see the hipaa_authorization_missing tests below.
+  authorization = {
+    patient_dob: "1984-03-02",
+    authorization_text: SIGNED_AUTHORIZATION,
+  } as { patient_dob: string; authorization_text: string } | null,
   feePercentage = 20 as number | null,
   link = { data: [{ id: "case-1", user_id: "user-1" }], error: null } as {
     data: unknown;
@@ -102,6 +115,7 @@ function readyToStart({
   isBackendConfigured.mockReturnValue(true);
   adminMock.queueResult("bills", { data: bill, error: null });
   adminMock.queueResult("payment_records", { data: fee, error: null });
+  adminMock.queueResult("hipaa_authorizations", { data: authorization, error: null });
   adminMock.queueResult("bill_extractions", { data: stored, error: null });
   adminMock.queueResult("app_settings", {
     data: feePercentage === null ? null : { success_fee_percentage: feePercentage },
@@ -238,6 +252,44 @@ describe("startNegotiationForCase", () => {
       blocked: "commitment_fee_unpaid",
     });
     expect(startNegotiation).not.toHaveBeenCalled();
+  });
+
+  it("will not write to a provider without the patient's authorisation", async () => {
+    // Every letter the engine sends signs off "Authorized Representative
+    // on behalf of <patient>". Before 2026-12-23 nothing stood behind
+    // that sentence. This is the gate that keeps it true, and it is the
+    // engine call -- not the UI step -- that must not happen without one.
+    readyToStart({ authorization: null });
+
+    expect(await startNegotiationForCase(adminMock.client as never, CASE)).toEqual({
+      started: false,
+      blocked: "hipaa_authorization_missing",
+    });
+    expect(startNegotiation).not.toHaveBeenCalled();
+    expect(auditBill).not.toHaveBeenCalled();
+  });
+
+  it("treats a revoked authorisation as no authorisation", async () => {
+    // Revoked rows are kept as the record of what was authorised while
+    // it stood, so the lookup asks for a live one. The query, not the
+    // row, is what enforces that.
+    readyToStart({ authorization: null });
+    await startNegotiationForCase(adminMock.client as never, CASE);
+    const builder = adminMock.from.mock.results.find(
+      (r) => (r.value as { is?: { mock: { calls: unknown[] } } }).is?.mock.calls.length,
+    )!.value as { is: ReturnType<typeof vi.fn> };
+    expect(builder.is).toHaveBeenCalledWith("revoked_at", null);
+  });
+
+  it("hands the signed authorisation to the engine, which encloses it", async () => {
+    readyToStart();
+    await startNegotiationForCase(adminMock.client as never, CASE);
+    expect(startNegotiation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        hipaaAuthorization: SIGNED_AUTHORIZATION,
+        patientDob: "1984-03-02",
+      }),
+    );
   });
 
   it("stops before the engine when the bill has not been read", async () => {

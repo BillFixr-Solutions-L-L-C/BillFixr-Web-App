@@ -565,6 +565,12 @@ class StartNegotiationRequest(BaseModel):
     hospital_email: Optional[str] = ""
     support_email: Optional[str] = ""
     patient_dob: Optional[str] = "On File"
+    # The patient's signed authorisation under 45 CFR 164.508, verbatim
+    # as they agreed to it in the web app, which is where it is composed,
+    # shown and recorded. Supplied, it is enclosed with the dispute
+    # packet; absent, the engine stores an unexecuted template that is
+    # never sent -- see generate_hipaa_authorization.
+    hipaa_authorization: Optional[str] = ""
     # The web app charges the client and tells the engine. The engine does not take payments itself.
     commitment_paid: bool = False
     commitment_payment_ref: Optional[str] = None
@@ -623,12 +629,21 @@ async def start_negotiation(payload: StartNegotiationRequest):
         total_billed = float(audit.get("total_billed", 0.0) or 0.0)
         patient_due = float(audit.get("patient_due", total_billed) or total_billed)
 
-        hipaa_text = generate_hipaa_authorization(
-            patient_name=patient_name,
-            provider_name=provider_name,
-            account_number=account_number,
-            dob=payload.patient_dob or "On File"
-        )
+        # A signed authorisation is the patient's document, not ours: it
+        # is stored and enclosed exactly as they agreed to it. The length
+        # floor is the same idea as the dispute letter's -- a field with a
+        # few characters in it is a mistake, not a legal instrument.
+        signed_authorization = (payload.hipaa_authorization or "").strip()
+        hipaa_signed = len(signed_authorization) >= 120
+        if hipaa_signed:
+            hipaa_text = signed_authorization
+        else:
+            hipaa_text = generate_hipaa_authorization(
+                patient_name=patient_name,
+                provider_name=provider_name,
+                account_number=account_number,
+                dob=payload.patient_dob or "On File"
+            )
 
         # Idempotent on the caller's reference. If this case already has a
         # negotiation, return it and send nothing: a retry after a timeout or
@@ -678,6 +693,10 @@ async def start_negotiation(payload: StartNegotiationRequest):
             commitment_paid=1,
             commitment_payment_ref=payload.commitment_payment_ref,
             completion_fee_rate=payload.completion_fee_rate,
+            # Recorded, not inferred later: whether the stored text is a
+            # document the patient signed decides every later letter that
+            # could enclose it.
+            hipaa_authorization_signed=1 if hipaa_signed else 0,
         )
 
         # Save support email
@@ -694,7 +713,11 @@ async def start_negotiation(payload: StartNegotiationRequest):
             tracking_code=record["tracking_code"],
             patient_email="",
             sender_email=target_sender_email,
-            include_legal_attachment=False,
+            # Enclosed only when the patient actually signed it. The
+            # letter calls us their authorised representative, so where
+            # there is a document behind that sentence the provider
+            # should be reading it rather than taking our word for it.
+            include_legal_attachment=hipaa_signed,
             message_id=record.get("root_message_id"),
             tags=case_tags(payload.external_ref),
             open_pixel_url=payload.open_pixel_url if is_our_pixel(payload.open_pixel_url) else "",

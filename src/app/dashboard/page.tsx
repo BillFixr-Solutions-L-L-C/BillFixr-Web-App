@@ -16,6 +16,7 @@ import { prepareBillFile } from "@/lib/billUpload";
 import CaseInformationStep, { type CaseInformation } from "@/components/dashboard/CaseInformationStep";
 import LiveProgressSteps, { type ProgressStage } from "@/components/dashboard/LiveProgressSteps";
 import { useT } from "@/lib/i18n/client";
+import AuthorizationStep from "@/components/dashboard/AuthorizationStep";
 import TableScroller from "@/components/TableScroller";
 import LegalTranslationNotice from "@/components/legal/LegalTranslationNotice";
 import { requestScan, SCAN_MESSAGES } from "@/lib/scanRequest";
@@ -46,6 +47,12 @@ type Stage =
   | "uploaded"
   | "information"
   | "ready"
+  // The patient signs the authorisation that lets us act for them
+  // BEFORE the fee is taken. Somebody who will not sign cannot be
+  // represented, and finding that out after charging them is the wrong
+  // order. src/lib/startNegotiation.ts refuses to start without it, so
+  // this step is how it comes to exist rather than a formality.
+  | "authorization"
   | "feePrompt"
   | "payment"
   | "scanning"
@@ -779,7 +786,7 @@ export default function DashboardHome() {
                 </p>
                 <button
                   type="button"
-                  onClick={() => setStage("feePrompt")}
+                  onClick={() => setStage("authorization")}
                   className="mt-1 rounded-full bg-[#0f7545] px-8 py-3 text-base font-semibold text-white hover:opacity-90"
                 >
                   {t("upload.scanNow")}
@@ -810,6 +817,12 @@ export default function DashboardHome() {
           >
             {t("upload.agree")}
           </button>
+        </Modal>
+      )}
+
+      {stage === "authorization" && billId && (
+        <Modal onClose={() => setStage("ready")}>
+          <AuthorizationStep billId={billId} onSigned={() => setStage("feePrompt")} />
         </Modal>
       )}
 

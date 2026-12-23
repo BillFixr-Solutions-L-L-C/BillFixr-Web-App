@@ -95,6 +95,14 @@ const BLOCKED_RESPONSE: Record<NegotiationNotStarted, [number, string]> = {
   no_provider_email: [409, "Add the provider's billing department email before starting."],
   commitment_fee_unpaid: [402, "The commitment fee must be paid before starting."],
   bill_not_read: [409, "This bill hasn't been read yet."],
+  // 409 and not 402: nothing is owed, something is unsigned. The
+  // customer signs it in the upload flow before the fee is taken, so
+  // reaching this means the authorisation was revoked or the case was
+  // started some other way.
+  hipaa_authorization_missing: [
+    409,
+    "Sign the authorization that lets us act for you before starting.",
+  ],
 };
 
 export async function POST(_request: Request, { params }: { params: Promise<{ id: string }> }) {

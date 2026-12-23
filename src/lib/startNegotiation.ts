@@ -33,7 +33,11 @@ export type NegotiationNotStarted =
   | "already_started"
   | "no_provider_email"
   | "commitment_fee_unpaid"
-  | "bill_not_read";
+  | "bill_not_read"
+  // Every letter this sends is signed "Authorized Representative on
+  // behalf of <patient>". Before 2026-12-23 nothing stood behind that
+  // sentence. Now it does, and this is the gate that keeps it true.
+  | "hipaa_authorization_missing";
 
 export type StartNegotiationResult =
   | { started: true; negotiation: AutomationNegotiation }
@@ -83,6 +87,21 @@ export async function startNegotiationForCase(
     .maybeSingle();
   if (!paidFee) {
     return { started: false, blocked: "commitment_fee_unpaid" };
+  }
+
+  // The patient's own authorisation to act for them, under 45 CFR
+  // 164.508. A provider is entitled to refuse to discuss an account with
+  // anyone who has not got one, and we are not entitled to ask them to.
+  // Revoked rows are kept as the record of what was authorised while it
+  // stood, so a live authorisation is specifically one not yet revoked.
+  const { data: authorization } = await admin
+    .from("hipaa_authorizations")
+    .select("patient_dob, authorization_text")
+    .eq("bill_id", caseRow.bill_id)
+    .is("revoked_at", null)
+    .maybeSingle();
+  if (!authorization?.authorization_text) {
+    return { started: false, blocked: "hipaa_authorization_missing" };
   }
 
   // The engine audits structured bill data, which is what the extraction
@@ -153,6 +172,12 @@ export async function startNegotiationForCase(
             // engine stores this and reuses it for every letter.
             openPixelUrl: openPixelUrl(caseRow.id),
             commitmentPaymentRef: paidFee.processor_ref ?? caseRow.id,
+            // The signed text verbatim, and the date of birth the
+            // provider will check it against. The engine encloses this
+            // with the dispute; it no longer renders a form of its own
+            // for anything that gets sent.
+            hipaaAuthorization: authorization.authorization_text,
+            patientDob: authorization.patient_dob,
             completionFeeRate: Number.isFinite(feeRate) ? feeRate / 100 : undefined,
           }),
         { deadline },

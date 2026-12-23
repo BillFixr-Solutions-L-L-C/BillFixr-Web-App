@@ -349,6 +349,12 @@ def init_db():
         # acknowledgement, must not start a correspondence loop.
         ("promise_ack_at", "TEXT"),
         ("promise_ack_status", "TEXT"),
+        # Whether hipaa_authorization_text is a document the patient
+        # signed, or the engine's own unexecuted template. Everything
+        # that encloses an authorisation turns on this, and it cannot be
+        # recovered from the text -- the template used to read as though
+        # it had been signed, which is why nothing ever enclosed it.
+        ("hipaa_authorization_signed", "INTEGER DEFAULT 0"),
         # When we answered a provider who asked the patient for written
         # authorisation. Once per case, because the answer is "we are
         # obtaining it" and repeating that sentence adds nothing -- if

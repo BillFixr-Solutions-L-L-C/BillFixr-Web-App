@@ -323,6 +323,14 @@ export type StartNegotiationInput = {
   commitmentPaymentRef: string;
   // The completion fee rate for this case, for example from the admin pricing settings.
   completionFeeRate?: number;
+  // The patient's signed authorisation under 45 CFR 164.508, verbatim as
+  // they agreed to it, and the date of birth it carries. The engine
+  // encloses this with the dispute packet. Before 2026-12-23 the engine
+  // rendered an unexecuted form of its own and quite rightly never
+  // attached it, so every letter claimed a representative relationship
+  // with nothing behind it.
+  hipaaAuthorization: string;
+  patientDob: string;
   // The signed open-tracking pixel for this case. The engine stores it and
   // puts it in every letter it sends, and cannot mint one of its own -- the
   // signing key never leaves the web app. Null when there is nothing to
