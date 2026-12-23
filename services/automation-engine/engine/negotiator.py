@@ -7,6 +7,7 @@ Handles:
 """
 
 import os
+import base64
 import json
 import re
 from typing import Dict, Any, List, Optional
@@ -1572,7 +1573,7 @@ async def process_revised_bill(
         return NegotiationRepository.get_negotiation(neg["id"])
     pdf_path = save_pdf(neg["id"], pdf_bytes) if pdf_bytes else None
     bill_text = "\n\n".join(part.strip() for part in (email_text, pdf_text) if part and part.strip())
-    return receive_revised_bill(neg, bill_text, pdf_path, check)
+    return receive_revised_bill(neg, bill_text, pdf_path, check, pdf_bytes=pdf_bytes)
 
 
 def _acknowledge_revised_bill_quietly(neg: Dict[str, Any], settled: float) -> None:
@@ -1594,7 +1595,11 @@ def _acknowledge_revised_bill_quietly(neg: Dict[str, Any], settled: float) -> No
 
 
 def receive_revised_bill(
-    neg: Dict[str, Any], bill_text: str, pdf_path: Optional[str] = None, check: Optional[Dict[str, Any]] = None
+    neg: Dict[str, Any],
+    bill_text: str,
+    pdf_path: Optional[str] = None,
+    check: Optional[Dict[str, Any]] = None,
+    pdf_bytes: Optional[bytes] = None,
 ) -> Dict[str, Any]:
     """Stores the hospital's revised bill, works out the completion fee, and asks the client to pay it."""
     from datetime import datetime, timezone
@@ -1607,6 +1612,12 @@ def receive_revised_bill(
     savings = savings_amount(baseline_due, settled)
     now = datetime.now(timezone.utc).isoformat()
     stored = {"revised_bill_pdf_path": pdf_path, "revised_bill_check_json": json.dumps(check) if check else None}
+    # The path above is a file in a container that does not keep files.
+    # The bytes go in the row, which does. Only when there are bytes:
+    # writing None here would erase a copy we already hold if a second
+    # text-only message for the same bill ever came through.
+    if pdf_bytes:
+        stored["revised_bill_pdf_b64"] = base64.b64encode(pdf_bytes).decode("ascii")
 
     if fee <= 0:
         NegotiationRepository.update_fields(

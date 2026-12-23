@@ -615,8 +615,8 @@ describe("buildCaseDocumentRows — the corrected bill the engine is holding", (
   });
 
   it("still says it arrived when the caller has nowhere to serve it from", async () => {
-    // The admin screen: the engine will not release the file to anyone
-    // until the fee is paid, so it passes no URL at all.
+    // A caller that passes no URL still reports the bill as received
+    // rather than dropping the row.
     const rows = await buildCaseDocumentRows(supabaseWithSignedUrls(), {
       ...BASE,
       revisedBill: arrived,
@@ -625,6 +625,23 @@ describe("buildCaseDocumentRows — the corrected bill the engine is holding", (
     const row = rows.find((r) => r.label === "New Bill");
     expect(row?.available).toBe(true);
     expect(row?.previewUrl).toBeNull();
+  });
+
+  it("links the bill for staff, who are not the ones being charged", async () => {
+    // The admin screen passes completionFeePaid: true and its own
+    // admin-gated URL. Before that it passed no URL, so the one screen
+    // whose job is to check the corrected bill showed a Received row
+    // with nothing to open.
+    const rows = await buildCaseDocumentRows(supabaseWithSignedUrls(), {
+      ...BASE,
+      revisedBill: arrived,
+      completionFeePaid: true,
+      revisedBillUrl: "/api/admin/cases/c1/revised-bill/pdf",
+    });
+    const row = rows.find((r) => r.id === "revised-bill");
+    expect(row?.locked).toBe(false);
+    expect(row?.previewUrl).toBe("/api/admin/cases/c1/revised-bill/pdf");
+    expect(row?.downloadUrl).toBe("/api/admin/cases/c1/revised-bill/pdf?download=1");
   });
 
   it("leaves the date empty rather than inventing one", async () => {
