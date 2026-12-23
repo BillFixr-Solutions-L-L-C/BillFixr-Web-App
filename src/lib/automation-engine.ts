@@ -264,10 +264,19 @@ export async function auditBill(
 
 // POST /api/generate-letter — builds the formal dispute letter from the audit
 // findings so the customer can read, edit, download, or send it before Proceed.
+//
+// `exact` asks for the engine's deterministic first letter rather than a
+// model-written draft. That is the one carrying the BILLING ITEMS TO
+// VERIFY table — a row per verified finding with its disputed amount, the
+// authority behind it and the remedy demanded — and it is the same letter
+// /api/negotiations/start builds when no draft is supplied. Reported
+// 2026-12-22: "go back to the prev appeal letter that shows the
+// breakdown".
 export async function generateLetter(
   auditResult: AutomationAuditResult,
   settlementOffer: number,
   strategy = "fair_market",
+  exact = false,
 ): Promise<{ letter_markdown: string; model_used?: string }> {
   const response = await automationEngineFetch(
     "/api/generate-letter",
@@ -275,6 +284,7 @@ export async function generateLetter(
       audit_result: auditResult,
       settlement_offer: settlementOffer,
       strategy,
+      exact,
     }),
   );
   return readJson(response, "letter generation");

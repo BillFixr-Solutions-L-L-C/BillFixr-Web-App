@@ -295,6 +295,11 @@ class LetterRequest(BaseModel):
     settlement_offer: float
     strategy: Optional[str] = "fair_market"
     custom_notes: Optional[str] = ""
+    # Build the deterministic first letter -- the same one
+    # /api/negotiations/start builds -- instead of drafting prose with the
+    # model. Reported 2026-12-22: "go back to the prev appeal letter that
+    # shows the breakdown". See create_letter below.
+    exact: Optional[bool] = False
 
 @app.get("/api/health")
 async def health_check(check: str = ""):
@@ -488,7 +493,33 @@ async def run_audit(payload: AuditRequest):
 
 @app.post("/api/generate-letter")
 async def create_letter(payload: LetterRequest):
+    """The customer's dispute letter, drafted either way.
+
+    `exact` returns `build_first_letter` -- the deterministic template
+    carrying the BILLING ITEMS TO VERIFY table, one row per verified
+    finding with its disputed amount, the authority it rests on and the
+    remedy asked for. That table is what "the breakdown" means in the
+    2026-12-22 report, and it is the letter /api/negotiations/start builds
+    for itself when no draft is supplied.
+
+    Without it the model writes the letter as prose. The system prompt
+    asks for the same table and a smaller model frequently does not
+    produce one, which is how the breakdown disappeared -- and since
+    `start` accepts a supplied draft of 120 characters or more, the
+    letter the customer previews is the letter the provider receives.
+    A free-form draft is exactly what build_rebuttal_markdown refuses to
+    send for the same reason.
+    """
     try:
+        if payload.exact:
+            # Synchronous and offline: no model call, so no retry, no
+            # fallback model, and the same bytes for the same audit.
+            return {
+                "letter_markdown": letter_generator.build_first_letter(
+                    payload.audit_result, payload.settlement_offer
+                ),
+                "model_used": "deterministic-template",
+            }
         result = await letter_generator.generate_letter(
             audit_result=payload.audit_result,
             settlement_offer=payload.settlement_offer,
@@ -496,6 +527,13 @@ async def create_letter(payload: LetterRequest):
             custom_notes=payload.custom_notes or ""
         )
         return result
+    except ValueError as e:
+        # build_first_letter refuses a letter citing an authority outside
+        # the approved list. That is a 400, not a 500: the audit it was
+        # handed is the problem.
+        raise HTTPException(status_code=400, detail=str(e))
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 

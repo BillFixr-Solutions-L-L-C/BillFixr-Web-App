@@ -7,6 +7,7 @@ import {
   getAutomationEngineConfig,
   getNegotiation,
   extractBill,
+  generateLetter,
   startNegotiation,
   wakeAutomationEngine,
   WAKE_TIMEOUT_MS,
@@ -162,6 +163,27 @@ describe("automation engine client", () => {
 
     expect(response.status).toBe(402);
     expect(lastCall().url).toBe("https://engine.example.com/api/negotiations/neg-1/revised-bill/pdf");
+  });
+});
+
+describe("drafting the dispute letter", () => {
+  const audit = { provider_name: "Riverside General", issues: [] } as unknown as AutomationAuditResult;
+
+  it("asks for a model-written draft by default", async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ letter_markdown: "body" }));
+    await generateLetter(audit, 350);
+    const { url, init } = lastCall();
+    expect(url).toContain("/api/generate-letter");
+    expect(JSON.parse(init.body as string)).toMatchObject({ settlement_offer: 350, exact: false });
+  });
+
+  it("asks for the deterministic letter when exact is set", async () => {
+    // The one carrying the breakdown table, and the same letter
+    // /api/negotiations/start builds for itself. Reported 2026-12-22.
+    fetchMock.mockResolvedValue(jsonResponse({ letter_markdown: "body", model_used: "deterministic-template" }));
+    const result = await generateLetter(audit, 350, "fair_market", true);
+    expect(JSON.parse(lastCall().init.body as string)).toMatchObject({ exact: true });
+    expect(result.model_used).toBe("deterministic-template");
   });
 });
 
