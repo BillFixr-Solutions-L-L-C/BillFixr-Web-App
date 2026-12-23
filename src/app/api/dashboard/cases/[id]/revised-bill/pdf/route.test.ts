@@ -176,6 +176,33 @@ describe("GET /api/dashboard/cases/[id]/revised-bill/pdf", () => {
     expect((await GET(request(), { params })).status).toBe(404);
   });
 
+  it("repairs the unlock and then renders the emailed bill, which is the real case", async () => {
+    // Case ca38e385 hits BOTH faults in sequence and neither test above
+    // covers the combination: the engine never heard about the payment
+    // (402), and when it is told, there is still no PDF to serve because
+    // the provider emailed the corrected figures as text. Verified
+    // against production on 2026-12-23 -- 232 characters of text, no
+    // attachment.
+    pdfReady();
+    fetchRevisedBillPdf
+      .mockResolvedValueOnce(new Response("unpaid", { status: 402 }))
+      .mockResolvedValueOnce(new Response("no pdf", { status: 404 }));
+    repairCompletionUnlock.mockResolvedValue(true);
+    fetchRevisedBillText.mockResolvedValue({
+      markdown: "Hello\n\nYour corrected balance is $400.00.",
+      status: 200,
+    });
+
+    const res = await GET(request(), { params });
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Type")).toBe("application/pdf");
+    expect(Buffer.from(await res.arrayBuffer()).subarray(0, 4).toString()).toBe("%PDF");
+    // The text is read only after the unlock, never instead of it.
+    expect(repairCompletionUnlock).toHaveBeenCalledTimes(1);
+    expect(fetchRevisedBillText).toHaveBeenCalledWith("neg-1");
+  });
+
   it("does not read the text when the fee is still owed", async () => {
     // The 402 path must not fall through to a renderer that would hand
     // over the document the paywall is holding.
