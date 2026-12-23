@@ -20,6 +20,7 @@ import ManualOverridePanel from "@/components/admin/ManualOverridePanel";
 import HeldSettlementPanel from "@/components/admin/HeldSettlementPanel";
 import CloseNoResponsePanel from "@/components/admin/CloseNoResponsePanel";
 import CloseDisputedPanel from "@/components/admin/CloseDisputedPanel";
+import CloseCasePanel from "@/components/admin/CloseCasePanel";
 import AcceptSettlementPanel from "@/components/admin/AcceptSettlementPanel";
 import PaperReplyPanel from "@/components/admin/PaperReplyPanel";
 import CounterOfferPanel from "@/components/admin/CounterOfferPanel";
@@ -449,6 +450,16 @@ export default async function CaseDetailPage({ params }: { params: Promise<{ id:
               chasesSpentReason={refusing.promise_chase_exhausted_reason ?? null}
             />
           )}
+
+          {/* Always available on a live case, unlike its two siblings.
+              They appear only when the provider has behaved the right way
+              -- one needs silence and spent follow-ups, the other needs a
+              reply -- so a case that is ending for any other reason had
+              no close at all, at any point. That is what was reported.
+
+              It sits below both of them so the situation-specific ending
+              is still the obvious one to reach for when it applies. */}
+          {!isCaseCompleted(caseRow.status) && <CloseCasePanel caseId={id} canClose={canOverride} />}
 
           <ManualOverridePanel
             caseId={id}

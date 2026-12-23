@@ -55,7 +55,11 @@ export async function closeCaseForNoResponse(
   // the customer. The second update matches no row.
   const { data: updated, error } = await admin
     .from("cases")
-    .update({ status: "closed" })
+    // The reason is written alongside the status now. It used to be
+    // encoded IN the status -- `closed` meant non-response -- which stops
+    // working as soon as more than one reason maps onto `closed`, which
+    // is what closeAdministrative.ts adds.
+    .update({ status: "closed", closed_reason: "provider_no_response", closed_at: new Date().toISOString() })
     .eq("id", caseRow.id)
     .eq("status", caseRow.status)
     .select("id");
