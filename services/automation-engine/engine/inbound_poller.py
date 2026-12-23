@@ -9,6 +9,7 @@ import os
 import re
 import html as html_lib
 import imaplib
+import time
 import email
 from email.utils import parseaddr
 import asyncio
@@ -49,6 +50,22 @@ def _attachment_kind(filename: str, ctype: str) -> Optional[str]:
     if ctype in READABLE_IMAGE_TYPES or name.endswith(READABLE_IMAGE_EXTENSIONS):
         return "image"
     return None
+
+
+def _env_seconds(name: str, default: float) -> float:
+    """A positive number of seconds from the environment, or the default.
+
+    Tunable without a deploy, because the right fetch budget depends on
+    what a billing office is sending this week -- a thread of five-photo
+    scans is a different proposition from one of plain replies. A blank,
+    a zero or something unparseable means "use the default" rather than
+    "wait forever" or "give up instantly".
+    """
+    try:
+        value = float(os.getenv(name, "") or default)
+    except ValueError:
+        return default
+    return value if value > 0 else default
 
 
 def collect_readable_attachments(msg) -> tuple[List[Dict[str, Any]], List[str]]:
@@ -116,6 +133,9 @@ class InboundEmailPoller:
     def __init__(self):
         self._load_config()
         self.negotiation_service = NegotiationService()
+        # What went wrong on the last sync, or None. See the handler at
+        # the end of _sync_inbound_emails_locked.
+        self.last_sync_error: Optional[str] = None
         # Only one sync may run at a time. The background loop and the manual sync button can overlap,
         # and an AI analysis takes seconds, so both would otherwise ingest the same message.
         self._sync_lock = asyncio.Lock()
@@ -245,11 +265,43 @@ class InboundEmailPoller:
         return "\n".join(line for line in lines if line).strip()
 
     def _fetch_recent_raw_messages(self, max_messages: int) -> List[bytes]:
-        """Blocking IMAP fetch run off the event loop via asyncio.to_thread."""
+        """Blocking IMAP fetch run off the event loop via asyncio.to_thread.
+
+        Returns whatever it managed to read, newest first, rather than
+        all or nothing.
+
+        That distinction is the whole of this function's history. It used
+        to fetch up to fifty full RFC822 messages on a fifteen-second
+        socket timeout, inside a single try whose failure threw every
+        message away -- including the ones already in hand. On
+        2026-12-23 a provider began replying with phone photos of an
+        itemised bill, five JPEGs a message, and the inbox filled with
+        multi-megabyte mail. Every poll then died the same way:
+
+            22:50-23:00Z  x22  Error during IMAP sync: The read
+                               operation timed out
+
+        Twenty-two failures in ten minutes, against a poll every thirty
+        seconds. That is not a degraded inbox, it is no inbox: for hours
+        no provider reply was ingested at all, and the one symptom
+        anybody could see was a bill that would not appear.
+
+        So: a per-message failure stops the run and keeps what was read,
+        the newest message is read first so a budget spent part-way
+        through still advances the thread, and the whole fetch is bounded
+        by time rather than by faith that fifty messages fit in fifteen
+        seconds. The next poll picks up where this one stopped.
+
+        A timeout leaves imaplib's connection mid-response, so the loop
+        does not try to carry on down the same socket after one -- the
+        following command would read the tail of the last reply.
+        """
         mail = None
         raw_messages: List[bytes] = []
+        timeout = _env_seconds("IMAP_TIMEOUT_SECONDS", 60.0)
+        deadline = time.monotonic() + _env_seconds("IMAP_FETCH_BUDGET_SECONDS", 90.0)
         try:
-            mail = imaplib.IMAP4_SSL(self.imap_host, self.imap_port, timeout=15)
+            mail = imaplib.IMAP4_SSL(self.imap_host, self.imap_port, timeout=timeout)
             mail.login(self.user, self.password)
             mail.select("inbox")
 
@@ -260,7 +312,24 @@ class InboundEmailPoller:
             mail_ids = data[0].split()
             recent_ids = mail_ids[-max_messages:]
             for mid in reversed(recent_ids):
-                res, msg_data = mail.fetch(mid, "(RFC822)")
+                if time.monotonic() >= deadline:
+                    print(
+                        f"[INBOUND] Fetch budget spent after {len(raw_messages)} message(s); "
+                        "the rest wait for the next poll.",
+                        flush=True,
+                    )
+                    break
+                try:
+                    res, msg_data = mail.fetch(mid, "(RFC822)")
+                except Exception as exc:
+                    # Keep what we have. Throwing it away is what turned
+                    # one heavy message into a dead mailbox.
+                    print(
+                        f"[INBOUND] Stopped fetching after {len(raw_messages)} message(s): "
+                        f"{type(exc).__name__}: {exc}",
+                        flush=True,
+                    )
+                    break
                 if res == "OK" and msg_data and msg_data[0] and isinstance(msg_data[0], tuple):
                     raw_messages.append(msg_data[0][1])
         finally:
@@ -453,6 +522,15 @@ class InboundEmailPoller:
         except Exception as e:
             logger.error(f"Error during IMAP sync: {e}")
             print(f"Error during IMAP sync: {e}")
+            # Recorded, not just logged. /api/negotiations/sync-inbox
+            # reported {"status": "success", "new_messages_processed": 0}
+            # for a sync that had died on a read timeout and read
+            # nothing at all -- indistinguishable, to the only caller
+            # who can see it, from an inbox with no new mail. Twenty-two
+            # of those an hour said nothing was wrong.
+            self.last_sync_error = f"{type(e).__name__}: {e}"
+        else:
+            self.last_sync_error = None
 
         return processed
 
