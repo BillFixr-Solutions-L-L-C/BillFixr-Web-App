@@ -1630,7 +1630,28 @@ async def pay_completion_fee(negotiation_id: str, payload: Optional[PaymentConfi
     # must succeed rather than failing with 400 and looping retries.
     if neg.get("completion_paid"):
         return {"status": "paid", "negotiation": neg}
-    if neg.get("status") != "AWAITING_COMPLETION_FEE":
+    # A completion fee is owed when the revised bill arrived and a fee was
+    # worked out for it. The STATUS LABEL is not what decides that.
+    #
+    # _store_revised_bill sets AWAITING_COMPLETION_FEE, and then any later
+    # inbound email from the billing office runs through the status map
+    # and overwrites it -- a "thanks, let us know if you need anything"
+    # lands on IN_REVIEW. The fee is still due, the bill is still stored,
+    # and nothing anywhere says otherwise.
+    #
+    # Refusing on the label loses a payment that has already been taken.
+    # Case ca38e385 proved it: completion_fee 60, revised bill stored,
+    # success fee of $54.99 settled in Stripe on 2026-12-23, status
+    # reading IN_REVIEW -- so this route 400'd the webhook, 400'd the
+    # retry from the PDF route, and the customer could never open the bill
+    # they had paid for. Reported as "payment made but still can't view
+    # the new bill".
+    #
+    # This widens what the route ACCEPTS AS PROOF, not what anybody is
+    # CHARGED: the charge happened in Stripe before we are called at all.
+    # A negotiation with no revised bill and no fee is still refused.
+    fee_is_owed = float(neg.get("completion_fee") or 0) > 0 and bool(neg.get("revised_bill_available"))
+    if neg.get("status") != "AWAITING_COMPLETION_FEE" and not fee_is_owed:
         raise HTTPException(status_code=400, detail="No completion fee is due right now.")
     NegotiationRepository.update_fields(
         neg["id"], completion_paid=1, completion_paid_at=datetime.now(timezone.utc).isoformat(), status="COMPLETED",

@@ -438,3 +438,175 @@ describe("a notification for every provider reply", () => {
     expect(notifyCustomer).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("an email for every provider reply, not only the first", () => {
+  // Reported 2026-12-23: "the notifications is not coming in to the
+  // client every time a new message comes in from the provider".
+  //
+  // The in-app notice was already per-reply (fixed 2026-12-21). The
+  // EMAIL was not: it sat inside the status transition, which is
+  // deliberately once per case, so the second reply from a billing
+  // office produced a dashboard notice and no mail at all. Someone who
+  // is not sitting on the dashboard had no way to know.
+  function replyClient({ claimWins = true, statusAdvances = true } = {}) {
+    const client = {
+      from(table: string) {
+        if (table === "cases") {
+          return {
+            update(values: Record<string, unknown>) {
+              const claiming = "last_provider_reply_at" in values;
+              const won = claiming ? claimWins : statusAdvances;
+              const chain = {
+                eq: () => chain,
+                is: () => chain,
+                select: async () => ({ data: won ? [{ id: "case-1" }] : [], error: null }),
+              };
+              return chain;
+            },
+          };
+        }
+        return {
+          select: () => ({ eq: () => ({ single: async () => ({ data: PROFILE }) }) }),
+        };
+      },
+    };
+    return client as never;
+  }
+
+  function reply(id: string, receivedAt: string) {
+    return {
+      id,
+      direction: "INBOUND",
+      sender: "billing@hospital.example",
+      subject: "RE: dispute",
+      content_markdown: "We are reviewing the account.",
+      created_at: receivedAt,
+      analysis: null,
+      proposed_action: null,
+    };
+  }
+
+  function negWithReplies(messages: unknown[], status = "REPLY_RECEIVED") {
+    return { ...(neg(status) as object), messages } as never;
+  }
+
+  beforeEach(() => {
+    sendEmail.mockReset();
+    sendEmail.mockResolvedValue(undefined);
+    notifyAdmins.mockReset();
+    notifyAdmins.mockResolvedValue({ sent: 1 });
+    notifyCustomer.mockReset();
+    notifyCustomer.mockResolvedValue({ sent: 1 });
+  });
+
+  it("emails on a second reply, after the status can no longer advance", async () => {
+    // The reported case exactly.
+    await syncCaseFromNegotiation(
+      replyClient({ statusAdvances: false }),
+      { id: "case-1", user_id: "user-1", status: "response_received", last_provider_reply_at: "2026-12-20T10:00:00Z" },
+      negWithReplies([reply("m2", "2026-12-21T10:00:00Z")]),
+    );
+
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+    expect(sendEmail).toHaveBeenCalledWith(expect.objectContaining({ to: "jane@example.com" }));
+  });
+
+  it("emails on a reply to a case that has settled and moved well past the response", async () => {
+    // A reply can land on a negotiation whose status says something else
+    // entirely. announceNewReplies sits above that gate for the notice;
+    // the mail has to sit there with it.
+    await syncCaseFromNegotiation(
+      replyClient({ statusAdvances: false }),
+      { id: "case-1", user_id: "user-1", status: "paid", last_provider_reply_at: "2026-12-20T10:00:00Z" },
+      negWithReplies([reply("m9", "2026-12-21T10:00:00Z")], "SETTLEMENT_AGREED"),
+    );
+
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends one email for two replies that arrived between polls", async () => {
+    // The notices are the record -- one for each thing they said -- and
+    // the mail is the nudge to go and read them. Two notices, one trip.
+    await syncCaseFromNegotiation(
+      replyClient({ statusAdvances: false }),
+      { id: "case-1", user_id: "user-1", status: "response_received", last_provider_reply_at: "2026-12-20T10:00:00Z" },
+      negWithReplies([reply("m2", "2026-12-21T09:00:00Z"), reply("m3", "2026-12-21T11:00:00Z")]),
+    );
+
+    expect(notifyCustomer).toHaveBeenCalledTimes(2);
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends no email when a later poll sees the same reply again", async () => {
+    await syncCaseFromNegotiation(
+      replyClient({ statusAdvances: false }),
+      { id: "case-1", user_id: "user-1", status: "response_received", last_provider_reply_at: "2026-12-21T10:00:00Z" },
+      negWithReplies([reply("m2", "2026-12-21T10:00:00Z")]),
+    );
+
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it("sends no email when another poll claimed the same reply first", async () => {
+    await syncCaseFromNegotiation(
+      replyClient({ claimWins: false, statusAdvances: false }),
+      { id: "case-1", user_id: "user-1", status: "response_received", last_provider_reply_at: "2026-12-20T10:00:00Z" },
+      negWithReplies([reply("m2", "2026-12-21T10:00:00Z")]),
+    );
+
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it("sends exactly one email when the first reply also advances the status", async () => {
+    // The per-reply path and the transition floor both run on this one.
+    // Only one of them may write to the customer.
+    const result = await syncCaseFromNegotiation(
+      replyClient(),
+      { id: "case-1", user_id: "user-1", status: "awaiting_response", last_provider_reply_at: null },
+      negWithReplies([reply("m1", "2026-12-21T10:00:00Z")]),
+    );
+
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({ changed: true, from: "awaiting_response", to: "response_received", emailed: true });
+  });
+
+  it("still emails once on a transition carrying no messages at all", async () => {
+    // The floor. A caller handing over a summary with no messages must
+    // not silently stop emailing -- no mail would be a worse regression
+    // than the one being fixed.
+    const result = await syncCaseFromNegotiation(
+      replyClient(),
+      { id: "case-1", user_id: "user-1", status: "awaiting_response" },
+      neg("REPLY_RECEIVED"),
+    );
+
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({ changed: true, from: "awaiting_response", to: "response_received", emailed: true });
+  });
+
+  it("records the reply and the notice even when the mail provider is down", async () => {
+    // The reply has already arrived and is already written down. A
+    // failing Resend must not take the notice with it.
+    sendEmail.mockRejectedValue(new Error("resend down"));
+
+    await syncCaseFromNegotiation(
+      replyClient({ statusAdvances: false }),
+      { id: "case-1", user_id: "user-1", status: "response_received", last_provider_reply_at: "2026-12-20T10:00:00Z" },
+      negWithReplies([reply("m2", "2026-12-21T10:00:00Z")]),
+    );
+
+    expect(notifyCustomer).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports emailed false on a transition whose mail failed", async () => {
+    sendEmail.mockRejectedValue(new Error("resend down"));
+
+    const result = await syncCaseFromNegotiation(
+      replyClient(),
+      { id: "case-1", user_id: "user-1", status: "awaiting_response", last_provider_reply_at: null },
+      negWithReplies([reply("m1", "2026-12-21T10:00:00Z")]),
+    );
+
+    expect(result).toEqual({ changed: true, from: "awaiting_response", to: "response_received", emailed: false });
+  });
+});

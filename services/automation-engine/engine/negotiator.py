@@ -1783,6 +1783,18 @@ Analyze this hospital response according to the JSON schema.
         elif neg.get("status") == "SETTLEMENT_AGREED":
             # Other messages while we wait for the revised bill must not change the settlement status.
             new_status = "SETTLEMENT_AGREED"
+        elif neg.get("status") in ("AWAITING_COMPLETION_FEE", "COMPLETED"):
+            # The revised bill has already arrived; the only thing left is
+            # the fee. A further note from the billing office -- "thanks",
+            # "let us know if you need anything" -- is a GENERAL_INQUIRY,
+            # which the map above sends to IN_REVIEW, and that silently
+            # erased the one piece of state saying a fee was due.
+            #
+            # The damage was not cosmetic: pay/completion keyed off this
+            # label, so the client paid and the engine refused to record
+            # it (case ca38e385, 2026-12-23). That route no longer trusts
+            # the label, but the label should also stop lying.
+            new_status = neg["status"]
         analysis_data["new_status"] = new_status
 
         # If hospital revised the balance
