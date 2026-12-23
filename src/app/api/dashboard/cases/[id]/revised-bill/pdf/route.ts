@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
-import { fetchRevisedBillPdf } from "@/lib/automation-engine";
+import { fetchRevisedBillPdf, fetchRevisedBillText } from "@/lib/automation-engine";
 import { isBackendConfigured } from "@/lib/aiStack";
+import { repairCompletionUnlock } from "@/lib/completionUnlock";
+import { buildLetterPdf } from "@/lib/letterPdf";
 
 // Streams the hospital's revised bill PDF to the customer who owns the
 // case. The engine holds the file and will not release it until the
@@ -49,6 +51,14 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   let upstream: Response;
   try {
     upstream = await fetchRevisedBillPdf(caseRow.negotiation_id);
+    // Paid here, locked there. The webhook tells the engine the moment
+    // the payment settles, and that one call can fail against a service
+    // that sleeps and redeploys -- after which nothing else would ever
+    // unlock the bill. Repaired from our own payment records, never
+    // from the case status alone. See @/lib/completionUnlock.
+    if (upstream.status === 402 && (await repairCompletionUnlock(id, caseRow.negotiation_id))) {
+      upstream = await fetchRevisedBillPdf(caseRow.negotiation_id);
+    }
   } catch (err) {
     console.error("Could not reach the engine for the revised bill of case", id, err);
     return NextResponse.json({ error: "The negotiation service is unavailable." }, { status: 502 });
@@ -63,6 +73,29 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   if (!upstream.ok) {
     if (upstream.status !== 404) {
       console.error("Engine returned", upstream.status, "for the revised bill of case", id);
+    }
+    // 404 from the PDF route does not mean there is no bill. Plenty of
+    // billing offices send the corrected statement in the body of an
+    // email, and then the engine holds the document as text and nothing
+    // ever showed it to the customer -- who had paid for it. Rendered
+    // with the same builder the appeal letter uses, and without a
+    // watermark, because this is the document they bought.
+    if (upstream.status === 404) {
+      try {
+        const bill = await fetchRevisedBillText(caseRow.negotiation_id);
+        if (bill.markdown) {
+          const bytes = await buildLetterPdf(bill.markdown, null);
+          return new NextResponse(Buffer.from(bytes), {
+            headers: {
+              "Content-Type": "application/pdf",
+              "Content-Disposition": `${asAttachment ? "attachment" : "inline"}; filename="revised-bill-${id}.pdf"`,
+              "Cache-Control": "private, no-store",
+            },
+          });
+        }
+      } catch (err) {
+        console.error("Could not render the emailed revised bill of case", id, err);
+      }
     }
     return NextResponse.json({ error: "The revised bill isn't available yet." }, { status: 404 });
   }

@@ -131,11 +131,12 @@ const COPY: Record<AdministrativeCloseReason, ReasonCopy> = {
   provider_unreachable: {
     adminLabel: "Provider unreachable",
     clientLine: {
-      en: "We were not able to reach your provider's billing office at all — our letters did not get through — so we have closed this case. This is not a decision by them about your bill. If you can get us a working billing address or phone number for them, you are welcome to start the case again.",
-      es: "No pudimos contactar con la oficina de facturación de su proveedor — nuestras cartas no llegaron —, así que hemos cerrado este caso. Esto no es una decisión suya sobre su factura. Si puede facilitarnos una dirección de facturación o un teléfono que funcione, puede volver a iniciar el caso.",
+      en: "We contacted your provider's billing office through every channel we had for them and followed up more than once, but they did not respond, so we have closed this case. This is not a decision by them about your bill. If you can give us a different billing contact for them, you are welcome to start the case again.",
+      es: "Contactamos con la oficina de facturación de su proveedor por todos los canales de los que disponíamos y les dimos seguimiento más de una vez, pero no respondieron, así que hemos cerrado este caso. Esto no es una decisión suya sobre su factura. Si puede facilitarnos otro contacto de facturación para ellos, puede volver a iniciar el caso.",
     },
-    // What was tried, and what bounced, is the only way the next person
-    // to pick this provider up knows where to start.
+    // The sentence says we tried every channel we had, so the note is
+    // the record of which ones those were. It is also what the next
+    // person to pick this provider up starts from.
     requiresNote: true,
   },
   other: {

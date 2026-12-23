@@ -218,3 +218,42 @@ class TestStaffCanOpenIt:
     def test_the_staff_route_does_not_invent_a_negotiation(self) -> None:
         r = client.get("/api/negotiations/no-such-negotiation/revised-bill/staff-pdf")
         assert r.status_code == 404
+
+
+class TestABillWithNoAttachment:
+    """A corrected statement sent in the body of an email is still a bill.
+
+    Reported 2026-12-23: "the new bill received, and payment made but
+    still can't view the new bill". The provider had emailed the
+    corrected figures as text, so there was no PDF -- and the only way
+    either side could read a revised bill was the PDF route. The text was
+    stored, nulled for every reader until the fee was paid, and shown
+    nowhere.
+    """
+
+    def test_staff_can_read_an_emailed_bill_before_the_fee_is_paid(self) -> None:
+        neg = _negotiation()
+        receive_revised_bill(neg, "Corrected statement. Balance due $400.00.", pdf_path=None, check=None)
+        body = client.get(f"/api/negotiations/{neg['id']}/revised-bill/staff").json()
+        assert "Balance due $400.00" in body["revised_bill_markdown"]
+        assert body["has_pdf"] is False
+
+    def test_the_customers_own_text_route_is_still_gated(self) -> None:
+        neg = _negotiation()
+        receive_revised_bill(neg, "Corrected statement. Balance due $400.00.", pdf_path=None, check=None)
+        assert client.get(f"/api/negotiations/{neg['id']}/revised-bill").status_code == 402
+
+    def test_the_text_is_released_once_the_fee_is_paid(self) -> None:
+        neg = _negotiation()
+        receive_revised_bill(neg, "Corrected statement. Balance due $400.00.", pdf_path=None, check=None)
+        NegotiationRepository.update_fields(neg["id"], completion_paid=1)
+        body = client.get(f"/api/negotiations/{neg['id']}/revised-bill").json()
+        assert "Balance due $400.00" in body["revised_bill_markdown"]
+
+    def test_the_staff_text_route_reports_a_pdf_when_there_is_one(self) -> None:
+        neg = _with_bill()
+        body = client.get(f"/api/negotiations/{neg['id']}/revised-bill/staff").json()
+        assert body["has_pdf"] is True
+
+    def test_the_staff_text_route_does_not_invent_a_negotiation(self) -> None:
+        assert client.get("/api/negotiations/nope/revised-bill/staff").status_code == 404
