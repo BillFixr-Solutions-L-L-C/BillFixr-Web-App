@@ -396,6 +396,20 @@ def init_db():
     ]
     for col_name, col_def in migration_cols_messages:
         _add_column(cursor, "negotiation_messages", col_name, col_def)
+    # What the provider actually attached to this message.
+    #
+    # Until 2026-12-23 an attachment was read for the revised-bill check
+    # and then thrown away. Everything else a billing office sent --
+    # itemised statements above all, which are the whole point of asking
+    # for one -- was gone the moment it was classified. The case screen
+    # said "The provider sent a full line-by-line bill. We're auditing
+    # it" above nothing at all, because nothing had been kept.
+    #
+    # A JSON list of {filename, media_type, size, content_b64}, on the
+    # message rather than the negotiation, because a case collects
+    # several of these over its life and each belongs to the reply it
+    # came on.
+    _add_column(cursor, "negotiation_messages", "attachments_json", "TEXT")
 
     # Resolving a dead reply.
     #
@@ -492,6 +506,40 @@ class NegotiationRepository:
             with open(path, "rb") as f:
                 return f.read()
         return None
+
+    @staticmethod
+    def get_message_attachment(
+        negotiation_id: str, message_id: str, index: int
+    ) -> Optional[Dict[str, Any]]:
+        """One attachment off one message, bytes and all, or None.
+
+        Scoped by negotiation as well as message id: the caller supplies
+        both, and a message id that belongs to a different negotiation
+        must not resolve. The web app checks that the signed-in user owns
+        the case, and that check is worth nothing if the id it checked
+        can be swapped for another case's message.
+        """
+        conn = get_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT m.attachments_json FROM negotiation_messages m "
+            "JOIN negotiations n ON n.id = m.negotiation_id "
+            "WHERE m.id = ? AND (n.id = ? OR n.tracking_code = ?)",
+            (message_id, negotiation_id, negotiation_id),
+        )
+        row = cursor.fetchone()
+        conn.close()
+        if not row or not row["attachments_json"]:
+            return None
+        stored = json.loads(row["attachments_json"])
+        if index < 0 or index >= len(stored):
+            return None
+        found = stored[index]
+        return {
+            "filename": found.get("filename") or "attachment",
+            "media_type": found.get("media_type") or "application/octet-stream",
+            "content": base64.b64decode(found.get("content_b64") or ""),
+        }
 
     @staticmethod
     def get_revised_bill_media_type(negotiation_id: str) -> str:
@@ -639,6 +687,15 @@ class NegotiationRepository:
                 m["analysis"] = json.loads(m["analysis_json"])
             if m.get("proposed_action_json"):
                 m["proposed_action"] = json.loads(m["proposed_action_json"])
+            # The files themselves never ride along on a negotiation
+            # response -- a scanned statement is megabytes of base64 and
+            # this dict is the body of every read. Only what is needed to
+            # list and link them; the bytes have their own endpoint.
+            stored_attachments = json.loads(m.pop("attachments_json", None) or "[]")
+            m["attachments"] = [
+                {"index": i, "filename": a.get("filename"), "media_type": a.get("media_type"), "size": a.get("size")}
+                for i, a in enumerate(stored_attachments)
+            ]
             messages.append(m)
 
         neg["messages"] = messages
@@ -744,26 +801,44 @@ class NegotiationRepository:
         status: str = "RECEIVED",
         message_id_header: Optional[str] = None,
         in_reply_to_header: Optional[str] = None,
-        references_header: Optional[str] = None
+        references_header: Optional[str] = None,
+        attachments: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         conn = get_connection()
         cursor = conn.cursor()
         msg_id = str(uuid.uuid4())
         now = datetime.now(timezone.utc).isoformat()
 
+        # Stored with the bytes, so the file survives a container that
+        # keeps no filesystem -- the same reason the revised bill's bytes
+        # live on its row (#114).
+        attachments_json = None
+        if attachments:
+            attachments_json = json.dumps([
+                {
+                    "filename": a.get("filename") or "attachment",
+                    "media_type": a.get("media_type") or "application/octet-stream",
+                    "size": len(a.get("content") or b""),
+                    "content_b64": base64.b64encode(a.get("content") or b"").decode("ascii"),
+                }
+                for a in attachments
+                if a.get("content")
+            ]) or None
+
         cursor.execute("""
         INSERT INTO negotiation_messages (
             id, negotiation_id, direction, sender, recipient, subject,
             content_markdown, analysis_json, proposed_action_json, status, created_at,
-            message_id_header, in_reply_to_header, references_header
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            message_id_header, in_reply_to_header, references_header, attachments_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             msg_id, negotiation_id, direction, sender, recipient, subject,
             content_markdown,
             json.dumps(analysis) if analysis else None,
             json.dumps(proposed_action) if proposed_action else None,
             status, now,
-            message_id_header, in_reply_to_header, references_header
+            message_id_header, in_reply_to_header, references_header,
+            attachments_json,
         ))
 
         # Update last_message_id on negotiation if provided

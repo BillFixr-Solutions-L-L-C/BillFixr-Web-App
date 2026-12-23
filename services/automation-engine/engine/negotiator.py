@@ -1850,7 +1850,22 @@ Analyze this hospital response according to the JSON schema.
             status="RECEIVED",
             message_id_header=inbound_message_id,
             in_reply_to_header=inbound_in_reply_to,
-            references_header=inbound_references
+            references_header=inbound_references,
+            # Kept with the reply they came on -- an itemised statement,
+            # a financial-assistance form, a corrected summary. All of it
+            # used to be read for the revised-bill check and then thrown
+            # away, so the case screen could say "The provider sent a
+            # full line-by-line bill. We're auditing it" above nothing at
+            # all (reported 2026-12-23).
+            #
+            # NOT when this message IS the revised bill. That document is
+            # what the completion fee buys: it is stored on the
+            # negotiation, behind the fee, and its body is replaced with
+            # a placeholder here for exactly that reason. Putting it on
+            # the message as well would hand it over through a route that
+            # has no fee check, which is the paywall gone -- so the two
+            # are deliberately exclusive.
+            attachments=None if is_revised_bill else attachments,
         )
 
         if is_revised_bill:
