@@ -486,9 +486,16 @@ class TestTheReportedCase:
         second.assert_not_called()
         assert "promise_acknowledged" not in result["analysis"]
 
-    def test_the_real_bill_is_not_acknowledged_it_is_processed(self):
-        """The fix must not stop the thing it is protecting, and a bill
-        that has arrived gets the completion fee, not a thank-you."""
+    def test_the_real_bill_is_processed_and_gets_its_own_letter(self):
+        """The fix must not stop the thing it is protecting: a bill that
+        has arrived gets the completion fee, not "we will expect it".
+
+        This asserted `dispatch.assert_not_called()` until 2026-12-23,
+        which was more than its own name claimed and was itself a
+        reported bug -- "the acknowledgement letters are not sent after
+        the new bill is received from the provider". What must not be
+        sent here is the PROMISE acknowledgement; the thanks for the
+        statement must. See acknowledge_revised_bill."""
         neg = _at(_make()["id"], status="SETTLEMENT_AGREED", settled_amount=1500.0)
         result, dispatch = _ingest(
             neg["id"],
@@ -496,7 +503,12 @@ class TestTheReportedCase:
         )
         assert result["negotiation"]["status"] == "AWAITING_COMPLETION_FEE"
         assert "promise_acknowledged" not in result["analysis"]
-        dispatch.assert_not_called()
+        assert dispatch.call_count == 1
+        sent = dispatch.call_args.kwargs["letter_markdown"]
+        assert "Corrected statement received" in sent
+        # The promise acknowledgement's own sentence, which would now be
+        # addressed to somebody who has already sent the thing.
+        assert "we will expect" not in sent.lower()
 
     def test_a_reply_that_is_answered_with_a_counter_gets_no_thank_you_as_well(self):
         """One letter, not two. The counter already tells them we read

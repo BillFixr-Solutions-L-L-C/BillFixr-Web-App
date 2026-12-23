@@ -809,6 +809,126 @@ Sincerely,
     )
 
 
+def build_revised_bill_acknowledgement_markdown(neg: dict, settled: float) -> str:
+    """The thanks owed to a provider who sent the corrected statement.
+
+    It asks for nothing. The settlement is agreed, the statement has
+    arrived and check_revised_bill has already confirmed it shows the
+    agreed figure, so there is nothing outstanding to raise -- and
+    re-stating a conceded settlement invites a billing office to
+    reconsider it, which is the same reason
+    build_promise_acknowledgement_markdown is careful not to.
+
+    The one thing it does ask is protective rather than new: that
+    collection activity and credit reporting stay stopped. A patient
+    whose balance is settled can still be reported by a process nobody
+    told.
+    """
+    return f"""# Corrected statement received - Account #{neg['account_number']}
+
+**Provider:** {neg['provider_name']}
+**Patient:** {neg['patient_name']}
+**Account #:** {neg['account_number']}
+**Tracking Ref:** {neg['tracking_code']}
+
+Thank you for the corrected statement, which we have received and checked. It reflects the agreed settlement of **${settled:,.2f}**, and we are treating this dispute as resolved on that basis.
+
+We are not asking you for anything further on this account. We would ask only that collection activity and any credit reporting on it remain stopped, and that the account be shown as resolved in your system.
+
+It has been a pleasure to deal with your office on this.
+
+Sincerely,
+**BillFixr Patient Financial Advocacy (Auto-Pilot)**
+"""
+
+
+def acknowledge_revised_bill(neg: dict, settled: float) -> bool:
+    """Thanks the provider for the corrected statement. Once per case.
+
+    Reported 2026-12-23: "The acknowledgement letters are not sent after
+    the new bill is received from the provider."
+
+    Nothing went back to them, and the shape of the silence was
+    particular. analyze_hospital_response returns early the moment a
+    message is recognised as the revised bill -- before the block that
+    acknowledges a provider's reply -- so the one message we had spent a
+    fortnight asking for was the one message that drew no answer. Worse
+    since #107: the provider who promised the statement was told we
+    would expect it by a date, then sent it, and heard nothing. And the
+    failure path already wrote back (request_bill_correction), so a
+    billing office that got it wrong heard from us and one that got it
+    right did not.
+
+    The early return is still correct -- the promise acknowledgement
+    says "we will expect it", which is the wrong sentence once it has
+    arrived. What was missing was this letter.
+    """
+    from datetime import datetime, timezone
+    from engine.email_dispatcher import email_dispatcher, case_tags
+
+    # The master switch. When autopilot is off a person is driving the
+    # case, and an automatic thank-you would arrive beside whatever they
+    # are writing.
+    if not neg.get("auto_pilot_enabled"):
+        return False
+    target = neg.get("hospital_email") or ""
+    if not target:
+        return False
+    if neg.get("revised_bill_acknowledged_at"):
+        return False
+    # Deliberately NOT gated on autopilot_blocked(). That gate holds
+    # letters that advance a negotiation -- an offer, a rebuttal, a
+    # concession -- until a person has looked. This one advances
+    # nothing and concedes nothing: it confirms receipt of a document
+    # whose figures check_revised_bill has already verified. Holding it
+    # would leave the provider in the silence this exists to end, and
+    # for a review that is not about anything the letter says.
+
+    tracking_code = neg["tracking_code"]
+    now = datetime.now(timezone.utc)
+    root_msg_id = neg.get("root_message_id") or f"<{tracking_code}-0@billfixr.com>"
+    last_parent_id = neg.get("last_message_id") or root_msg_id
+    thread_refs = f"{root_msg_id} {last_parent_id}".strip() if root_msg_id != last_parent_id else root_msg_id
+    subject = f"Re: Corrected statement received [{tracking_code}]"
+    body = build_revised_bill_acknowledgement_markdown(neg, settled)
+
+    receipt = email_dispatcher.dispatch_dispute_packet(
+        recipient_email=target,
+        support_email=neg.get("support_email") or target,
+        subject=subject,
+        letter_markdown=body,
+        tracking_code=tracking_code,
+        patient_email="",
+        sender_email=ADVOCATE_EMAIL,
+        include_legal_attachment=False,
+        in_reply_to=last_parent_id,
+        references=thread_refs,
+        tags=case_tags(neg.get("external_ref")),
+        open_pixel_url=neg.get("open_pixel_url") or "",
+        # From the record, never scraped back out of the letter --
+        # see _letterhead_value in engine/email_dispatcher.py.
+        patient_name=neg.get("patient_name") or "",
+        account_number=neg.get("account_number") or "",
+        provider_name=neg.get("provider_name") or "",
+    )
+    NegotiationRepository.add_message(
+        negotiation_id=neg["id"],
+        direction="OUTBOUND",
+        sender="BillFixr Advocate (Auto-Pilot)",
+        recipient=target,
+        subject=subject,
+        content_markdown=body,
+        analysis={"event": "REVISED_BILL_ACKNOWLEDGED", "settled_amount": settled},
+        proposed_action={"recommended_action": "Nothing further is owed by the provider on this account."},
+        status="SENT",
+        message_id_header=receipt.get("message_id"),
+        in_reply_to_header=last_parent_id,
+        references_header=thread_refs,
+    )
+    NegotiationRepository.update_fields(neg["id"], revised_bill_acknowledged_at=now.isoformat())
+    return True
+
+
 def _parse_iso_utc(ts: Optional[str]):
     """ISO timestamp -> aware UTC datetime, or None. Mirrors _parse_utc in server.py."""
     from datetime import datetime, timezone
@@ -1455,6 +1575,24 @@ async def process_revised_bill(
     return receive_revised_bill(neg, bill_text, pdf_path, check)
 
 
+def _acknowledge_revised_bill_quietly(neg: Dict[str, Any], settled: float) -> None:
+    """Thanks the provider, and never at the cost of the bill itself.
+
+    The bill is stored and the client already told by the time this
+    runs. If the send fails, that is a courtesy lost; raising here would
+    unwind nothing that has been written and would only make the caller
+    believe the message was never ingested, so it re-ingests it and the
+    client is told twice.
+    """
+    try:
+        acknowledge_revised_bill(neg, settled)
+    except Exception as exc:
+        print(
+            f"[REVISED-BILL-ACK] {neg.get('tracking_code')}: acknowledgement failed ({exc})",
+            flush=True,
+        )
+
+
 def receive_revised_bill(
     neg: Dict[str, Any], bill_text: str, pdf_path: Optional[str] = None, check: Optional[Dict[str, Any]] = None
 ) -> Dict[str, Any]:
@@ -1476,6 +1614,7 @@ def receive_revised_bill(
             completion_fee=0.0, completion_paid=1, completion_paid_at=now, status="COMPLETED", **stored,
         )
         add_client_notice(neg["id"], "Negotiation complete", "No completion fee is due. Your new bill is available.")
+        _acknowledge_revised_bill_quietly(neg, settled)
     else:
         NegotiationRepository.update_fields(
             neg["id"], revised_bill_markdown=bill_text, revised_bill_received_at=now,
@@ -1486,6 +1625,7 @@ def receive_revised_bill(
             "Negotiation complete: completion fee due",
             f"The hospital has sent your revised bill. You saved ${savings:,.2f}. Pay the completion fee of ${fee:,.2f} to access your new bill.",
         )
+        _acknowledge_revised_bill_quietly(neg, settled)
     return NegotiationRepository.get_negotiation(neg["id"])
 
 
