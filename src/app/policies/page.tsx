@@ -24,7 +24,7 @@ export default async function PoliciesPage() {
   ];
 
   return (
-    <LegalPage title={t("legal.policies.title")} updatedLabel={t("legal.lastUpdated")} updated={t("legal.updatedDate")}>
+    <LegalPage title={t("legal.policies.title")} updatedLabel={t("legal.lastUpdated")} updated={t("legal.policies.updatedDate")}>
       <LegalJumpNav links={links} />
 
       <LegalSection id="service-agreement" title={t("legal.policies.agreementTitle")}>

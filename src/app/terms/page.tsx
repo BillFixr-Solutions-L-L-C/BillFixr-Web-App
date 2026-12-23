@@ -11,7 +11,7 @@ export async function generateMetadata(): Promise<Metadata> {
 export default async function TermsPage() {
   const t = await getT();
   return (
-    <LegalPage title={t("legal.terms.title")} updatedLabel={t("legal.lastUpdated")} updated={t("legal.updatedDate")}>
+    <LegalPage title={t("legal.terms.title")} updatedLabel={t("legal.lastUpdated")} updated={t("legal.terms.updatedDate")}>
       <LegalSection title={t("legal.terms.s1Title")}>
         <p>{t("legal.terms.s1Body")}</p>
       </LegalSection>
@@ -21,14 +21,28 @@ export default async function TermsPage() {
       </LegalSection>
 
       <LegalSection title={t("legal.terms.s3Title")}>
-        <p>{t("legal.terms.s3Intro")}</p>
+        <p>{t("legal.terms.s3Body")}</p>
+        <p>{t("legal.terms.s3AllowIntro")}</p>
         <LegalList
-          items={[t("legal.terms.s3Item1"), t("legal.terms.s3Item2"), t("legal.terms.s3Item3")]}
+          items={[
+            t("legal.terms.s3Allow1"),
+            t("legal.terms.s3Allow2"),
+            t("legal.terms.s3Allow3"),
+            t("legal.terms.s3Allow4"),
+          ]}
         />
+        <p>{t("legal.terms.s3LimitIntro")}</p>
+        <LegalList
+          items={[t("legal.terms.s3Limit1"), t("legal.terms.s3Limit2"), t("legal.terms.s3Limit3")]}
+        />
+        <p>{t("legal.terms.s3Revoke")}</p>
       </LegalSection>
 
       <LegalSection title={t("legal.terms.s4Title")}>
-        <p>{t("legal.terms.s4Body")}</p>
+        <p>{t("legal.terms.s4Intro")}</p>
+        <LegalList
+          items={[t("legal.terms.s4Item1"), t("legal.terms.s4Item2"), t("legal.terms.s4Item3")]}
+        />
       </LegalSection>
 
       <LegalSection title={t("legal.terms.s5Title")}>
@@ -52,6 +66,10 @@ export default async function TermsPage() {
       </LegalSection>
 
       <LegalSection title={t("legal.terms.s10Title")}>
+        <p>{t("legal.terms.s10Body")}</p>
+      </LegalSection>
+
+      <LegalSection title={t("legal.terms.s11Title")}>
         <p>support@billfixr.com</p>
       </LegalSection>
     </LegalPage>

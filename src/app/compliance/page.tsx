@@ -24,7 +24,7 @@ export default async function CompliancePage() {
   ];
 
   return (
-    <LegalPage title={t("legal.compliance.title")} updatedLabel={t("legal.lastUpdated")} updated={t("legal.updatedDate")}>
+    <LegalPage title={t("legal.compliance.title")} updatedLabel={t("legal.lastUpdated")} updated={t("legal.compliance.updatedDate")}>
       <LegalJumpNav links={links} />
 
       <LegalSection id="hipaa" title={t("legal.compliance.hipaaTitle")}>
@@ -39,6 +39,8 @@ export default async function CompliancePage() {
           ]}
         />
         <p>{t("legal.compliance.hipaaNote")}</p>
+        <p>{t("legal.compliance.hipaaAuthBody")}</p>
+        <p>{t("legal.compliance.hipaaAuthScope")}</p>
       </LegalSection>
 
       <LegalSection id="accessibility" title={t("legal.compliance.accessTitle")}>
