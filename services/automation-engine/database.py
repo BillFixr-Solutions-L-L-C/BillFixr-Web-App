@@ -355,6 +355,13 @@ def init_db():
         # recovered from the text -- the template used to read as though
         # it had been signed, which is why nothing ever enclosed it.
         ("hipaa_authorization_signed", "INTEGER DEFAULT 0"),
+        # When we thanked the provider for the corrected statement.
+        # Reported 2026-12-23: "the acknowledgement letters are not sent
+        # after the new bill is received from the provider". Stored so
+        # the thanks is sent once -- a provider who sends the statement
+        # twice, or whose first message is redelivered, must not start a
+        # correspondence loop.
+        ("revised_bill_acknowledged_at", "TEXT"),
         # When we answered a provider who asked the patient for written
         # authorisation. Once per case, because the answer is "we are
         # obtaining it" and repeating that sentence adds nothing -- if
