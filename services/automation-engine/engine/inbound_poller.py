@@ -133,6 +133,60 @@ class InboundEmailPoller:
         # TESTING keeps every inbox check (background loop and the watch) off the live mailbox.
         return bool(self.user and self.password) and not os.getenv("TESTING")
 
+    def _backfill_attachments(self, recorded, attachments, tracking_code):
+        """Fill in files on a reply recorded before attachments were kept.
+
+        This poller re-reads the latest messages in the mailbox on every
+        run and skips the ones it already has, so the files on a reply
+        ingested before 2026-12-23T20:32Z would never be stored at all --
+        they would sit in the inbox being re-read and thrown away on
+        every poll. That is not hypothetical: five JPEG photos of a
+        five-page itemised bill were logged as refused on poll after
+        poll, while the case screen said the provider had sent a
+        line-by-line bill and offered nothing to open.
+
+        Deliberately does NOT re-run the analysis. The reply has already
+        been classified, answered and acted on; running it again would
+        spend a model call, risk a second letter and could move the
+        status. The only thing missing is the files.
+
+        The corrected bill is excluded, and this is the guard that keeps
+        the completion fee intact through the backfill. A message the
+        engine recognised as that bill carries the placeholder in place
+        of its text precisely because the document is withheld until the
+        fee is paid; attaching its file here would hand it over through
+        a route that checks no fee at all.
+        """
+        from engine.negotiator import REVISED_BILL_PLACEHOLDER
+
+        if not recorded or not attachments:
+            return
+        # Already has them, so there is nothing to fill and a re-poll
+        # must not disturb the positions the web app's links are built
+        # from.
+        if recorded.get("attachments"):
+            return
+        if (recorded.get("content_markdown") or "").strip() == REVISED_BILL_PLACEHOLDER:
+            print(
+                f"[INBOUND] {tracking_code}: not backfilling the corrected bill's file; "
+                "that document is released by the completion fee.",
+                flush=True,
+            )
+            return
+        try:
+            filled = NegotiationRepository.backfill_message_attachments(recorded["id"], attachments)
+        except Exception as exc:
+            # A backfill is a repair, never a reason to fail a poll that
+            # has other mail to get through.
+            print(f"[INBOUND] {tracking_code}: attachment backfill failed ({exc})", flush=True)
+            return
+        if filled:
+            print(
+                f"[INBOUND] {tracking_code}: attached {filled} file(s) to a reply recorded before "
+                "attachments were kept.",
+                flush=True,
+            )
+
     def _clean_body(self, raw_body: str) -> str:
         """Strips quoted reply threads and email footer signatures."""
         lines = []
@@ -349,19 +403,26 @@ class InboundEmailPoller:
 
                 # Check if this exact text is already in the negotiation timeline
                 clean_text = self._clean_body(body)
-                already_recorded = any(
-                    inbound_msg_id and m.get("message_id_header") == inbound_msg_id for m in neg.get("messages", [])
-                )
-                for existing_msg in neg.get("messages", []):
-                    if existing_msg.get("direction") == "INBOUND":
-                        existing_content = existing_msg.get("content_markdown", "")
-                        # Simple substring or length comparison to prevent double ingestion
-                        # Exact match only. Partial matches wrongly skip replies that share a header block.
-                        if clean_text == existing_content.strip():
-                            already_recorded = True
-                            break
+                already_recorded = False
+                recorded_as = None
+                for m in neg.get("messages", []):
+                    if inbound_msg_id and m.get("message_id_header") == inbound_msg_id:
+                        already_recorded = True
+                        recorded_as = m
+                        break
+                if not already_recorded:
+                    for existing_msg in neg.get("messages", []):
+                        if existing_msg.get("direction") == "INBOUND":
+                            existing_content = existing_msg.get("content_markdown", "")
+                            # Simple substring or length comparison to prevent double ingestion
+                            # Exact match only. Partial matches wrongly skip replies that share a header block.
+                            if clean_text == existing_content.strip():
+                                already_recorded = True
+                                recorded_as = existing_msg
+                                break
 
                 if already_recorded:
+                    self._backfill_attachments(recorded_as, attachments, tracking_code)
                     continue
 
                 # Process through AI Negotiator (Auto-Pilot will auto-accept if great deal)
