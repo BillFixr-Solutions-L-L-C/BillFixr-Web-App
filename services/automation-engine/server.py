@@ -1437,6 +1437,18 @@ async def sync_inbox():
     try:
         from engine.inbound_poller import inbound_poller
         results = await inbound_poller.sync_inbound_emails()
+        failure = getattr(inbound_poller, "last_sync_error", None)
+        if failure:
+            # A sync that could not read the mailbox is not a success
+            # with nothing in it. This route answered 200 "success",
+            # 0 processed, through hours of read timeouts during which no
+            # provider reply was ingested at all (2026-12-23).
+            return {
+                "status": "error",
+                "error": failure,
+                "new_messages_processed": len(results),
+                "messages": results,
+            }
         return {
             "status": "success",
             "new_messages_processed": len(results),
