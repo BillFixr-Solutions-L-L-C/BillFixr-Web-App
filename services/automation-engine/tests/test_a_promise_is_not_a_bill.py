@@ -34,7 +34,7 @@ ACCOUNT = "IMG12345"
 
 
 def arrived(text, *, category="GENERAL_INQUIRY", has_pdf=False, settled=SETTLED, account=ACCOUNT):
-    return revised_bill_has_arrived(text, category, has_pdf=has_pdf, settled_amount=settled, expected_account=account)
+    return revised_bill_has_arrived(text, category, has_document=has_pdf, settled_amount=settled, expected_account=account)
 
 
 class TestAPromiseIsNotABill:

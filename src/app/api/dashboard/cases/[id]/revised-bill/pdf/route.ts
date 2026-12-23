@@ -4,6 +4,7 @@ import { fetchRevisedBillPdf, fetchRevisedBillText } from "@/lib/automation-engi
 import { isBackendConfigured } from "@/lib/aiStack";
 import { repairCompletionUnlock } from "@/lib/completionUnlock";
 import { buildLetterPdf } from "@/lib/letterPdf";
+import { servedBillFile } from "@/lib/revisedBillFile";
 
 // Streams the hospital's revised bill PDF to the customer who owns the
 // case. The engine holds the file and will not release it until the
@@ -106,10 +107,17 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   // It is only reachable at all once the fee is paid -- the engine's 402
   // above is what enforces that -- so a customer who asks to save a copy
   // of the bill they have bought gets one.
+  //
+  // Served as whatever it is, not as a PDF on principle: plenty of
+  // billing offices scan the statement and attach a PNG or a JPEG, and a
+  // PNG labelled application/pdf saves as a file that opens in nothing.
+  // servedBillFile allowlists the types -- the engine's type comes from
+  // an email attachment, so echoing it unchecked would be a stored XSS.
+  const file = servedBillFile(upstream.headers.get("content-type"));
   return new Response(upstream.body, {
     headers: {
-      "Content-Type": "application/pdf",
-      "Content-Disposition": `${asAttachment ? "attachment" : "inline"}; filename="revised-bill-${id}.pdf"`,
+      "Content-Type": file.contentType,
+      "Content-Disposition": `${asAttachment ? "attachment" : "inline"}; filename="revised-bill-${id}.${file.extension}"`,
       "Cache-Control": "private, no-store",
     },
   });

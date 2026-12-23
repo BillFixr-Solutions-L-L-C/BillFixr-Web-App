@@ -21,43 +21,94 @@ from engine.negotiator import NegotiationService
 
 logger = logging.getLogger("billfixr.inbound")
 
-def collect_pdf_attachments(msg) -> tuple[List[Dict[str, Any]], List[str]]:
-    """The PDFs on a message, and the attachments that were left behind.
+# What the vision extractor can actually read. PIL opens all of these, and
+# process_file_to_images sends anything that is not a PDF straight through
+# as an image.
+#
+# Deliberately a set of extensions AND a set of MIME types: a billing
+# portal that sends application/octet-stream is saved by the filename, and
+# a scanner that attaches "scan" with no extension at all is saved by the
+# type. Both happen.
+READABLE_IMAGE_TYPES = {
+    "image/png",
+    "image/jpeg",
+    "image/jpg",
+    "image/webp",
+    "image/gif",
+    "image/tiff",
+    "image/bmp",
+}
+READABLE_IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".tiff", ".tif", ".bmp")
 
-    Only PDFs are read. A hospital that scans a statement sends a PNG or a
-    JPEG as often as a PDF, and this loop walked straight past those.
 
-    Reported 2026-12-23: "the provider said the revised bill is sent but
-    still saying pending". The body said "A revised bill is attached
-    below"; the engine recorded 155 characters of cover note and nothing
-    else. Nothing anywhere said whether nothing had been attached, or
-    whether something had been attached and dropped -- the only way to
-    find out was to open the mailbox by hand.
+def _attachment_kind(filename: str, ctype: str) -> Optional[str]:
+    """"pdf", "image", or None for something we cannot read."""
+    name = (filename or "").lower()
+    if ctype == "application/pdf" or name.endswith(".pdf"):
+        return "pdf"
+    if ctype in READABLE_IMAGE_TYPES or name.endswith(READABLE_IMAGE_EXTENSIONS):
+        return "image"
+    return None
 
-    So the second return value names what was refused. It does NOT widen
-    what is accepted: reading an image bill is a separate piece of work,
-    and an unreadable attachment that is merely LOGGED is still an
-    unreadable attachment. It makes the question answerable from the
-    service log.
+
+def collect_readable_attachments(msg) -> tuple[List[Dict[str, Any]], List[str]]:
+    """The documents on a message we can read, and the ones we cannot.
+
+    Until 2026-12-23 this took PDFs and nothing else, and said nothing
+    about the rest.
+
+    Reported that day: "the provider said the revised bill is sent but
+    still saying pending". The body read "A revised bill is attached
+    below"; the engine recorded 155 characters of cover note. A billing
+    office that scans a statement sends a PNG or a JPEG as often as a PDF
+    -- Segun's own test upload two days earlier was a `.png` -- and every
+    one of those was walked straight past.
+
+    The vision extractor has always read images: `process_file_to_images`
+    sends any non-PDF through as one, which is how an uploaded photo of a
+    bill is read in the first place. The gap was never the reader. It was
+    this loop.
+
+    Each returned attachment carries its `media_type`, because the bytes
+    are stored and served back later and a PNG served as a PDF opens in
+    nothing.
+
+    Anything still unreadable -- a .docx, a spreadsheet, a PDF that
+    decodes to nothing -- is named in the second return value rather than
+    dropped in silence.
     """
     attachments: List[Dict[str, Any]] = []
     skipped: List[str] = []
     for part in msg.walk():
         filename = part.get_filename() or ""
         ctype = part.get_content_type()
-        if ctype == "application/pdf" or filename.lower().endswith(".pdf"):
-            payload = part.get_payload(decode=True)
-            if payload:
-                attachments.append({"filename": filename or "attachment.pdf", "content": payload})
-            else:
-                # An attachment that decodes to nothing is not a bill, and
-                # saying nothing about it is how this started.
-                skipped.append(f"{filename or 'attachment.pdf'} ({ctype}, empty)")
+        kind = _attachment_kind(filename, ctype)
+        if kind is None:
+            # A filename is what makes a part an attachment rather than
+            # the body or a multipart wrapper.
+            if filename:
+                skipped.append(f"{filename} ({ctype})")
             continue
-        # A filename is what makes a part an attachment rather than the
-        # body or a multipart wrapper.
-        if filename:
-            skipped.append(f"{filename} ({ctype})")
+        payload = part.get_payload(decode=True)
+        if not payload:
+            # An attachment that decodes to nothing is not a bill, and
+            # saying nothing about it is how this started. This is the
+            # worst of the lot: it looks like it was read.
+            skipped.append(f"{filename or 'attachment'} ({ctype}, empty)")
+            continue
+        default_name = "attachment.pdf" if kind == "pdf" else "attachment.png"
+        attachments.append(
+            {
+                "filename": filename or default_name,
+                "content": payload,
+                "kind": kind,
+                # The part's own type where it is a real one, so a PDF
+                # sent as octet-stream is still stored as a PDF.
+                "media_type": ctype if _attachment_kind("", ctype) else (
+                    "application/pdf" if kind == "pdf" else "image/png"
+                ),
+            }
+        )
     return attachments, skipped
 
 
@@ -223,7 +274,7 @@ class InboundEmailPoller:
                 if not body.strip() and html_body.strip():
                     body = self._html_to_text(html_body)
 
-                attachments, skipped = collect_pdf_attachments(msg)
+                attachments, skipped = collect_readable_attachments(msg)
                 if skipped:
                     print(
                         f"[INBOUND] Ignored {len(skipped)} attachment(s) this poller cannot read: "

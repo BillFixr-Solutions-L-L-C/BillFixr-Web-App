@@ -1672,18 +1672,45 @@ async def get_revised_bill(negotiation_id: str):
         )
     return {
         "revised_bill_markdown": NegotiationRepository.get_revised_bill(negotiation_id),
-        "has_pdf": bool(NegotiationRepository.get_revised_bill_pdf_path(negotiation_id)),
+        # From the negotiation's own derived flag, which counts the
+        # stored bytes as well as the legacy path. Reading the path alone
+        # answered "no" for every bill stored since the bytes moved into
+        # the row (#114) -- the staff route beside this one always used
+        # the flag.
+        "has_pdf": bool(neg.get("revised_bill_has_pdf")),
     }
 
+# What each stored content type should be called when it is downloaded.
+# A browser that is handed image/png under the name "revised-bill.pdf"
+# saves a file that opens in nothing.
+_BILL_EXTENSIONS = {
+    "application/pdf": "pdf",
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/jpg": "jpg",
+    "image/webp": "webp",
+    "image/gif": "gif",
+    "image/tiff": "tiff",
+    "image/bmp": "bmp",
+}
+
+
 def _revised_bill_pdf_response(negotiation_id: str) -> Response:
-    """The stored PDF, or 404. Says nothing about who may see it -- callers decide that."""
+    """The stored bill file, or 404. Says nothing about who may see it -- callers decide that.
+
+    Served under the type it actually is. A billing office that scans a
+    statement sends a PNG or a JPEG as often as a PDF, and this used to
+    hard-code application/pdf for all of them.
+    """
     pdf_bytes = NegotiationRepository.get_revised_bill_pdf_bytes(negotiation_id)
     if not pdf_bytes:
-        raise HTTPException(status_code=404, detail="No PDF was received for this bill.")
+        raise HTTPException(status_code=404, detail="No file was received for this bill.")
+    media_type = NegotiationRepository.get_revised_bill_media_type(negotiation_id)
+    extension = _BILL_EXTENSIONS.get(media_type, "pdf")
     return Response(
         content=pdf_bytes,
-        media_type="application/pdf",
-        headers={"Content-Disposition": 'inline; filename="revised-bill.pdf"'},
+        media_type=media_type,
+        headers={"Content-Disposition": f'inline; filename="revised-bill.{extension}"'},
     )
 
 
