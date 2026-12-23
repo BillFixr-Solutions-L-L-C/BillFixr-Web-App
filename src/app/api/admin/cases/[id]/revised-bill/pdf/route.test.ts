@@ -3,11 +3,13 @@ import { createSupabaseMock } from "@/test/supabaseMock";
 
 const serverMock = createSupabaseMock();
 const fetchRevisedBillStaffPdf = vi.fn();
+const fetchRevisedBillStaffText = vi.fn();
 const isBackendConfigured = vi.fn((name: string) => name === "automation-engine");
 
 vi.mock("@/lib/supabase/server", () => ({ createClient: vi.fn(async () => serverMock.client) }));
 vi.mock("@/lib/automation-engine", () => ({
   fetchRevisedBillStaffPdf: (id: string) => fetchRevisedBillStaffPdf(id),
+  fetchRevisedBillStaffText: (id: string) => fetchRevisedBillStaffText(id),
 }));
 vi.mock("@/lib/aiStack", () => ({ isBackendConfigured: (name: string) => isBackendConfigured(name) }));
 
@@ -41,6 +43,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   serverMock.reset();
   isBackendConfigured.mockImplementation((name: string) => name === "automation-engine");
+  fetchRevisedBillStaffText.mockResolvedValue({ markdown: "", status: 404 });
 });
 
 describe("GET /api/admin/cases/[id]/revised-bill/pdf", () => {
@@ -144,6 +147,27 @@ describe("GET /api/admin/cases/[id]/revised-bill/pdf", () => {
     fetchRevisedBillStaffPdf.mockRejectedValue(new Error("asleep"));
     vi.spyOn(console, "error").mockImplementation(() => {});
     expect((await GET(request(), { params })).status).toBe(502);
+  });
+
+  it("renders a corrected bill the provider emailed as text", async () => {
+    // The staff copy has the same problem as the customer's: a billing
+    // office that puts the statement in the body of an email leaves the
+    // engine holding text, and the team has to read it to check it
+    // against the agreed figure.
+    allowAdmin();
+    caseWithNegotiation();
+    fetchRevisedBillStaffPdf.mockResolvedValue(new Response("no pdf", { status: 404 }));
+    fetchRevisedBillStaffText.mockResolvedValue({
+      markdown: "# Corrected Statement\n\nBalance due: **$400.00**",
+      status: 200,
+    });
+
+    const res = await GET(request(), { params });
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("application/pdf");
+    expect(Buffer.from(await res.arrayBuffer()).subarray(0, 4).toString()).toBe("%PDF");
+    expect(fetchRevisedBillStaffText).toHaveBeenCalledWith("neg-1");
   });
 
   it("reports no bill rather than the engine's own status", async () => {

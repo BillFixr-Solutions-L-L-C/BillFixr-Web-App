@@ -298,11 +298,16 @@ export async function buildCaseDocumentRows(
 
       const revised = source.revisedBill;
       if (revised) {
-        // Linked only when there is a PDF to serve AND the fee has been
-        // paid. A link that answers 402 is worse than no link: it reads
-        // as a broken document rather than a withheld one, which is what
-        // `locked` is for.
-        const url = revised.hasPdf && feePaid ? (source.revisedBillUrl ?? null) : null;
+        // Linked once the fee has been paid. NOT also gated on
+        // `hasPdf`: a provider who sends the corrected statement in the
+        // body of an email leaves us holding text and no attachment, and
+        // this row then said "Received" beside two dead buttons on a
+        // document the customer had already paid for (reported
+        // 2026-12-23). The route renders that text, so a bill that is
+        // available at all has something to serve. A link that answers
+        // 402 is still worse than no link, which is what `locked` is
+        // for, so the fee check stays.
+        const url = feePaid ? (source.revisedBillUrl ?? null) : null;
         rows.push({
           id: "revised-bill",
           label: CASE_DOCUMENT_LABELS.new_bill,

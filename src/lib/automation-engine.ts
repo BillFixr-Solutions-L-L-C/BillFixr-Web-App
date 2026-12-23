@@ -607,6 +607,31 @@ export async function fetchRevisedBillStaffPdf(negotiationId: string): Promise<R
   return automationEngineFetch(`/api/negotiations/${negotiationId}/revised-bill/staff-pdf`);
 }
 
+// GET /api/negotiations/{id}/revised-bill — the bill as TEXT, for the many
+// billing offices that send the corrected statement in the body of an
+// email instead of attaching it. Gated by the engine on the completion
+// fee, exactly like the PDF.
+export async function fetchRevisedBillText(
+  negotiationId: string,
+): Promise<{ markdown: string; status: number }> {
+  const response = await automationEngineFetch(`/api/negotiations/${negotiationId}/revised-bill`);
+  if (!response.ok) return { markdown: "", status: response.status };
+  const data = (await response.json()) as { revised_bill_markdown?: string | null };
+  return { markdown: (data.revised_bill_markdown ?? "").trim(), status: 200 };
+}
+
+// The same text without the fee gate, for staff. Admin-gate every caller.
+export async function fetchRevisedBillStaffText(
+  negotiationId: string,
+): Promise<{ markdown: string; status: number }> {
+  const response = await automationEngineFetch(
+    `/api/negotiations/${negotiationId}/revised-bill/staff`,
+  );
+  if (!response.ok) return { markdown: "", status: response.status };
+  const data = (await response.json()) as { revised_bill_markdown?: string | null };
+  return { markdown: (data.revised_bill_markdown ?? "").trim(), status: 200 };
+}
+
 // POST /api/negotiations/{id}/dispatch-fallback — sends the dispute letter via
 // e-Fax (Phaxio) or Certified Mail (Lob) when email bounces or is unavailable.
 export async function dispatchFallbackChannel(

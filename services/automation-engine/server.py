@@ -1666,6 +1666,28 @@ def _revised_bill_pdf_response(negotiation_id: str) -> Response:
     )
 
 
+@app.get("/api/negotiations/{negotiation_id}/revised-bill/staff")
+async def get_revised_bill_staff(negotiation_id: str):
+    """The corrected bill as text, without the completion-fee gate.
+
+    Plenty of billing offices send the corrected statement in the body of
+    an email rather than as an attachment, and then there is no PDF to
+    serve -- only this text. get_negotiation nulls it for everyone until
+    the fee is paid, so without this the team had no way to read the
+    document they are supposed to check against the agreed figure.
+
+    Same reasoning and same protection as staff-pdf: API key only, and
+    the web app admin-gates it.
+    """
+    neg = NegotiationRepository.get_negotiation(negotiation_id)
+    if not neg:
+        raise HTTPException(status_code=404, detail="Negotiation session not found.")
+    return {
+        "revised_bill_markdown": NegotiationRepository.get_revised_bill(negotiation_id),
+        "has_pdf": bool(neg.get("revised_bill_has_pdf")),
+    }
+
+
 @app.get("/api/negotiations/{negotiation_id}/revised-bill/pdf")
 async def get_revised_bill_pdf(negotiation_id: str):
     neg = NegotiationRepository.get_negotiation(negotiation_id)

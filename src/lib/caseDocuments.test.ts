@@ -602,16 +602,38 @@ describe("buildCaseDocumentRows — the corrected bill the engine is holding", (
     expect(row?.downloadUrl).toBeNull();
   });
 
-  it("offers no link when the hospital sent text but no PDF", async () => {
+  it("links a bill the hospital emailed as text, with no PDF attached", async () => {
+    // This row used to require hasPdf, and plenty of billing offices put
+    // the corrected statement in the body of an email. The customer had
+    // paid the success fee and got "New Bill / Received" above two dead
+    // buttons (reported 2026-12-23). The route renders that text, so a
+    // bill that is available at all has something to serve.
     const rows = await buildCaseDocumentRows(supabaseWithSignedUrls(), {
       ...BASE,
       revisedBill: { ...arrived, hasPdf: false },
       completionFeePaid: true,
       revisedBillUrl: "/api/dashboard/cases/c1/revised-bill/pdf",
     });
-    const row = rows.find((r) => r.label === "New Bill");
+    const row = rows.find((r) => r.id === "revised-bill");
     expect(row?.available).toBe(true);
+    expect(row?.locked).toBe(false);
+    expect(row?.previewUrl).toBe("/api/dashboard/cases/c1/revised-bill/pdf");
+    expect(row?.downloadUrl).toBe("/api/dashboard/cases/c1/revised-bill/pdf?download=1");
+  });
+
+  it("still withholds the emailed bill until the fee is paid", async () => {
+    // Dropping the hasPdf condition must not drop the fee condition with
+    // it: a text-only bill is the same document and the same paywall.
+    const rows = await buildCaseDocumentRows(supabaseWithSignedUrls(), {
+      ...BASE,
+      revisedBill: { ...arrived, hasPdf: false },
+      completionFeePaid: false,
+      revisedBillUrl: "/api/dashboard/cases/c1/revised-bill/pdf",
+    });
+    const row = rows.find((r) => r.id === "revised-bill");
+    expect(row?.locked).toBe(true);
     expect(row?.previewUrl).toBeNull();
+    expect(row?.downloadUrl).toBeNull();
   });
 
   it("still says it arrived when the caller has nowhere to serve it from", async () => {

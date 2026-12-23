@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { getDomainAccess, hasDomainAccess } from "@/lib/domainAccess";
-import { fetchRevisedBillStaffPdf } from "@/lib/automation-engine";
+import { fetchRevisedBillStaffPdf, fetchRevisedBillStaffText } from "@/lib/automation-engine";
+import { buildLetterPdf } from "@/lib/letterPdf";
 import { isBackendConfigured } from "@/lib/aiStack";
 
 // The corrected bill the provider sent back, for staff.
@@ -67,6 +68,27 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     // seeing in the logs rather than reading as "no bill yet".
     if (upstream.status !== 404) {
       console.error("Engine returned", upstream.status, "for the staff copy of the corrected bill of case", id);
+    }
+    // No PDF is not the same as no bill: a billing office that sends the
+    // corrected statement in the body of an email leaves the engine
+    // holding text and nothing else. Rendered with the appeal letter's
+    // builder so staff can read the document they are checking.
+    if (upstream.status === 404) {
+      try {
+        const bill = await fetchRevisedBillStaffText(caseRow.negotiation_id);
+        if (bill.markdown) {
+          const bytes = await buildLetterPdf(bill.markdown, null);
+          return new NextResponse(Buffer.from(bytes), {
+            headers: {
+              "Content-Type": "application/pdf",
+              "Content-Disposition": `${asAttachment ? "attachment" : "inline"}; filename="corrected-bill-${id.slice(0, 8)}.pdf"`,
+              "Cache-Control": "private, no-store",
+            },
+          });
+        }
+      } catch (err) {
+        console.error("Could not render the emailed corrected bill of case", id, err);
+      }
     }
     return NextResponse.json({ error: "The corrected bill isn't available yet." }, { status: 404 });
   }
