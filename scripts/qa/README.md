@@ -14,6 +14,15 @@ one, add it to `.env.local` and read it the same way the others do.
 `.env.local` is gitignored. These scripts are not, so never paste a
 value into one.
 
+## Rotating a credential
+
+`_credcheck.mjs` tests every credential the system runs on against its
+real service and prints a fingerprint (12 hex characters of SHA-256)
+rather than a value. Run it before and after a rotation: a fingerprint
+that did not move is a place the new value never reached. It also flags
+any value set in more than one place. See the rotation section in
+`services/DEPLOY-RENDER.md`.
+
 ## Safety
 
 - Anything that changes data is **read-only until `--apply`** is passed,

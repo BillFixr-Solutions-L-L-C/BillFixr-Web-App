@@ -635,6 +635,58 @@ Then check, on one real case, in this order:
 
 ---
 
+## Rotating the credentials
+
+Deferred by the user on 2026-11-10 and still open. Nothing here can be
+done from a terminal: each one is changed in its provider's dashboard.
+What *can* be done from a terminal is checking the result, and that is
+the part worth being careful about -- the risk in a rotation is not the
+rotating, it is that a value lives in more than one place, you change it
+in one of them, and the half you forgot fails somewhere nobody watches.
+
+```
+node scripts/qa/_credcheck.mjs
+```
+
+It tests every credential against its real service and prints a name, a
+place, a **fingerprint** (12 hex characters of SHA-256) and a one-line
+result. No value is ever printed. Run it before you rotate, rotate one
+credential, run it again: a fingerprint that did not move is a place the
+new value never reached, and anything that was OK and is now FAIL is the
+thing you broke.
+
+It also prints a `SHARED:` line for any value that appears in more than
+one place, because those are one rotation and not two.
+
+### What is on the list, and where each one lives
+
+| credential | set in | breaks, if wrong |
+|---|---|---|
+| Mailbox password (Purelymail, `advocate@billfixr.com`) | `SMTP_PASSWORD` on the engine | The inbox poller stops reading provider replies, and the SMTP fallback stops sending. Both fail quietly. |
+| OpenRouter key | `OPENROUTER_API_KEY` on **both** services | Extraction and letter drafting stop. |
+| Render API key (`segun.adeniran@billfixr.com`) | `.env.local` only | Nothing in production. It is on the list because it is **workspace-wide** -- it can read and change every service in the account. |
+
+Measured 2026-12-23, and both are worth knowing before you start:
+
+- **The "two OpenRouter keys" are one key.** The engine and the
+  ai-service carry the same value (fingerprint `386a9af9`). Rotate it
+  once, set it in two places, and check both.
+- **That key is at $2.46 of its $3.00 limit -- 82% spent.** It will stop
+  the whole AI pipeline when it runs out, which is a nearer problem than
+  the rotation. Raise the limit or rotate onto a funded key.
+
+`RESEND_API_KEY` is not on the deferred list but is shared the same way
+(`.env.local` and the engine), so the script checks it too.
+
+### Order
+
+The mailbox password last. It is the only one where a wrong value is
+invisible until a provider replies -- there is no request that fails,
+just a poller that reads nothing -- so rotate it when you can watch
+`[INBOX POLLER]` in the engine log and run the check immediately after.
+
+---
+
 ## Loose ends that are not blocking
 
 - **Nothing runs the Python tests automatically.** 66 engine tests and 55
