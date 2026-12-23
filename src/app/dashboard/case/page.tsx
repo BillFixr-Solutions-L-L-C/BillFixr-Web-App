@@ -10,6 +10,7 @@ import { createClient } from "@/lib/supabase/client";
 import { pollPaymentStatus } from "@/lib/pollPaymentStatus";
 import { getBillDocuments, type BillDocument } from "@/lib/billDocuments";
 import { buildCaseDocumentRows, dependsOnEngine, opensInNewTab, type CaseDocumentRow } from "@/lib/caseDocuments";
+import { nothingIsOwed } from "@/lib/caseStatus";
 import { summarizeLetterEvents, describeLetterDelivery, type LetterEvent } from "@/lib/letterTracking";
 import { stripQuotedTail } from "@/lib/quotedEmail";
 import { COMPLETED_STATUSES } from "@/lib/caseStatus";
@@ -310,7 +311,10 @@ export default function ActiveCasePage() {
               hasPdf: negotiation.revised_bill_has_pdf,
             }
           : null,
-        completionFeePaid: Boolean(negotiation?.completion_paid),
+        // Status first, engine second -- the same order the completed
+        // screen uses, so the two cannot disagree about whether this
+        // case has been paid for.
+        completionFeePaid: nothingIsOwed(selectedCase.status) || Boolean(negotiation?.completion_paid),
         revisedBillUrl: `/api/dashboard/cases/${selectedCase.id}/revised-bill/pdf`,
         engineLetterUrl: (messageId) =>
           `/api/dashboard/cases/${selectedCase.id}/engine-letter/${messageId}`,

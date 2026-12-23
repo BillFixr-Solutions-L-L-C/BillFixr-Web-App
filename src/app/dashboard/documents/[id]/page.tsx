@@ -6,7 +6,7 @@ import { getBillDocuments } from "@/lib/billDocuments";
 import { EMPTY_BILL_ANALYSIS, type BillAnalysis } from "@/lib/billAnalysis";
 import DocumentAnalysisClient from "@/components/dashboard/DocumentAnalysisClient";
 import { EMPTY_VALUE, HEADER_FIELD_DEFS, type HeaderField, type HeaderKey } from "@/lib/headerInfo";
-import { isCaseCompleted } from "@/lib/caseStatus";
+import { nothingIsOwed } from "@/lib/caseStatus";
 import { canRescan, remaining, rescanHintKey } from "@/lib/rescan";
 import { getT } from "@/lib/i18n/server";
 
@@ -136,8 +136,9 @@ export default async function DocumentAnalysisPage({ params }: { params: Promise
   const underWay = Boolean(caseRow?.negotiation_id || caseRow?.letter_sent_at);
   const atDecisionPoint = !viewingAsStaff && Boolean(caseRow) && !underWay;
 
-  // Documents stay watermarked until the case is completed.
-  const inProgress = Boolean(caseRow) && !isCaseCompleted(caseRow!.status);
+  // Documents stay watermarked until the case is paid for -- not until
+  // it is merely off the active list. See nothingIsOwed().
+  const inProgress = Boolean(caseRow) && !nothingIsOwed(caseRow!.status);
 
   // The appeal letter belongs to a case that is already under way.
   //

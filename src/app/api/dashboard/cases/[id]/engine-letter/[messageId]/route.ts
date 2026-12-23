@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
-import { isCaseCompleted } from "@/lib/caseStatus";
+import { nothingIsOwed } from "@/lib/caseStatus";
 import { engineLetterResponseHeaders, renderEngineLetter } from "@/lib/engineLetterPdf";
 
 export const maxDuration = 60;
@@ -14,8 +14,9 @@ export const maxDuration = 60;
 // had been sent and offered no way to see it (reported 2026-12-18).
 //
 // Watermarked while the case is running, exactly like the appeal letter
-// and the provider documents -- the mark comes off once the case is
-// completed.
+// and the provider documents -- the mark comes off once the case has been
+// PAID for. It used to come off at isCaseCompleted(), which counts
+// `resolved`: a reduction agreed with the success fee still outstanding.
 export async function GET(
   request: Request,
   { params }: { params: Promise<{ id: string; messageId: string }> },
@@ -44,7 +45,9 @@ export async function GET(
   const letter = await renderEngineLetter(
     caseRow.negotiation_id,
     messageId,
-    isCaseCompleted(caseRow.status) ? null : "BillFixr",
+    // Same rule as the appeal letter and the stored documents: the mark
+    // comes off when the case is paid for.
+    nothingIsOwed(caseRow.status) ? null : "BillFixr",
   );
   if (!letter) {
     return NextResponse.json({ error: "not found" }, { status: 404 });

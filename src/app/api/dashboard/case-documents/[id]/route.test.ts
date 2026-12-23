@@ -131,7 +131,9 @@ describe("GET /api/dashboard/case-documents/[id] and the corrected bill", () => 
     serverMock.queueResult("payment_records", { data: paid ? [{ id: "pay-1" }] : [], error: null });
 
   it("refuses the corrected bill until the success fee is paid", async () => {
-    queueBill("paid");
+    // `resolved`, because that is the state the whole gate exists for: a
+    // reduction agreed and the fee still outstanding.
+    queueBill("resolved");
     feeRows(false);
     const res = await GET(makeRequest(), PARAMS);
     // 402, not 404: the document is real and the customer is entitled to
@@ -141,14 +143,14 @@ describe("GET /api/dashboard/case-documents/[id] and the corrected bill", () => 
   });
 
   it("refuses the download as well as the view", async () => {
-    queueBill("paid");
+    queueBill("resolved");
     feeRows(false);
     const res = await GET(makeRequest(true), PARAMS);
     expect(res.status).toBe(402);
   });
 
   it("serves it once the fee is paid", async () => {
-    queueBill("paid");
+    queueBill("resolved");
     feeRows(true);
     const res = await GET(makeRequest(), PARAMS);
     expect(res.status).toBe(200);
@@ -167,10 +169,26 @@ describe("GET /api/dashboard/case-documents/[id] and the corrected bill", () => 
   });
 
   it("treats a failed payment lookup as unpaid", async () => {
-    queueBill("paid");
+    queueBill("resolved");
     serverMock.queueResult("payment_records", { data: null, error: { message: "boom" } });
     const res = await GET(makeRequest(), PARAMS);
     expect(res.status).toBe(402);
+  });
+
+  it("needs no payment lookup at all on a case marked paid", async () => {
+    // The status already settles it, so the extra query is not asked.
+    queueBill("paid");
+    const res = await GET(makeRequest(), PARAMS);
+    expect(res.status).toBe(200);
+  });
+
+  it("releases it on a case that ended owing nothing", async () => {
+    // A no-response or administrative close charges no fee ever, and its
+    // email promises the record outright. Gating the bill on a payment
+    // that will never be taken would withhold it forever.
+    queueBill("closed");
+    const res = await GET(makeRequest(), PARAMS);
+    expect(res.status).toBe(200);
   });
 
   it("still serves every other document type without a fee", async () => {
@@ -180,5 +198,46 @@ describe("GET /api/dashboard/case-documents/[id] and the corrected bill", () => 
     queueBill("scanning", "provider_response");
     const res = await GET(makeRequest(), PARAMS);
     expect(res.status).toBe(200);
+  });
+});
+
+// The watermark used to come off at `isCaseCompleted()`, which counts
+// `resolved` -- a case with an agreed reduction and the success fee still
+// outstanding. Every document on such a case was served unmarked.
+describe("GET /api/dashboard/case-documents/[id] and when the mark comes off", () => {
+  async function sizes(status: string) {
+    queueDoc(status);
+    adminMock.storageDownload.mockResolvedValue({ data: await pdfBlob(), error: null });
+    const res = await GET(makeRequest(), PARAMS);
+    expect(res.status).toBe(200);
+    return {
+      served: (await res.arrayBuffer()).byteLength,
+      plain: (await (await pdfBlob()).arrayBuffer()).byteLength,
+    };
+  }
+
+  it("still marks a resolved case, where the fee is not yet paid", async () => {
+    const { served, plain } = await sizes("resolved");
+    expect(served).toBeGreaterThan(plain);
+  });
+
+  it("marks a case waiting on that payment", async () => {
+    const { served, plain } = await sizes("payment_pending");
+    expect(served).toBeGreaterThan(plain);
+  });
+
+  it("stops marking once the fee is paid", async () => {
+    const { served, plain } = await sizes("paid");
+    expect(served).toBe(plain);
+  });
+
+  it("stops marking on an ending that charges no fee", async () => {
+    // "Your full documented record is on your dashboard... yours to
+    // download and keep" is what those emails promise, and a watermark
+    // across it would make that promise worth less than it says.
+    for (const status of ["closed", "closed_no_errors"]) {
+      const { served, plain } = await sizes(status);
+      expect(served).toBe(plain);
+    }
   });
 });

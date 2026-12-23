@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
-import { isCaseCompleted } from "@/lib/caseStatus";
+import { isCaseCompleted, nothingIsOwed } from "@/lib/caseStatus";
 import { buildCaseDocumentRows } from "@/lib/caseDocuments";
 import { loadNegotiation } from "@/lib/caseEngineLetters";
 import { isSuccessFeePaid } from "@/lib/successFeePaid";
@@ -45,9 +45,18 @@ export default async function CompletedCaseDetailPage({ params }: { params: Prom
   // the replies we got.
   const negotiation = await loadNegotiation(caseRow.negotiation_id);
   const replies = providerReplies(negotiation);
-  // Only asked when the engine cannot answer it -- a case with no
-  // negotiation still has a corrected bill if staff uploaded one.
-  const feePaid = negotiation ? false : await isSuccessFeePaid(supabase, id);
+  // Whether this case is PAID FOR, which is not what reaching this page
+  // proves. The page admits any status isCaseCompleted() accepts, and
+  // that includes `resolved` -- a reduction agreed, the success fee still
+  // outstanding.
+  //
+  // Three sources, in the order they can be trusted. The status settles
+  // it for a case that is paid or that ended owing nothing; otherwise the
+  // engine knows; otherwise the payment record, for a case that never
+  // started a negotiation but still has documents on it.
+  const settledUp =
+    nothingIsOwed(caseRow.status) ||
+    (negotiation ? negotiation.completion_paid : await isSuccessFeePaid(supabase, id));
 
   const documents = await buildCaseDocumentRows(supabase, {
     bill: bill ? { filename: bill.filename, storage_url: bill.storage_url, uploaded_at: bill.uploaded_at } : null,
@@ -66,10 +75,17 @@ export default async function CompletedCaseDetailPage({ params }: { params: Prom
     // yours to download and keep". It was not. Reported 2026-12-18.
     analysisUrl: bill?.id ? `/dashboard/documents/${bill.id}` : null,
     appealLetterUrl: `/api/dashboard/cases/${id}/appeal-letter`,
-    // Signed storage URLs rather than the watermarking proxy: the
-    // watermark marks a document as belonging to a case still in
-    // progress, and this one is finished and paid for.
-    signStored: true,
+    // Signed storage URLs rather than the watermarking proxy, but only
+    // once the case is actually paid for.
+    //
+    // This was unconditional, which made it the widest hole of the set:
+    // the watermarking route could be fixed and it would change nothing
+    // here, because a signed storage URL hands over the raw bytes and
+    // never passes through the marker at all. On a `resolved` case --
+    // reduction agreed, fee unpaid -- every document on the record was
+    // downloadable, unmarked, from this page. Passing false sends them
+    // back through /api/dashboard/case-documents/[id], which marks them.
+    signStored: settledUp,
     // The letters the engine sent on the customer's behalf. On a closed
     // case these are most of the record -- the rebuttal, the follow-ups,
     // the acceptance -- and none of them appeared here at all.
@@ -79,9 +95,7 @@ export default async function CompletedCaseDetailPage({ params }: { params: Prom
     // downloaded -- it is their email, not a document they filed.
     providerReplies: replies,
     providerReplyAnchor: replies.length ? "#provider-reply" : undefined,
-    // A completed case is a paid case, so the corrected bill is unlocked
-    // here by the same reasoning that drops the watermark above. This is
-    // the document the whole case was for; it was missing from the
+    // The document the whole case was for, and it was missing from the
     // "full documented record" this page promises.
     revisedBill: negotiation?.revised_bill_available
       ? {
@@ -89,11 +103,10 @@ export default async function CompletedCaseDetailPage({ params }: { params: Prom
           hasPdf: negotiation.revised_bill_has_pdf,
         }
       : null,
-    // Read from the payment, not from the case reaching this page. A case
-    // is `resolved` -- which isCaseCompleted() counts as completed --
-    // BEFORE the success fee is charged, so "it is on the completed
-    // screen" is not the same claim as "it has been paid for".
-    completionFeePaid: negotiation ? negotiation.completion_paid : feePaid,
+    // The same question as the watermark above, so it is the same
+    // answer: "it is on the completed screen" is not the claim "it has
+    // been paid for".
+    completionFeePaid: settledUp,
     revisedBillUrl: `/api/dashboard/cases/${id}/revised-bill/pdf`,
   });
 

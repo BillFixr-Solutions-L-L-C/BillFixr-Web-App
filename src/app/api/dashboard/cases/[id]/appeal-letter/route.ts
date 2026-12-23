@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { buildLetterPdf } from "@/lib/letterPdf";
-import { isCaseCompleted } from "@/lib/caseStatus";
+import { nothingIsOwed } from "@/lib/caseStatus";
 import { auditBill, generateLetter, getAutomationEngineConfig } from "@/lib/automation-engine";
 import { applyBillOverrides, storedBillData } from "@/lib/engineBillData";
 import { withEngineRetry } from "@/lib/engineRetry";
@@ -53,7 +53,9 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
 
   const bytes = await buildLetterPdf(
     caseRow.appeal_letter_text,
-    isCaseCompleted(caseRow.status) ? null : "BillFixr",
+    // Marked until the case is paid for, not until it leaves the active
+    // list. `resolved` is finished-looking with the fee outstanding.
+    nothingIsOwed(caseRow.status) ? null : "BillFixr",
   );
   const asAttachment = new URL(request.url).searchParams.get("download") === "1";
 

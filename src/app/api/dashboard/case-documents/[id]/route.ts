@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { isCaseCompleted } from "@/lib/caseStatus";
+import { nothingIsOwed } from "@/lib/caseStatus";
 import { watermarkDocument } from "@/lib/watermarkDocument";
 import { isSuccessFeePaid } from "@/lib/successFeePaid";
 
@@ -59,17 +59,29 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   }
 
   const caseRow = Array.isArray(doc.cases) ? doc.cases[0] : doc.cases;
-  const inProgress = !caseRow || !isCaseCompleted(caseRow.status);
+  const caseStatus = caseRow?.status ?? "";
+  // The watermark comes off when the case is PAID FOR, not when it stops
+  // being active. This used to read isCaseCompleted(), which counts
+  // `resolved` -- a case with an agreed reduction and the success fee
+  // still outstanding. Every document on such a case came out unmarked.
+  const inProgress = !nothingIsOwed(caseStatus);
 
-  // Checked against the payment, not against the case status: a case is
-  // `resolved` -- which isCaseCompleted() counts as completed -- before
-  // the fee is charged, and `closed` cases exist that never owed one.
+  // The corrected bill is released when nothing is owed on the case:
+  // either the fee has been paid, or the case ended in a way that charges
+  // no fee and promises the file outright. Gating it on the payment
+  // alone would lock it forever on a case that will never be charged.
   //
   // 402 rather than 404. The document is real and the customer is
   // entitled to know it exists; what is missing is the payment, and
   // saying so is the difference between a paywall and a bug.
-  if (doc.type === "new_bill" && !(doc.case_id && (await isSuccessFeePaid(supabase, doc.case_id)))) {
-    return NextResponse.json({ error: "The revised bill unlocks once the fee is paid." }, { status: 402 });
+  if (doc.type === "new_bill" && !nothingIsOwed(caseStatus)) {
+    // Asked only when the status has not already answered it, and it can
+    // still say yes: a paid fee whose webhook has not moved the status
+    // yet should not re-lock a bill the customer has bought.
+    const paid = Boolean(doc.case_id) && (await isSuccessFeePaid(supabase, doc.case_id));
+    if (!paid) {
+      return NextResponse.json({ error: "The revised bill unlocks once the fee is paid." }, { status: 402 });
+    }
   }
 
   const admin = createAdminClient();
