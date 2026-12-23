@@ -337,6 +337,18 @@ def init_db():
         # to decide.
         ("promise_chase_exhausted_at", "TEXT"),
         ("promise_chase_exhausted_reason", "TEXT"),
+        # The answer we send a provider who tells us to wait. Reported
+        # 2026-12-22: a hospital wrote that the corrected bill was on its
+        # way and heard nothing back from us at all -- #87 had correctly
+        # stopped the case from moving, and stopping was all it did, so
+        # the thread went silent for the whole fourteen days until the
+        # chase. The status is stored beside the timestamp because that
+        # is what makes the acknowledgement fire once per promise instead
+        # of once per message: a provider who writes "still working on
+        # it" three times, or an out-of-office that answers our own
+        # acknowledgement, must not start a correspondence loop.
+        ("promise_ack_at", "TEXT"),
+        ("promise_ack_status", "TEXT"),
     ]
     for col_name, col_def in migration_cols_negotiations:
         _add_column(cursor, "negotiations", col_name, col_def)

@@ -206,6 +206,31 @@ PROMISED_REVISED_BILL_STATUSES = {"HOSPITAL_ACCEPTED", "SETTLEMENT_AGREED"}
 #   - AWAITING_COMPLETION_FEE, COMPLETED, SETTLED and both closures: over.
 PROMISE_CHASE_STATUSES = PROMISED_REPLY_STATUSES | PROMISED_REVISED_BILL_STATUSES
 
+# Where a provider who tells us to wait gets told that we heard them.
+#
+# Reported 2026-12-22: the hospital wrote that the corrected bill was
+# coming and nothing went back to them. #87 is why -- before it, a
+# promise was mistaken for the bill itself and moved the case to
+# AWAITING_COMPLETION_FEE; #87 correctly stopped that, and stopping was
+# the whole of what it did. So the right thing now happens silently: the
+# provider's last sight of us is a letter making demands, their answer to
+# it vanishes, and the next thing they hear is a chase fourteen days
+# later asking where the statement is. A billing office reading that
+# thread cannot tell a system that is waiting patiently from one that is
+# broken, and this is the same credibility that
+# build_promise_chase_markdown is careful not to spend.
+#
+# This is PROMISE_CHASE_STATUSES minus HIPAA_AUTH_PENDING, and the
+# subtraction is the point. Every other status here is the provider
+# saying "wait for us", which an acknowledgement answers exactly.
+# HIPAA_AUTH_REQUESTED is the provider asking US for a document, and
+# replying "thank you, we look forward to hearing from you" to a request
+# for a signed authorisation answers a question with a pleasantry --
+# worse than silence, because it reads as a brush-off rather than a gap.
+# That request still goes unanswered by anything in this engine; it is a
+# real defect and a separate one, deliberately not papered over here.
+ACKNOWLEDGE_STATUSES = PROMISE_CHASE_STATUSES - {"HIPAA_AUTH_PENDING"}
+
 
 def promised_reply_days() -> int:
     """How long a "we are looking at it" buys before we ask again.
@@ -965,6 +990,211 @@ def promise_chase_exhausted(neg: Dict[str, Any], kind: str) -> None:
     )
 
 
+def build_promise_acknowledgement_markdown(
+    neg: Dict[str, Any], kind: str, said_on: Optional[str], expected_by: str
+) -> str:
+    """The short answer to a provider who has told us to wait.
+
+    Two rules hold this text in place, both learned elsewhere in this
+    file:
+
+      - It asks for nothing new. The provider has already been asked;
+        asking again in the same breath as thanking them is a chase
+        wearing a courtesy's clothes, and it invites a billing office to
+        reopen a figure it has already conceded (the same reason
+        build_promise_chase_markdown says the settlement is not in
+        question).
+      - It names the date we will come back on, and that date is the one
+        the chase will actually use. A courtesy that quietly sets a
+        different clock from the one running is worse than none.
+    """
+    on_date = f" of {said_on}" if said_on else ""
+
+    if kind == "revised_bill":
+        settled = float(neg.get("settled_amount") or neg.get("current_offer") or 0.0)
+        return f"""# Received, with thanks - corrected statement to follow
+
+**Provider:** {neg['provider_name']}
+**Patient:** {neg['patient_name']}
+**Account #:** {neg['account_number']}
+**Tracking Ref:** {neg['tracking_code']}
+
+Thank you for your message{on_date}. We have recorded your confirmation that a corrected itemized statement for Account #{neg['account_number']} is being issued, reflecting the agreed settlement of **${settled:,.2f}**.
+
+No further action is required from you beyond that statement. We have noted it as outstanding on our side and will follow up after **{expected_by}** if it has not reached us by then.
+
+If it has already been issued, a short note giving the date it was sent and the address it went to is enough and we will trace it from our end.
+
+Sincerely,
+**BillFixr Patient Financial Advocacy (Auto-Pilot)**
+"""
+
+    return f"""# Received, with thanks - Account #{neg['account_number']}
+
+**Provider:** {neg['provider_name']}
+**Patient:** {neg['patient_name']}
+**Account #:** {neg['account_number']}
+**Tracking Ref:** {neg['tracking_code']}
+
+Thank you for your message{on_date} regarding Account #{neg['account_number']}. We have recorded it and we understand your review of this account is in progress.
+
+Our offer of **${float(neg.get('current_offer') or 0):,.2f}** in full and final settlement remains open while you consider it. We will hold the account on this footing and will follow up after **{expected_by}** if we have not heard from you before then.
+
+Sincerely,
+**BillFixr Patient Financial Advocacy (Auto-Pilot)**
+"""
+
+
+def send_promise_acknowledgement(neg: Dict[str, Any], kind: str, status: str) -> Dict[str, Any]:
+    """Answers a provider who has told us to wait, on the shared thread.
+
+    The status is left exactly as it was, for the reason send_promise_chase
+    gives: every status this runs on is one the provider reached by
+    replying, and those are the statuses the manual "provider disputes the
+    findings" closure requires.
+    """
+    from datetime import datetime, timedelta, timezone
+    from engine.email_dispatcher import email_dispatcher, case_tags
+
+    tracking_code = neg["tracking_code"]
+    target = neg.get("hospital_email") or ""
+    if not target:
+        raise ValueError("Hospital billing email is missing, so the acknowledgement cannot be sent.")
+
+    now = datetime.now(timezone.utc)
+    said_at = last_provider_contact(neg)
+    window = promise_window_days(status) or 0
+    # From now, not from their message, because the chase is due a window
+    # after the last activity on the thread in either direction -- and
+    # this acknowledgement is about to become that activity. Dating it
+    # from their message would promise a follow-up the chase does not
+    # make. See last_thread_activity() and server._promise_chase_due().
+    expected_by = (now + timedelta(days=window)).strftime("%B %d, %Y")
+
+    root_msg_id = neg.get("root_message_id") or f"<{tracking_code}-0@billfixr.com>"
+    last_parent_id = neg.get("last_message_id") or root_msg_id
+    thread_refs = f"{root_msg_id} {last_parent_id}".strip() if root_msg_id != last_parent_id else root_msg_id
+    subject = (
+        f"Re: Corrected statement - confirmation received [{tracking_code}]"
+        if kind == "revised_bill"
+        else f"Re: Dispute & Settlement Offer - reply received [{tracking_code}]"
+    )
+    body = build_promise_acknowledgement_markdown(
+        neg, kind, said_at.strftime("%B %d, %Y") if said_at else None, expected_by
+    )
+
+    receipt = email_dispatcher.dispatch_dispute_packet(
+        recipient_email=target,
+        support_email=neg.get("support_email") or target,
+        subject=subject,
+        letter_markdown=body,
+        tracking_code=tracking_code,
+        patient_email="",
+        sender_email=ADVOCATE_EMAIL,
+        include_legal_attachment=False,
+        in_reply_to=last_parent_id,
+        references=thread_refs,
+        tags=case_tags(neg.get("external_ref")),
+        open_pixel_url=neg.get("open_pixel_url") or "",
+        # From the record, never scraped back out of the letter --
+        # see _letterhead_value in engine/email_dispatcher.py.
+        patient_name=neg.get("patient_name") or "",
+        account_number=neg.get("account_number") or "",
+        provider_name=neg.get("provider_name") or "",
+    )
+    NegotiationRepository.add_message(
+        negotiation_id=neg["id"],
+        direction="OUTBOUND",
+        sender="BillFixr Advocate (Auto-Pilot)",
+        recipient=target,
+        subject=subject,
+        content_markdown=body,
+        analysis={
+            "event": "PROMISE_ACKNOWLEDGED",
+            "promise_kind": kind,
+            "status_when_sent": status,
+            "expected_by": expected_by,
+            "generated_at": now.isoformat(),
+        },
+        proposed_action={"recommended_action": "Waiting for the document or decision the provider owes."},
+        status="SENT",
+        message_id_header=receipt.get("message_id"),
+        in_reply_to_header=last_parent_id,
+        references_header=thread_refs,
+    )
+    NegotiationRepository.update_fields(
+        neg["id"],
+        promise_ack_at=now.isoformat(),
+        promise_ack_status=status,
+    )
+    if kind == "revised_bill":
+        add_client_notice(
+            neg["id"],
+            "Your provider is sending the corrected bill",
+            "Your provider has confirmed the corrected statement is on its way. We've acknowledged it and "
+            f"we're waiting for the document itself. If it hasn't arrived by {expected_by} we'll chase it. "
+            "There is nothing to pay until the corrected bill is actually here and we have checked it.",
+        )
+    else:
+        add_client_notice(
+            neg["id"],
+            "Your provider has replied",
+            "Your provider has told us your account is under review. We've confirmed receipt and your offer "
+            f"stays on the table. If we haven't heard back by {expected_by} we'll follow up.",
+        )
+    return receipt
+
+
+def acknowledge_promise_if_due(neg: Dict[str, Any], status: str, letter_sent: bool) -> Optional[str]:
+    """Decides whether this reply is owed an acknowledgement, and sends it.
+
+    Returns the promise kind acknowledged, or None. Every refusal below is
+    load-bearing:
+
+      - `letter_sent`: a counter, a rebuttal or a settlement acceptance
+        went out in answer to this very message. That letter already
+        tells the provider we read theirs, and a thank-you arriving
+        alongside it is two emails where the thread needs one.
+      - autopilot off: an admin is driving this thread by hand, and an
+        automatic courtesy cutting across them is exactly what turning
+        autopilot off is for.
+      - `autopilot_blocked`: nothing goes out in the patient's name while
+        a finding still needs a person. The same rule the cadence tick
+        and the chase both keep.
+      - same status as last time: this is what stops a loop. The engine's
+        inbox has no auto-reply filter, so our own acknowledgement can
+        come back as an out-of-office, be read as GENERAL_INQUIRY, and
+        land on the status it was sent from. Once per promise, not once
+        per message.
+    """
+    if letter_sent:
+        return None
+    if not neg.get("auto_pilot_enabled"):
+        return None
+    # Deliberately NOT tested against STOP_FOLLOW_UP_STATUSES, which the
+    # three sending branches above all use. That set stops the "we have
+    # not heard from you" cadence, and it lists SETTLEMENT_AGREED and
+    # HOSPITAL_ACCEPTED -- the two statuses this exists for. Checking it
+    # here would refuse to acknowledge precisely the promise that was
+    # reported. ACKNOWLEDGE_STATUSES already excludes every ending; see
+    # the STOP_FOLLOW_UP_STATUSES / PROVIDER_RESPONDED_STATUSES comment
+    # above for why the two questions are not the same one.
+    if status not in ACKNOWLEDGE_STATUSES:
+        return None
+    if autopilot_blocked(neg):
+        return None
+    if not (neg.get("hospital_email") or ""):
+        return None
+    if (neg.get("promise_ack_status") or "") == status and neg.get("promise_ack_at"):
+        return None
+
+    kind = promise_kind(status)
+    if not kind:
+        return None
+    send_promise_acknowledgement(neg, kind, status)
+    return kind
+
+
 async def process_revised_bill(
     neg: Dict[str, Any], email_text: str, pdf_bytes: Optional[bytes] = None, filename: str = "revised_bill.pdf"
 ) -> Dict[str, Any]:
@@ -1062,6 +1292,12 @@ class NegotiationService:
         account_number = neg["account_number"]
         tracking_code = neg["tracking_code"]
         auto_pilot_enabled = bool(neg.get("auto_pilot_enabled", 1))
+        # Did anything go out to the provider in answer to this message?
+        # Read at the end by acknowledge_promise_if_due: a counter, a
+        # rebuttal or a settlement acceptance already tells them we read
+        # their reply, so a thank-you behind it is a second email the
+        # thread does not need.
+        letter_sent = False
 
         # Update last_message_id on negotiation (and in-memory copy so auto-rebuttals
         # and auto-settlements thread directly onto the hospital's reply).
@@ -1203,6 +1439,7 @@ Analyze this hospital response according to the JSON schema.
                 hold_for_review(negotiation_id, neg)
             else:
                 send_dispute_rebuttal(neg)
+                letter_sent = True
                 analysis_data["auto_pilot_executed"] = True
 
         # Record reply-verified hospital email in the self-growing DB directory
@@ -1296,6 +1533,7 @@ Analyze this hospital response according to the JSON schema.
             else:
                 print(f"[AUTO-PILOT] {tracking_code}: countering ${next_offer:,.2f}.")
                 send_counter_offer(neg, next_offer, float(counter_val or 0))
+                letter_sent = True
                 analysis_data["auto_pilot_executed"] = True
                 analysis_data["new_status"] = "COUNTER_OFFER_SENT"
 
@@ -1333,11 +1571,39 @@ Analyze this hospital response according to the JSON schema.
             else:
                 print(f"[AUTO-PILOT] {tracking_code}: accepting ${accepted_figure:,.2f} and requesting a revised bill.")
                 settle_and_request_revised_bill(neg, accepted_figure)
+                letter_sent = True
                 analysis_data["auto_pilot_executed"] = True
                 analysis_data["new_status"] = "SETTLEMENT_AGREED"
 
-        # Return refreshed negotiation record
+        # Read back before the acknowledgement rather than after, for two
+        # reasons that both show up in the letter: this record carries the
+        # message that has just arrived, so last_provider_contact() names
+        # the date the provider actually wrote rather than the one before
+        # it; and it carries the status add_message has already applied,
+        # which is the status the chase will read.
         updated_neg = NegotiationRepository.get_negotiation(negotiation_id)
+
+        # A provider who tells us to wait is told that we heard them.
+        # Reported 2026-12-22: the hospital confirmed the corrected bill
+        # was coming and nothing went back at all, so the next thing on
+        # the thread was a chase a fortnight later.
+        try:
+            acknowledged = acknowledge_promise_if_due(
+                updated_neg or neg,
+                (updated_neg or {}).get("status") or new_status,
+                letter_sent,
+            )
+        except Exception as exc:
+            # A courtesy must never cost us the analysis. The reply is
+            # already recorded and the status already applied; failing
+            # the whole call here would leave the caller believing the
+            # message was never ingested and re-ingest it.
+            print(f"[PROMISE-ACK] {tracking_code}: acknowledgement failed ({exc})", flush=True)
+            acknowledged = None
+        if acknowledged:
+            analysis_data["promise_acknowledged"] = acknowledged
+            updated_neg = NegotiationRepository.get_negotiation(negotiation_id)
+
         return {
             "message_id": msg_record["id"],
             "analysis": analysis_data,
