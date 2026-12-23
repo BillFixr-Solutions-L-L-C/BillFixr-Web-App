@@ -104,12 +104,19 @@ def _reply(neg: dict, body: str = "The new bill is attached below", attachments=
 
 
 def _stored(message_id: str):
+    # Through a cursor, the way every writer in database.py does it.
+    # `conn.execute(...)` is a SQLite convenience the Postgres wrapper
+    # does not have, and reaching for it here passed locally and failed
+    # on Postgres -- a test helper taking a shortcut the real code never
+    # takes.
     conn = get_connection()
-    row = conn.execute(
+    cursor = conn.cursor()
+    cursor.execute(
         "SELECT attachments_json FROM negotiation_messages WHERE id = ?", (message_id,)
-    ).fetchone()
+    )
+    row = cursor.fetchone()
     conn.close()
-    return json.loads(row["attachments_json"] or "[]")
+    return json.loads((row["attachments_json"] if row else None) or "[]")
 
 
 def _message(neg_id: str, message_id: str) -> dict:
