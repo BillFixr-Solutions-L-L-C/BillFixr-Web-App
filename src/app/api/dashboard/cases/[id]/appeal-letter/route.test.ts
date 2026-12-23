@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSupabaseMock } from "@/test/supabaseMock";
 
 const serverMock = createSupabaseMock();
@@ -275,6 +275,14 @@ describe("POST /api/dashboard/cases/[id]/appeal-letter", () => {
 // letters. `resolved` means the reduction is agreed and the fee is not
 // yet paid.
 describe("the watermark on the appeal letter PDF", () => {
+  // The clock is frozen for the same reason as src/lib/letterPdf.test.ts:
+  // pdf-lib writes a creation timestamp into a compressed object stream,
+  // so two unmarked letters generated moments apart can differ by a byte
+  // and the equality assertion below would fail at random. Only Date is
+  // faked.
+  beforeAll(() => vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-01-01T00:00:00Z") }));
+  afterAll(() => vi.useRealTimers());
+
   async function pdfFor(status: string) {
     serverMock.getUser.mockResolvedValue({ data: { user: USER } });
     serverMock.queueResult("cases", {
@@ -283,7 +291,7 @@ describe("the watermark on the appeal letter PDF", () => {
     });
     const res = await GET(new Request("http://localhost/api/dashboard/cases/case-1/appeal-letter"), { params });
     expect(res.status).toBe(200);
-    return (await res.arrayBuffer()).byteLength;
+    return Buffer.from(await res.arrayBuffer());
   }
 
   it("is still on while the fee is outstanding", async () => {
@@ -291,18 +299,18 @@ describe("the watermark on the appeal letter PDF", () => {
     // matters is that one carries the mark and the other does not.
     const resolved = await pdfFor("resolved");
     const paid = await pdfFor("paid");
-    expect(resolved).toBeGreaterThan(paid);
+    expect(resolved.byteLength).toBeGreaterThan(paid.byteLength);
   });
 
   it("comes off on an ending that charges no fee", async () => {
     const closed = await pdfFor("closed");
     const paid = await pdfFor("paid");
-    expect(closed).toBe(paid);
+    expect(closed.equals(paid)).toBe(true);
   });
 
   it("is on for a case still being worked", async () => {
     const sent = await pdfFor("letter_sent");
     const paid = await pdfFor("paid");
-    expect(sent).toBeGreaterThan(paid);
+    expect(sent.byteLength).toBeGreaterThan(paid.byteLength);
   });
 });
