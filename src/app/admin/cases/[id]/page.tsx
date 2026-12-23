@@ -30,7 +30,7 @@ import ProviderRepliesPanel from "@/components/admin/ProviderRepliesPanel";
 import { getDomainAccess, hasDomainAccess, hasFullDomainAccess } from "@/lib/domainAccess";
 import AccessRestricted from "@/components/admin/AccessRestricted";
 import { getNegotiation } from "@/lib/automation-engine";
-import { engineLetters, providerReplies } from "@/lib/negotiationDocuments";
+import { engineLetters, providerBills, providerReplies } from "@/lib/negotiationDocuments";
 import { isBackendConfigured } from "@/lib/aiStack";
 import type { AutomationNegotiation } from "@/types/automation-engine";
 
@@ -208,6 +208,12 @@ export default async function CaseDetailPage({ params }: { params: Promise<{ id:
         }
       : null,
     revisedBillUrl: `/api/admin/cases/${id}/revised-bill/pdf`,
+    // The itemised statement, on its own row and through the admin
+    // route. Staff check the provider's line items against the findings,
+    // so this is the document the audit is actually done on.
+    providerBills: providerBills(negotiation),
+    providerBillUrl: (messageId, index) =>
+      `/api/admin/cases/${id}/replies/${messageId}/attachments/${index}`,
     // Staff are not the ones being charged. The fee withholds the
     // corrected bill from the CUSTOMER until they pay for it; the team
     // working the case needs the file to work the case, and reads it

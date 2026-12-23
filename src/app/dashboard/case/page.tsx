@@ -15,7 +15,11 @@ import { summarizeLetterEvents, describeLetterDelivery, type LetterEvent } from 
 import { stripQuotedTail } from "@/lib/quotedEmail";
 import { COMPLETED_STATUSES } from "@/lib/caseStatus";
 import { agreedSavings, clientNotices, describeNegotiationStatus, providerHasResponded } from "@/lib/negotiationStatus";
-import { engineLetters, providerReplies as engineProviderReplies } from "@/lib/negotiationDocuments";
+import {
+  engineLetters,
+  providerBills as engineProviderBills,
+  providerReplies as engineProviderReplies,
+} from "@/lib/negotiationDocuments";
 import type { AutomationNegotiation } from "@/types/automation-engine";
 import { useT } from "@/lib/i18n/client";
 import { DEFAULT_LANGUAGE, customerLanguage, type Language } from "@/lib/language";
@@ -316,6 +320,15 @@ export default function ActiveCasePage() {
         // case has been paid for.
         completionFeePaid: nothingIsOwed(selectedCase.status) || Boolean(negotiation?.completion_paid),
         revisedBillUrl: `/api/dashboard/cases/${selectedCase.id}/revised-bill/pdf`,
+        // The line-by-line statement the provider sent, which is a
+        // different document from the corrected bill above and free --
+        // see `providerBills`. Reported 2026-12-23: the provider sent one
+        // and the only thing on the screen was "New Bill / Not yet
+        // available", which was the truth about the corrected bill and no
+        // answer at all about the statement in hand.
+        providerBills: engineProviderBills(negotiation),
+        providerBillUrl: (messageId, index) =>
+          `/api/dashboard/cases/${selectedCase.id}/replies/${messageId}/attachments/${index}`,
         engineLetterUrl: (messageId) =>
           `/api/dashboard/cases/${selectedCase.id}/engine-letter/${messageId}`,
       });

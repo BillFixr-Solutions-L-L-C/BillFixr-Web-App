@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { EngineLetter, ProviderReply } from "@/lib/negotiationDocuments";
+import type { EngineLetter, ProviderBill, ProviderReply } from "@/lib/negotiationDocuments";
 
 // The document list on a case (Figma "Completed Case" detail). Three rows
 // are derived from data the app already holds — the uploaded bill, the
@@ -174,6 +174,22 @@ export type CaseDocumentSource = {
   // passes nothing and the row renders without links rather than
   // pointing at a 404 -- same rule as the engine letters.
   revisedBillUrl?: string | null;
+  // The itemised, line-by-line statements the provider has sent -- the
+  // document our dispute letter asks for by name.
+  //
+  // Not the corrected bill, and listed separately for the reason spelled
+  // out on `providerBills` in src/lib/negotiationDocuments.ts: the
+  // corrected bill carries a reduction the completion fee is a share of,
+  // and an itemised statement carries no reduction at all. A case can
+  // hold one, both or neither, and until 2026-12-23 the itemised bill
+  // was not even kept -- the screen read "The provider sent a full
+  // line-by-line bill. We're auditing it" above nothing.
+  providerBills?: ProviderBill[];
+  // Where one of those is served from, given the reply it arrived on and
+  // its position. A caller with no route passes nothing and the rows
+  // render without links rather than pointing at a 404 -- the same rule
+  // as the engine letters.
+  providerBillUrl?: (messageId: string, index: number) => string;
   /**
    * Whether the success fee on this case has been paid.
    *
@@ -295,6 +311,32 @@ export async function buildCaseDocumentRows(
     // sent belongs above it.
     if (type === "new_bill") {
       rows.push(...engineRows);
+
+      // Above the corrected bill, because that is the order they arrive
+      // in: we demand the itemised statement in the dispute letter, and
+      // only ask for a reissued bill once a reduction is agreed.
+      //
+      // Never `locked`. The fee buys the reduction, and this document is
+      // not it -- see `providerBills`. Withholding the statement we asked
+      // for on the customer's behalf until they paid a share of a saving
+      // nobody has made yet would be the 2026-12-21 fault over again,
+      // charging for a document that does not represent what was sold.
+      for (const bill of source.providerBills ?? []) {
+        const url = source.providerBillUrl?.(bill.messageId, bill.index) ?? null;
+        rows.push({
+          id: `provider-bill-${bill.messageId}-${bill.index}`,
+          label: "Itemised Bill",
+          sublabel: source.showFilenames ? bill.filename : null,
+          status: "Received",
+          date: bill.receivedAt,
+          sizeLabel: formatFileSize(bill.size),
+          previewUrl: url,
+          downloadUrl: url ? `${url}?download=1` : null,
+          // The provider sent it. Whether this caller has a route to
+          // serve it from is a separate question from whether it exists.
+          available: true,
+        });
+      }
 
       const revised = source.revisedBill;
       if (revised) {

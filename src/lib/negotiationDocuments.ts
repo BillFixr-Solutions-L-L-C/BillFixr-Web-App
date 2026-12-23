@@ -154,3 +154,75 @@ export function providerReplies(
     })
     .sort((a, b) => Date.parse(b.receivedAt) - Date.parse(a.receivedAt));
 }
+/** The engine's own verdict that a reply carried the itemised bill. */
+export const ITEMISED_BILL_CATEGORY = "ITEMIZED_BILL_PROVIDED";
+
+export type ProviderBill = {
+  /** The reply it arrived on, which with `index` is how it is fetched. */
+  messageId: string;
+  index: number;
+  filename: string | null;
+  mediaType: string | null;
+  size: number | null;
+  receivedAt: string;
+};
+
+/**
+ * The itemised bills a provider has actually sent, oldest first.
+ *
+ * This is NOT the corrected bill, and the distinction is the whole
+ * reason this function exists rather than the revised-bill gate being
+ * widened to cover it.
+ *
+ *   - The CORRECTED bill is what a provider reissues after agreeing to
+ *     reduce the account. It carries the reduction, the completion fee
+ *     is a share of that reduction, and so it is withheld until the fee
+ *     is paid. It only exists at SETTLEMENT_AGREED, and the engine
+ *     deliberately stores no attachment on a message it has recognised
+ *     as that bill -- so nothing this function returns is ever the
+ *     document the fee buys.
+ *   - An ITEMISED bill is the line-by-line statement our dispute letter
+ *     demands by name. A provider can send one at any point, it reflects
+ *     no agreement and saves the customer nothing, and charging for it
+ *     would be charging for a document we asked for on the customer's
+ *     behalf. It is free.
+ *
+ * Conflating the two is what the reports of 2026-12-21 and 2026-12-23
+ * both come down to. A case sat at ITEMIZED_BILL_RECEIVED with
+ * `settled_amount` null, the provider having sent the statement, and the
+ * screen said "New Bill -- Not yet available", which was true of the
+ * corrected bill and useless to someone holding a statement the provider
+ * had plainly sent. Making the New Bill row fire on that document
+ * instead would have run it through `receive_revised_bill`, which
+ * computes the fee as a share of (balance - settled); with no settlement
+ * agreed `settled` is 0, so the "saving" is the entire bill and the fee
+ * a fifth of it. The bill is shown on its own row, for nothing, and the
+ * New Bill row keeps meaning the corrected bill.
+ *
+ * Judged by the engine's classification, not by the file: an attachment
+ * on a HIPAA authorisation request or a charity-care pack is a document
+ * the customer can already open from the reply itself, and it is not a
+ * bill.
+ */
+export function providerBills(
+  negotiation: Pick<AutomationNegotiation, "messages"> | null | undefined,
+): ProviderBill[] {
+  if (!negotiation?.messages?.length) return [];
+  const bills: ProviderBill[] = [];
+  for (const message of negotiation.messages) {
+    if (message.direction !== "INBOUND") continue;
+    const analysis = message.analysis as { category?: unknown } | null | undefined;
+    if (analysis?.category !== ITEMISED_BILL_CATEGORY) continue;
+    for (const attachment of message.attachments ?? []) {
+      bills.push({
+        messageId: message.id,
+        index: attachment.index,
+        filename: attachment.filename ?? null,
+        mediaType: attachment.media_type ?? null,
+        size: attachment.size ?? null,
+        receivedAt: message.created_at,
+      });
+    }
+  }
+  return bills.sort((a, b) => Date.parse(a.receivedAt) - Date.parse(b.receivedAt));
+}

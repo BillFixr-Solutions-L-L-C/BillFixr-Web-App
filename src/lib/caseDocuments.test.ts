@@ -783,3 +783,115 @@ describe("buildCaseDocumentRows — the corrected bill is what the fee buys", ()
     expect(rows.find((r) => r.id === "original-bill")?.previewUrl).toBeTruthy();
   });
 });
+describe("the itemised bill the provider sent", () => {
+  const BILL = {
+    messageId: "in-1",
+    index: 0,
+    filename: "statement.pdf",
+    mediaType: "application/pdf",
+    size: 4096,
+    receivedAt: "2026-12-23T18:30:00Z",
+  };
+
+  async function rowsWith(extra: Record<string, unknown> = {}) {
+    return buildCaseDocumentRows(supabaseWithSignedUrls(), {
+      ...BASE,
+      providerBills: [BILL],
+      providerBillUrl: (m: string, i: number) => `/api/dashboard/cases/c1/replies/${m}/attachments/${i}`,
+      ...extra,
+    } as Parameters<typeof buildCaseDocumentRows>[1]);
+  }
+
+  it("gives it a row of its own, available and dated", async () => {
+    const rows = await rowsWith();
+    const row = rows.find((r) => r.label === "Itemised Bill");
+    expect(row).toBeDefined();
+    expect(row!.available).toBe(true);
+    expect(row!.status).toBe("Received");
+    expect(row!.date).toBe("2026-12-23T18:30:00Z");
+    expect(row!.sizeLabel).toBe("4kb");
+  });
+
+  it("links it to the reply it arrived on", async () => {
+    const rows = await rowsWith();
+    const row = rows.find((r) => r.label === "Itemised Bill")!;
+    expect(row.previewUrl).toBe("/api/dashboard/cases/c1/replies/in-1/attachments/0");
+    expect(row.downloadUrl).toBe("/api/dashboard/cases/c1/replies/in-1/attachments/0?download=1");
+  });
+
+  it("never locks it behind the completion fee", async () => {
+    // The fee is a share of the REDUCTION. This document carries no
+    // reduction -- it is the statement our own dispute letter demanded --
+    // so withholding it until the customer paid a share of a saving
+    // nobody has made would be the 2026-12-21 fault over again.
+    const rows = await rowsWith({ completionFeePaid: false });
+    const row = rows.find((r) => r.label === "Itemised Bill")!;
+    expect(row.locked).toBeFalsy();
+    expect(row.previewUrl).not.toBeNull();
+  });
+
+  it("does not fill the New Bill row, which still means the corrected bill", async () => {
+    // The distinction this whole change rests on. A provider sending the
+    // line-by-line statement has agreed to nothing; reporting it as the
+    // new bill would claim a reduction that does not exist.
+    const rows = await rowsWith();
+    const newBill = rows.find((r) => r.label === "New Bill")!;
+    expect(newBill.available).toBe(false);
+    expect(rows.some((r) => r.label === "Itemised Bill")).toBe(true);
+  });
+
+  it("sits above the corrected bill, the order they arrive in", async () => {
+    const rows = await rowsWith({
+      revisedBill: { receivedAt: "2026-12-24T00:00:00Z", hasPdf: true },
+      revisedBillUrl: "/api/dashboard/cases/c1/revised-bill/pdf",
+      completionFeePaid: true,
+    });
+    const labels = rows.map((r) => r.label);
+    expect(labels.indexOf("Itemised Bill")).toBeLessThan(labels.indexOf("New Bill"));
+  });
+
+  it("shows both documents on a case that has both", async () => {
+    const rows = await rowsWith({
+      revisedBill: { receivedAt: "2026-12-24T00:00:00Z", hasPdf: true },
+      revisedBillUrl: "/api/dashboard/cases/c1/revised-bill/pdf",
+      completionFeePaid: false,
+    });
+    const itemised = rows.find((r) => r.label === "Itemised Bill")!;
+    const corrected = rows.find((r) => r.label === "New Bill")!;
+    // One free, one paid for, on the same case at the same time.
+    expect(itemised.locked).toBeFalsy();
+    expect(corrected.locked).toBe(true);
+  });
+
+  it("gives every page its own row", async () => {
+    const rows = await rowsWith({
+      providerBills: [BILL, { ...BILL, index: 1, filename: "page-2.png", size: null }],
+    });
+    const itemised = rows.filter((r) => r.label === "Itemised Bill");
+    expect(itemised).toHaveLength(2);
+    expect(new Set(itemised.map((r) => r.id)).size).toBe(2);
+    expect(itemised[1].sizeLabel).toBeNull();
+  });
+
+  it("renders without links rather than pointing at a 404 when the caller has no route", async () => {
+    const rows = await rowsWith({ providerBillUrl: undefined });
+    const row = rows.find((r) => r.label === "Itemised Bill")!;
+    expect(row.available).toBe(true);
+    expect(row.previewUrl).toBeNull();
+    expect(row.downloadUrl).toBeNull();
+  });
+
+  it("shows the filename only where filenames are shown", async () => {
+    const customer = await rowsWith();
+    expect(customer.find((r) => r.label === "Itemised Bill")!.sublabel).toBeNull();
+    const staff = await rowsWith({ showFilenames: true });
+    expect(staff.find((r) => r.label === "Itemised Bill")!.sublabel).toBe("statement.pdf");
+  });
+
+  it("adds no row to a case where the provider sent no statement", async () => {
+    const rows = await rowsWith({ providerBills: [] });
+    expect(rows.some((r) => r.label === "Itemised Bill")).toBe(false);
+    const none = await rowsWith({ providerBills: undefined });
+    expect(none.some((r) => r.label === "Itemised Bill")).toBe(false);
+  });
+});
