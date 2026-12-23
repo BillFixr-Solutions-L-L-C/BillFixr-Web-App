@@ -26,6 +26,13 @@ export type MessageId =
   | "responseReceived"
   | "closedNoResponse"
   | "closedProviderDisputed"
+  // Added 2026-12-23. The endings that are not about what the provider
+  // did: a case the client asked us to drop, a duplicate, a bill they
+  // settled themselves. One message, with the reason's own sentence
+  // substituted in -- what differs between them is a sentence, not a
+  // story, and seven near-identical templates in two languages would
+  // drift apart the first time the shared half was edited.
+  | "closedAdministratively"
   | "stillWaiting"
   | "welcome"
   | "accountDeleted"
@@ -169,6 +176,33 @@ const MESSAGES: Record<MessageId, Record<Language, EmailMessage>> = {
         "enviamos, todo lo que respondieron y las fechas. Es suyo para descargar y conservar, y " +
         "para usarlo si decide llevar esto más lejos con el proveedor, una aseguradora, un " +
         "regulador o un asesor propio.",
+      cta: "Ver su caso",
+    },
+  },
+  closedAdministratively: {
+    en: {
+      subject: "Your case has been closed",
+      heading: "Your case has been closed",
+      // {reason} is one full sentence from caseCloseReasons.ts. The rest
+      // is the same promise the other two closes make, and it has to keep
+      // saying "you owe us nothing" -- that is about OUR fee, never about
+      // the hospital bill, and it is the most consequential sentence in
+      // the message.
+      body:
+        "{reason} You owe us nothing - our fee is a share of what we save you, and there was " +
+        "no reduction. Your full documented record is on your dashboard. It is yours to " +
+        "download and keep, and to use if you decide to take this further with the provider, " +
+        "an insurer, a regulator, or an adviser of your own.",
+      cta: "View Your Case",
+    },
+    es: {
+      subject: "Su caso se ha cerrado",
+      heading: "Su caso se ha cerrado",
+      body:
+        "{reason} No nos debe nada: nuestra comisión es una parte de lo que le ahorramos, y no " +
+        "hubo reducción. Su expediente completo está en su panel. Es suyo para descargar y " +
+        "conservar, y para usarlo si decide llevar esto más lejos con el proveedor, una " +
+        "aseguradora, un regulador o un asesor propio.",
       cta: "Ver su caso",
     },
   },

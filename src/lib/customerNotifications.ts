@@ -37,6 +37,12 @@ export type CustomerNotificationType =
   | "settlement_reached"
   | "case_closed_no_response"
   | "case_closed_provider_disputed"
+  // The endings that are not about the provider. Deliberately short and
+  // reason-free: the in-app notice says the case is closed and that
+  // nothing is owed, and the email that goes out with it carries the
+  // reason itself. Putting seven variants in here would mean the same
+  // sentence written twice in two places.
+  | "case_closed_administratively"
   | "payment_failed";
 
 /** Copy that takes no values. */
@@ -63,6 +69,10 @@ const PLAIN: Record<Exclude<CustomerNotificationType, "settlement_reached">, Pla
   case_closed_provider_disputed: {
     en: "Your provider says the bill is correct, so we closed your case. You owe us nothing. Your full record is on your dashboard.",
     es: "Tu proveedor dice que la factura es correcta, así que cerramos tu caso. No nos debes nada. Tu expediente completo está en tu panel.",
+  },
+  case_closed_administratively: {
+    en: "We closed your case. You owe us nothing. Check your email for why, and your full record is on your dashboard.",
+    es: "Cerramos tu caso. No nos debes nada. Revisa tu correo para ver el motivo; tu expediente completo está en tu panel.",
   },
   payment_failed: {
     en: "A payment did not go through. Your case is not affected — you can try again from your case page.",

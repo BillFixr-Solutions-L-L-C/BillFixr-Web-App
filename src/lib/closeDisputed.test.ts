@@ -54,7 +54,12 @@ describe("closeCaseAsDisputed", () => {
   // replied" everywhere it is shown.
   it("writes closed_no_errors, not the silence ending", async () => {
     await closeCaseAsDisputed(admin(), CASE);
-    expect(h.update).toHaveBeenCalledWith({ status: "closed_no_errors" });
+    // The reason as well as the status. The two endings used to be told
+    // apart by the status alone, which stopped being enough once an
+    // administrative close started writing `closed` too.
+    expect(h.update).toHaveBeenCalledWith(
+      expect.objectContaining({ status: "closed_no_errors", closed_reason: "provider_disputed" }),
+    );
   });
 
   it("closes the engine's side before touching ours", async () => {

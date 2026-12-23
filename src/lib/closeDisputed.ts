@@ -54,7 +54,11 @@ export async function closeCaseAsDisputed(
   // status that already had the copy and never had a writer.
   const { data: updated, error } = await admin
     .from("cases")
-    .update({ status: "closed_no_errors" })
+    .update({
+      status: "closed_no_errors",
+      closed_reason: "provider_disputed",
+      closed_at: new Date().toISOString(),
+    })
     .eq("id", caseRow.id)
     .eq("status", caseRow.status)
     .select("id");
