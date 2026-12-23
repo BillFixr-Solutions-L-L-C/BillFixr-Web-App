@@ -55,6 +55,11 @@ export default async function TermsPage() {
 
       <LegalSection title={t("legal.terms.s7Title")}>
         <p>{t("legal.terms.s7Body")}</p>
+        <p>{t("legal.terms.s7DoIntro")}</p>
+        <LegalList items={[t("legal.terms.s7Do1"), t("legal.terms.s7Do2"), t("legal.terms.s7Do3")]} />
+        <p>{t("legal.terms.s7NotIntro")}</p>
+        <LegalList items={[t("legal.terms.s7Not1"), t("legal.terms.s7Not2"), t("legal.terms.s7Not3")]} />
+        <p>{t("legal.terms.s7Close")}</p>
       </LegalSection>
 
       <LegalSection title={t("legal.terms.s8Title")}>

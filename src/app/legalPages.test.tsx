@@ -106,10 +106,48 @@ describe("the terms of service", () => {
     expect(numbers).toEqual(["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"]);
   });
 
+  it("does not claim methods this product does not have", async () => {
+    // Section 7 used to promise "every available method to help reduce
+    // your bill", two sections below "We are not a legal service". The
+    // engine writes letters -- by email, e-fax or certified mail -- and
+    // escalates to a dispute department. It files nothing with a
+    // regulator, contacts no insurer, and sues nobody.
+    await renderIn("en", TermsPage);
+    expect(screen.queryByText(/every available method/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/do not take legal action, file complaints with regulators/i)).toBeInTheDocument();
+  });
+
+  it("admits that our letters cannot stop collection by themselves", async () => {
+    // letter_generator asserts suspension of collection, interest and
+    // credit reporting under the FDCPA and 501(r)(6). Asserting it in a
+    // letter is not the same as it happening, and the terms should not
+    // let a reader believe the bill is frozen because we wrote in.
+    await renderIn("en", TermsPage);
+    expect(screen.getByText(/do not stop collection activity or credit reporting ourselves/i)).toBeInTheDocument();
+    expect(screen.getByText(/whether they do is their decision/i)).toBeInTheDocument();
+  });
+
+  it("says a provider may never reply, and what happens then", async () => {
+    // The close reasons added in #112 include a provider we could not
+    // reach at all. The terms now say that outcome exists up front.
+    await renderIn("en", TermsPage);
+    expect(screen.getByText(/cannot compel a provider to reply/i)).toBeInTheDocument();
+    expect(screen.getByText(/we tell you plainly and close the case/i)).toBeInTheDocument();
+  });
+
+  it("keeps the fee basis consistent with docs\/FEES.md", async () => {
+    // The fee is a share of the saving. Section 7 is where a reader
+    // learns there may be no saving, so it has to say it there too.
+    await renderIn("en", TermsPage);
+    expect(screen.getByText(/a share of what you save/i)).toBeInTheDocument();
+  });
+
   it("says it in Spanish too", async () => {
     await renderIn("es", TermsPage);
     expect(screen.getByText(/no convierte a BillFixr en su representante/i)).toBeInTheDocument();
     expect(screen.queryByText(/does not make BillFixr your representative/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/No emprendemos acciones legales/)).toBeInTheDocument();
+    expect(screen.queryByText(/todos los métodos disponibles/)).not.toBeInTheDocument();
   });
 });
 
