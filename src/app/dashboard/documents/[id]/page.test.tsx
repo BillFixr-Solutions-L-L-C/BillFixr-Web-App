@@ -259,3 +259,39 @@ describe("an admin opening a customer's analysis", () => {
     expect(adminMock.from).not.toHaveBeenCalled();
   });
 });
+
+// The mark used to come off at isCaseCompleted(), which counts
+// `resolved` -- a reduction agreed with the success fee still
+// outstanding. The analysis and the appeal letter on it both went
+// unmarked a step before they were paid for.
+describe("the watermark on the analysis", () => {
+  async function renderAt(status: string) {
+    mock.queueResult("bills", { data: BILL, error: null });
+    mock.queueResult("cases", {
+      data: { ...CASE, status, appeal_letter_text: "Dear Billing", letter_sent_at: "2026-12-01T00:00:00Z", negotiation_id: "neg-1" },
+      error: null,
+    });
+    return renderPage();
+  }
+
+  it("is on while the fee is still outstanding", async () => {
+    const captured = await renderAt("resolved");
+    expect(captured.watermark).toBe(true);
+    expect((captured.appealLetter as { watermark: string | null }).watermark).toBe("BillFixr");
+  });
+
+  it("comes off once the fee is paid", async () => {
+    const captured = await renderAt("paid");
+    expect(captured.watermark).toBe(false);
+    expect((captured.appealLetter as { watermark: string | null }).watermark).toBeNull();
+  });
+
+  it("comes off on an ending that charges no fee", async () => {
+    expect((await renderAt("closed")).watermark).toBe(false);
+    expect((await renderAt("closed_no_errors")).watermark).toBe(false);
+  });
+
+  it("is on for a case still being worked", async () => {
+    expect((await renderAt("awaiting_response")).watermark).toBe(true);
+  });
+});

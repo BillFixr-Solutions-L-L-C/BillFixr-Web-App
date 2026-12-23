@@ -269,3 +269,40 @@ describe("POST /api/dashboard/cases/[id]/appeal-letter", () => {
     expect((await post({ force: true })).status).toBe(409);
   });
 });
+
+// The watermark on the appeal letter came off at isCaseCompleted(), the
+// same one-step-early release as the stored documents and the engine
+// letters. `resolved` means the reduction is agreed and the fee is not
+// yet paid.
+describe("the watermark on the appeal letter PDF", () => {
+  async function pdfFor(status: string) {
+    serverMock.getUser.mockResolvedValue({ data: { user: USER } });
+    serverMock.queueResult("cases", {
+      data: { id: "case-1", user_id: "user-1", status, appeal_letter_text: "Dear Billing" },
+      error: null,
+    });
+    const res = await GET(new Request("http://localhost/api/dashboard/cases/case-1/appeal-letter"), { params });
+    expect(res.status).toBe(200);
+    return (await res.arrayBuffer()).byteLength;
+  }
+
+  it("is still on while the fee is outstanding", async () => {
+    // Compared against a paid case rather than a fixed number: what
+    // matters is that one carries the mark and the other does not.
+    const resolved = await pdfFor("resolved");
+    const paid = await pdfFor("paid");
+    expect(resolved).toBeGreaterThan(paid);
+  });
+
+  it("comes off on an ending that charges no fee", async () => {
+    const closed = await pdfFor("closed");
+    const paid = await pdfFor("paid");
+    expect(closed).toBe(paid);
+  });
+
+  it("is on for a case still being worked", async () => {
+    const sent = await pdfFor("letter_sent");
+    const paid = await pdfFor("paid");
+    expect(sent).toBeGreaterThan(paid);
+  });
+});
