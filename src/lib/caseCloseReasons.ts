@@ -29,6 +29,7 @@ export const CASE_CLOSE_REASONS = [
   "insurance_reprocessed",
   "out_of_scope",
   "client_unreachable",
+  "provider_unreachable",
   "other",
 ] as const;
 
@@ -50,6 +51,17 @@ export const ADMINISTRATIVE_CLOSE_REASONS = [
   "insurance_reprocessed",
   "out_of_scope",
   "client_unreachable",
+  // Asked for 2026-12-23. Distinct from provider_no_response, which is
+  // a provider who was reached and said nothing: this one is a provider
+  // we could not reach at all -- the billing address bounced, or no
+  // billing contact could be found for them. The difference matters to
+  // the customer, because a letter that never arrived is not a refusal,
+  // and it matters to us, because it is our problem and not theirs.
+  //
+  // It is administrative rather than a provider verdict for the same
+  // reason: nothing was heard FROM the provider, so there is no verdict
+  // to report.
+  "provider_unreachable",
   "other",
 ] as const satisfies readonly CaseCloseReason[];
 
@@ -115,6 +127,16 @@ const COPY: Record<AdministrativeCloseReason, ReasonCopy> = {
       es: "Necesitábamos algo de su parte para continuar con este caso y no pudimos localizarle, así que lo hemos cerrado. Puede volver a iniciarlo cuando le convenga.",
     },
     requiresNote: false,
+  },
+  provider_unreachable: {
+    adminLabel: "Provider unreachable",
+    clientLine: {
+      en: "We were not able to reach your provider's billing office at all — our letters did not get through — so we have closed this case. This is not a decision by them about your bill. If you can get us a working billing address or phone number for them, you are welcome to start the case again.",
+      es: "No pudimos contactar con la oficina de facturación de su proveedor — nuestras cartas no llegaron —, así que hemos cerrado este caso. Esto no es una decisión suya sobre su factura. Si puede facilitarnos una dirección de facturación o un teléfono que funcione, puede volver a iniciar el caso.",
+    },
+    // What was tried, and what bounced, is the only way the next person
+    // to pick this provider up knows where to start.
+    requiresNote: true,
   },
   other: {
     adminLabel: "Other",

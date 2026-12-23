@@ -32,6 +32,29 @@ describe("the close reason vocabulary", () => {
     }
   });
 
+  it("offers a provider we could not reach, which is not a provider who refused", () => {
+    // Asked for 2026-12-23. Without it the only honest options were
+    // "Other" and provider_no_response, and the second one tells the
+    // customer their provider ignored the dispute -- which is a claim
+    // about the provider's conduct, on a letter that never arrived.
+    expect(ADMINISTRATIVE_CLOSE_REASONS).toContain("provider_unreachable");
+    expect(isAdministrativeCloseReason("provider_unreachable")).toBe(true);
+
+    const line = closeReasonClientLine("provider_unreachable", "en");
+    expect(line).toContain("not able to reach");
+    // It must not read as a verdict on the bill.
+    for (const verdict of ["refused", "rejected", "disputed", "denied", "ignored"]) {
+      expect(line.toLowerCase()).not.toContain(verdict);
+    }
+  });
+
+  it("makes the admin say what was tried before closing for unreachable", () => {
+    // The label says the letters did not arrive; it does not say which
+    // address was tried or how it failed, and that is the only thing the
+    // next person to pick this provider up can start from.
+    expect(closeReasonRequiresNote("provider_unreachable")).toBe(true);
+  });
+
   it("rejects anything it does not know", () => {
     expect(isAdministrativeCloseReason("because_i_said_so")).toBe(false);
     expect(isAdministrativeCloseReason("")).toBe(false);
