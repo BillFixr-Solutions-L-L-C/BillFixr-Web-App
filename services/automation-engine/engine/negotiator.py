@@ -183,7 +183,6 @@ NO_CHASE_STATUSES = STOP_FOLLOW_UP_STATUSES | PROVIDER_RESPONDED_STATUSES
 PROMISED_REPLY_STATUSES = {
     "IN_REVIEW",
     "REPLY_RECEIVED",
-    "HIPAA_AUTH_PENDING",
     "COUNTER_OFFER_SENT",
     "DISPUTE_ESCALATION",
     "PROVIDER_NO_ERROR",
@@ -200,6 +199,16 @@ PROMISED_REVISED_BILL_STATUSES = {"HOSPITAL_ACCEPTED", "SETTLEMENT_AGREED"}
 #   - COUNTER_OFFER_RECEIVED and ITEMIZED_BILL_RECEIVED: the ball is in
 #     OUR court. Autopilot acts on both. Chasing here would be chasing a
 #     hospital for our own inaction.
+#   - HIPAA_AUTH_PENDING: the same, and it was in PROMISED_REPLY_STATUSES
+#     until 2026-12-23. The provider has asked for written authorisation
+#     from the patient, so the ball is in our court in the most literal
+#     sense -- and the chase letter asks them for "a corrected itemized
+#     statement, the supporting documentation, or a written decision",
+#     every one of which they are entitled to withhold until that
+#     authorisation is on file (45 C.F.R. s 164.508). Sending it reads as
+#     a system that did not read the reply it is answering. What this
+#     status gets instead is answer_authorisation_request(), once, and
+#     then it waits on a person -- see ENGINE-GAPS gap 7.
 #   - HELD_FOR_REVIEW: waiting on a person at BillFixr, not on them.
 #   - FINANCIAL_ASSISTANCE_REQUIRED: the next move is the patient's
 #     application, not the provider's.
@@ -220,16 +229,20 @@ PROMISE_CHASE_STATUSES = PROMISED_REPLY_STATUSES | PROMISED_REVISED_BILL_STATUSE
 # broken, and this is the same credibility that
 # build_promise_chase_markdown is careful not to spend.
 #
-# This is PROMISE_CHASE_STATUSES minus HIPAA_AUTH_PENDING, and the
-# subtraction is the point. Every other status here is the provider
-# saying "wait for us", which an acknowledgement answers exactly.
-# HIPAA_AUTH_REQUESTED is the provider asking US for a document, and
-# replying "thank you, we look forward to hearing from you" to a request
-# for a signed authorisation answers a question with a pleasantry --
-# worse than silence, because it reads as a brush-off rather than a gap.
-# That request still goes unanswered by anything in this engine; it is a
-# real defect and a separate one, deliberately not papered over here.
-ACKNOWLEDGE_STATUSES = PROMISE_CHASE_STATUSES - {"HIPAA_AUTH_PENDING"}
+# Every status here is the provider saying "wait for us", which an
+# acknowledgement answers exactly.
+#
+# It is deliberately an alias rather than a second hand-written set: a
+# status that owes us something and is never acknowledged is the reported
+# bug, and one that is acknowledged and never chased strands the case. An
+# identity test holds the two together.
+#
+# HIPAA_AUTH_PENDING used to be subtracted here, because thanking a
+# provider for asking US for a document answers a question with a
+# pleasantry. It is now absent from PROMISE_CHASE_STATUSES itself and
+# gets a letter of its own -- answer_authorisation_request() -- so the
+# subtraction has gone with it.
+ACKNOWLEDGE_STATUSES = PROMISE_CHASE_STATUSES
 
 
 def promised_reply_days() -> int:
@@ -293,6 +306,29 @@ def promise_window_days(status: str) -> Optional[int]:
 # The freeze is AUTOPILOT_HOLD_FOR_REVIEW, read per call in
 # engine/audit_engine.py. What goes in the letter is a separate flag,
 # LETTER_HIGH_CONFIDENCE_ONLY. Both are off by default.
+
+# What counts as "the provider wants written authorisation from the
+# patient" when the remote classifier is unavailable.
+#
+# Deliberately narrow. "authorized representative" is NOT in here even
+# though it is the obvious phrase, because it is in our own letterhead on
+# every letter we send -- a reply tail quoting us back would classify the
+# hospital's message by our words rather than theirs, which is the trap
+# REVISED_BILL_PATTERN fell into and #87 had to undo. Every token here
+# names a document or a statute, which a quoted dispute letter does not.
+AUTHORISATION_REQUEST_TOKENS = (
+    "hipaa",
+    "164.508",
+    "release of information",
+    "authorization form",
+    "authorisation form",
+    "signed authorization",
+    "signed authorisation",
+    "authorization to discuss",
+    "authorisation to discuss",
+    "consent form",
+    "power of attorney",
+)
 
 REVISED_BILL_PATTERN = re.compile(
     r"(revised|updated|corrected|new|itemized)\s+(itemized\s+)?(bill|statement)",
@@ -1145,6 +1181,149 @@ def send_promise_acknowledgement(neg: Dict[str, Any], kind: str, status: str) ->
     return receipt
 
 
+def build_authorisation_request_answer_markdown(neg: Dict[str, Any], said_on: Optional[str]) -> str:
+    """The answer to a provider who wants the patient's written authorisation.
+
+    What this letter must not do is the whole of its design. It must not
+    claim an authorisation exists, enclose one, or describe one as
+    signed: nothing in this product collects a patient signature, and
+    `generate_hipaa_authorization` renders an unexecuted template --
+    "Signed: <name> (Electronically signed & verified)", "Date: Current
+    Date", "Date of Birth: On File". Sending that to a covered entity
+    would assert an execution that never happened, on the one document
+    whose entire value is that it was executed.
+
+    So it says the true thing instead: the request is noted, the
+    authorisation is being obtained, and nothing further is asked of them
+    until it is. The provider is entitled to withhold the account
+    information until then, and this letter does not pretend otherwise.
+    """
+    on_date = f" of {said_on}" if said_on else ""
+    return f"""# Authorisation request received - Account #{neg['account_number']}
+
+**Provider:** {neg['provider_name']}
+**Patient:** {neg['patient_name']}
+**Account #:** {neg['account_number']}
+**Tracking Ref:** {neg['tracking_code']}
+
+Thank you for your message{on_date}. We note your requirement for written authorisation from {neg['patient_name']} before this account is discussed with us, and we are obtaining it.
+
+We are not asking you to release any account information until that authorisation is in your hands. We will provide it to this thread, and we will not press the matters set out in our dispute until we have.
+
+In the meantime we ask only that this account be noted as in dispute, and that collection activity and any credit reporting be paused while it remains so.
+
+Sincerely,
+**BillFixr Patient Financial Advocacy (Auto-Pilot)**
+"""
+
+
+def answer_authorisation_request(neg: Dict[str, Any]) -> Dict[str, Any]:
+    """Answers a provider who asked the patient for written authorisation.
+
+    Once per case. The answer is "we are obtaining it", and a provider who
+    has to ask a second time does not need that sentence again -- they
+    need the document, which is a person's problem here and not another
+    letter's.
+    """
+    from datetime import datetime, timezone
+    from engine.email_dispatcher import email_dispatcher, case_tags
+
+    tracking_code = neg["tracking_code"]
+    target = neg.get("hospital_email") or ""
+    if not target:
+        raise ValueError("Hospital billing email is missing, so the authorisation answer cannot be sent.")
+
+    now = datetime.now(timezone.utc)
+    said_at = last_provider_contact(neg)
+    root_msg_id = neg.get("root_message_id") or f"<{tracking_code}-0@billfixr.com>"
+    last_parent_id = neg.get("last_message_id") or root_msg_id
+    thread_refs = f"{root_msg_id} {last_parent_id}".strip() if root_msg_id != last_parent_id else root_msg_id
+    subject = f"Re: Authorisation request received [{tracking_code}]"
+    body = build_authorisation_request_answer_markdown(
+        neg, said_at.strftime("%B %d, %Y") if said_at else None
+    )
+
+    receipt = email_dispatcher.dispatch_dispute_packet(
+        recipient_email=target,
+        support_email=neg.get("support_email") or target,
+        subject=subject,
+        letter_markdown=body,
+        tracking_code=tracking_code,
+        patient_email="",
+        sender_email=ADVOCATE_EMAIL,
+        # Deliberately False, and not for the usual reason. This is the
+        # one letter whose subject IS the authorisation, so enclosing the
+        # stored hipaa_auth_text is the obvious move and the wrong one:
+        # it is an unexecuted template that prints a signature line and a
+        # literal "Current Date". Nothing collects a patient signature in
+        # this product -- see build_authorisation_request_answer_markdown.
+        include_legal_attachment=False,
+        in_reply_to=last_parent_id,
+        references=thread_refs,
+        tags=case_tags(neg.get("external_ref")),
+        open_pixel_url=neg.get("open_pixel_url") or "",
+        # From the record, never scraped back out of the letter --
+        # see _letterhead_value in engine/email_dispatcher.py.
+        patient_name=neg.get("patient_name") or "",
+        account_number=neg.get("account_number") or "",
+        provider_name=neg.get("provider_name") or "",
+    )
+    NegotiationRepository.add_message(
+        negotiation_id=neg["id"],
+        direction="OUTBOUND",
+        sender="BillFixr Advocate (Auto-Pilot)",
+        recipient=target,
+        subject=subject,
+        content_markdown=body,
+        analysis={
+            "event": "AUTHORISATION_REQUEST_ANSWERED",
+            "status_when_sent": neg.get("status"),
+            "generated_at": now.isoformat(),
+        },
+        proposed_action={
+            "recommended_action": "Obtain the patient's written authorisation. Nothing else moves until it exists."
+        },
+        status="SENT",
+        message_id_header=receipt.get("message_id"),
+        in_reply_to_header=last_parent_id,
+        references_header=thread_refs,
+    )
+    NegotiationRepository.update_fields(neg["id"], auth_request_answered_at=now.isoformat())
+    add_client_notice(
+        neg["id"],
+        "Your provider needs your written authorisation",
+        "Your provider will not discuss this bill with us until they have written authorisation from you. "
+        "We have confirmed to them that we are obtaining it and asked them to pause collection activity "
+        "meanwhile. Our team will contact you to complete it. Nothing else on your case moves until it is "
+        "done, and you do not need to contact the provider yourself.",
+    )
+    return receipt
+
+
+def answer_authorisation_request_if_due(neg: Dict[str, Any], status: str, letter_sent: bool) -> bool:
+    """Decides whether a provider's authorisation request is owed an answer.
+
+    The refusals are the acknowledgement's, for the same reasons, with one
+    of its own: `auth_request_answered_at` is checked rather than the
+    status, because unlike a promise this is answered once for the life of
+    the case.
+    """
+    if letter_sent:
+        return False
+    if status != "HIPAA_AUTH_PENDING":
+        return False
+    if not neg.get("auto_pilot_enabled"):
+        return False
+    if autopilot_blocked(neg):
+        return False
+    if not (neg.get("hospital_email") or ""):
+        return False
+    if neg.get("auth_request_answered_at"):
+        return False
+    answer_authorisation_request(neg)
+    return True
+
+
 def acknowledge_promise_if_due(neg: Dict[str, Any], status: str, letter_sent: bool) -> Optional[str]:
     """Decides whether this reply is owed an acknowledgement, and sends it.
 
@@ -1587,12 +1766,10 @@ Analyze this hospital response according to the JSON schema.
         # Reported 2026-12-22: the hospital confirmed the corrected bill
         # was coming and nothing went back at all, so the next thing on
         # the thread was a chase a fortnight later.
+        current = updated_neg or neg
+        current_status = (updated_neg or {}).get("status") or new_status
         try:
-            acknowledged = acknowledge_promise_if_due(
-                updated_neg or neg,
-                (updated_neg or {}).get("status") or new_status,
-                letter_sent,
-            )
+            acknowledged = acknowledge_promise_if_due(current, current_status, letter_sent)
         except Exception as exc:
             # A courtesy must never cost us the analysis. The reply is
             # already recorded and the status already applied; failing
@@ -1603,6 +1780,18 @@ Analyze this hospital response according to the JSON schema.
         if acknowledged:
             analysis_data["promise_acknowledged"] = acknowledged
             updated_neg = NegotiationRepository.get_negotiation(negotiation_id)
+
+        # A provider who asked the patient for written authorisation is
+        # answered too. Mutually exclusive with the acknowledgement above
+        # by status, not by an elif: HIPAA_AUTH_PENDING is no longer in
+        # ACKNOWLEDGE_STATUSES, and reading that as control flow here
+        # would hide a change to either set.
+        try:
+            if answer_authorisation_request_if_due(current, current_status, letter_sent):
+                analysis_data["authorisation_request_answered"] = True
+                updated_neg = NegotiationRepository.get_negotiation(negotiation_id)
+        except Exception as exc:
+            print(f"[AUTH-REQUEST] {tracking_code}: answer failed ({exc})", flush=True)
 
         return {
             "message_id": msg_record["id"],
@@ -1677,6 +1866,23 @@ Analyze this hospital response according to the JSON schema.
             next_offer = current_offer
             is_great = True
             deal_rating = "excellent"
+        elif any(w in t for w in AUTHORISATION_REQUEST_TOKENS):
+            # Only the remote model produced HIPAA_AUTH_REQUESTED until
+            # 2026-12-23, so whenever OpenRouter was down a hospital
+            # demanding written authorisation was filed as a general
+            # inquiry -- and now that a general inquiry draws an
+            # acknowledgement, it would have drawn "we look forward to
+            # your response" to a request for a signed form. That is the
+            # brush-off answer_authorisation_request exists to avoid, so
+            # the fallback has to recognise the request too.
+            cat = "HIPAA_AUTH_REQUESTED"
+            summary = "Hospital requires written patient authorisation before discussing the account."
+            rec = "Obtain the patient's written authorisation. Nothing else moves until it exists."
+            draft = None
+            revised_demanded = current_demanded
+            next_offer = current_offer
+            is_great = False
+            deal_rating = "neutral"
         elif any(w in t for w in ["charity", "financial assistance", "w-2", "tax return", "income verification", "sliding fee"]):
             cat = "CHARITY_CARE_DOCS_REQUESTED"
             summary = "Hospital requested documentation for Financial Assistance / Charity Care review."

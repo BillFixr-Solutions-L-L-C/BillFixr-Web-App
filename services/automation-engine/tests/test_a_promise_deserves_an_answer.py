@@ -106,18 +106,27 @@ def test_the_reported_status_is_in_the_set():
     assert "SETTLEMENT_AGREED" in STOP_FOLLOW_UP_STATUSES
 
 
-def test_it_answers_every_promise_the_engine_chases_but_one():
+def test_it_answers_every_promise_the_engine_chases():
     """The acknowledgement and the chase must agree on who owes us
     something: acknowledging a promise nothing ever chases strands the
-    case, and chasing one we never acknowledged is the reported bug."""
-    assert ACKNOWLEDGE_STATUSES == PROMISE_CHASE_STATUSES - {"HIPAA_AUTH_PENDING"}
+    case, and chasing one we never acknowledged is the reported bug.
+
+    This read `PROMISE_CHASE_STATUSES - {"HIPAA_AUTH_PENDING"}` until
+    2026-12-23, when that status left the chase set as well -- so the
+    subtraction stopped subtracting anything and the assertion stopped
+    testing its own name. It is now the identity it always meant."""
+    assert ACKNOWLEDGE_STATUSES == PROMISE_CHASE_STATUSES
 
 
 def test_a_provider_asking_us_for_a_document_is_not_acknowledged():
     """HIPAA_AUTH_REQUESTED is the provider asking US for something.
     "Thank you, we look forward to hearing from you" answers a request
     for a signed authorisation with a pleasantry, which reads as a
-    brush-off rather than the gap it is."""
+    brush-off rather than the gap it is.
+
+    It gets a letter of its own instead, as of 2026-12-23 -- see
+    tests/test_an_authorisation_request_is_answered.py. This still has to
+    hold, because the two answers must not both fire on one reply."""
     assert "HIPAA_AUTH_PENDING" not in ACKNOWLEDGE_STATUSES
     neg = _make()
     kind, dispatch = _send(neg, "HIPAA_AUTH_PENDING")
