@@ -349,6 +349,13 @@ def init_db():
         # acknowledgement, must not start a correspondence loop.
         ("promise_ack_at", "TEXT"),
         ("promise_ack_status", "TEXT"),
+        # When we answered a provider who asked the patient for written
+        # authorisation. Once per case, because the answer is "we are
+        # obtaining it" and repeating that sentence adds nothing -- if
+        # they ask twice it is because we never delivered, which is a
+        # person's problem and not another letter's. See
+        # answer_authorisation_request in engine/negotiator.py.
+        ("auth_request_answered_at", "TEXT"),
     ]
     for col_name, col_def in migration_cols_negotiations:
         _add_column(cursor, "negotiations", col_name, col_def)

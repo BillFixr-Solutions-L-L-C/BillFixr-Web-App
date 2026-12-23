@@ -246,12 +246,37 @@ describe("promiseChaseDecision", () => {
   });
 
   it("asks for nothing while the ball is in our court", () => {
-    for (const status of ["COUNTER_OFFER_RECEIVED", "ITEMIZED_BILL_RECEIVED"] as const) {
+    for (const status of [
+      "COUNTER_OFFER_RECEIVED",
+      "ITEMIZED_BILL_RECEIVED",
+      // Added 2026-12-23. The provider has asked for written
+      // authorisation from the patient, so this is the most literal case
+      // of the three -- and the chase body asks them for a corrected
+      // statement, the supporting documentation, or a written decision,
+      // every one of which they may withhold until that authorisation is
+      // on file. Chasing here reads as a system that did not read the
+      // reply it is answering.
+      "HIPAA_AUTH_PENDING",
+    ] as const) {
       expect(promiseChaseDecision(replied({ status }), NOW)).toEqual({
         due: false,
         reason: "nothing_outstanding",
       });
     }
+  });
+
+  it("still treats an authorisation request as a reply, just not a chaseable one", () => {
+    // The distinction that makes the line above safe to keep. The
+    // provider HAS written back, so the "we have not heard from you"
+    // cadence must stay stopped -- it is only the promise chase that
+    // finds nothing outstanding. Conflating the two would hand this
+    // status back to the letter that accuses them of silence.
+    const neg = negotiation({ status: "HIPAA_AUTH_PENDING", messages: [inbound(hoursAgo(24 * 30))] });
+    expect(followUpDecision(neg, NOW)).toMatchObject({ due: false, reason: "provider_responded" });
+    expect(promiseChaseDecision(replied({ status: "HIPAA_AUTH_PENDING" }), NOW)).toMatchObject({
+      due: false,
+      reason: "nothing_outstanding",
+    });
   });
 
   it("asks for nothing on a case that is already over", () => {

@@ -12,12 +12,18 @@ import {
 // owe us at each. Mirrors PROMISED_REPLY_STATUSES /
 // PROMISED_REVISED_BILL_STATUSES in
 // services/automation-engine/engine/negotiator.py, which documents why
-// COUNTER_OFFER_RECEIVED, ITEMIZED_BILL_RECEIVED, HELD_FOR_REVIEW and
-// FINANCIAL_ASSISTANCE_REQUIRED are in neither.
+// COUNTER_OFFER_RECEIVED, ITEMIZED_BILL_RECEIVED, HELD_FOR_REVIEW,
+// FINANCIAL_ASSISTANCE_REQUIRED and HIPAA_AUTH_PENDING are in neither.
+//
+// HIPAA_AUTH_PENDING left this set on 2026-12-23. The provider has asked
+// for written authorisation from the patient, so the ball is in our
+// court, and the chase letter asks them for a statement, documentation
+// or a decision -- all of which they may withhold until that
+// authorisation is on file. The engine answers that request once
+// instead; see answer_authorisation_request in engine/negotiator.py.
 const PROMISED_REPLY_STATUSES = new Set([
   "IN_REVIEW",
   "REPLY_RECEIVED",
-  "HIPAA_AUTH_PENDING",
   "COUNTER_OFFER_SENT",
   "DISPUTE_ESCALATION",
   "PROVIDER_NO_ERROR",
