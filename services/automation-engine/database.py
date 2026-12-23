@@ -508,6 +508,63 @@ class NegotiationRepository:
         return None
 
     @staticmethod
+    def backfill_message_attachments(message_id: str, attachments: List[Dict[str, Any]]) -> int:
+        """Attach files to a reply that was recorded before they were kept.
+
+        The poller re-reads the latest messages in the mailbox on every
+        run and skips any it has already recorded, so a reply ingested
+        before attachments were stored (before 2026-12-23T20:32Z) would
+        keep its empty list forever while the files sat in the inbox
+        being re-read and discarded on every poll. Five JPEG photos of a
+        five-page itemised bill did exactly that, logged as refused
+        fifteen times over.
+
+        Only ever fills a blank. It will not replace a stored list, so a
+        re-poll cannot duplicate or reorder files -- the positions are
+        how they are fetched, and the web app holds links built from
+        them.
+
+        It is the CALLER's job not to offer the corrected bill here: that
+        document is what the completion fee buys, and attaching it to its
+        own message would publish it through a route with no fee check.
+        The poller tests the placeholder body for exactly that. This
+        method cannot see which message is which, so the guard lives
+        where the answer is known, and both ends carry a test.
+
+        Returns how many files were attached, so a caller can log it.
+        """
+        if not attachments:
+            return 0
+        payload = [
+            {
+                "filename": a.get("filename") or "attachment",
+                "media_type": a.get("media_type") or "application/octet-stream",
+                "size": len(a.get("content") or b""),
+                "content_b64": base64.b64encode(a.get("content") or b"").decode("ascii"),
+            }
+            for a in attachments
+            if a.get("content")
+        ]
+        if not payload:
+            return 0
+
+        conn = get_connection()
+        cursor = conn.cursor()
+        # The emptiness test is in the WHERE clause rather than in a read
+        # followed by a write: two pollers can overlap, and a check-then-
+        # set would let the second one overwrite the first one's files
+        # between the two statements.
+        cursor.execute(
+            "UPDATE negotiation_messages SET attachments_json = ? "
+            "WHERE id = ? AND (attachments_json IS NULL OR attachments_json = '' OR attachments_json = '[]')",
+            (json.dumps(payload), message_id),
+        )
+        changed = cursor.rowcount
+        conn.commit()
+        conn.close()
+        return len(payload) if changed else 0
+
+    @staticmethod
     def get_message_attachment(
         negotiation_id: str, message_id: str, index: int
     ) -> Optional[Dict[str, Any]]:

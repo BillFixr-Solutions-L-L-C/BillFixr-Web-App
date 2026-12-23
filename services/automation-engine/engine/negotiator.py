@@ -209,6 +209,17 @@ PROMISED_REPLY_STATUSES = {
 # a document rather than a decision.
 PROMISED_REVISED_BILL_STATUSES = {"HOSPITAL_ACCEPTED", "SETTLEMENT_AGREED"}
 
+# What stands in the thread where a corrected bill's text would be.
+#
+# The corrected bill is what the completion fee buys, so its words are
+# not kept on the timeline. A module constant rather than a literal at
+# the one call site because the poller's attachment backfill has to
+# recognise it: a message wearing this text is the one message whose
+# file must never be attached to it. See backfill_message_attachments.
+REVISED_BILL_PLACEHOLDER = (
+    "[Revised bill received. Shown after BillFixr has checked it and the completion fee is paid.]"
+)
+
 # Deliberately in NEITHER set, and each for its own reason:
 #
 #   - COUNTER_OFFER_RECEIVED and ITEMIZED_BILL_RECEIVED: the ball is in
@@ -1840,7 +1851,7 @@ Analyze this hospital response according to the JSON schema.
             recipient=patient_name,
             subject=subject,
             # The revised bill stays locked until the completion fee is paid, so its text is not kept in the thread.
-            content_markdown="[Revised bill received. Shown after BillFixr has checked it and the completion fee is paid.]" if is_revised_bill else hospital_message_text,
+            content_markdown=REVISED_BILL_PLACEHOLDER if is_revised_bill else hospital_message_text,
             analysis=analysis_data,
             proposed_action={
                 "recommended_action": analysis_data.get("recommended_action"),

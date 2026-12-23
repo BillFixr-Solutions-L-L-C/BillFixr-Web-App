@@ -306,6 +306,19 @@ class TestTheFeeIsStillTheFee:
         )
         return NegotiationRepository.get_negotiation(neg["id"]), _inbound(neg["id"])
 
+    def test_its_text_is_replaced_by_the_placeholder(self) -> None:
+        # The mechanism the rest of this class, and the poller's
+        # attachment backfill, both depend on. The placeholder is how a
+        # locked bill is told apart from an ordinary reply, so if the
+        # substitution stops happening the backfill starts filling in the
+        # one file the fee withholds -- and nothing else here would say
+        # so.
+        _, messages = self._revised_bill_arrives()
+        assert [m["content_markdown"] for m in messages] == [
+            negotiator_module.REVISED_BILL_PLACEHOLDER
+        ]
+        assert ACCOUNT not in messages[0]["content_markdown"]
+
     def test_the_revised_bill_is_recognised_in_the_first_place(self) -> None:
         # The precondition for everything below. Without it the rest of
         # this class would pass against a bill that was simply never
