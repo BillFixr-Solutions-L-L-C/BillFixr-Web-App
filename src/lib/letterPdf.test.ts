@@ -1,8 +1,18 @@
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { PDFDocument } from "pdf-lib";
 import { buildLetterPdf } from "./letterPdf";
 
 describe("buildLetterPdf", () => {
+  // pdf-lib stamps CreationDate and ModDate from `new Date()` when the
+  // document is constructed, and those land in a Flate-compressed object
+  // stream whose compressed length moves by a byte with the timestamp.
+  // Two "identical" PDFs built a second apart are therefore 576 and 577
+  // bytes, which made the equality assertion below a coin flip -- it
+  // passed here and twice in CI before failing on a third run (#108).
+  // Only Date is faked, so nothing that awaits a real timer stalls.
+  beforeAll(() => vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-01-01T00:00:00Z") }));
+  afterAll(() => vi.useRealTimers());
+
   it("produces a real PDF", async () => {
     const bytes = await buildLetterPdf("Dear Billing Department,\n\n**Please** review this *charge*.\n- item one");
     expect(new TextDecoder().decode(bytes.slice(0, 5))).toBe("%PDF-");
@@ -25,7 +35,10 @@ describe("buildLetterPdf", () => {
   it("produces a clean file once the case is completed", async () => {
     const a = await buildLetterPdf("Dear Billing,", null);
     const b = await buildLetterPdf("Dear Billing,");
-    expect(a.byteLength).toBe(b.byteLength);
+    // Byte-identical, not merely the same length: an explicit null
+    // watermark and no watermark at all must be the same document, and
+    // with the clock frozen that is exactly checkable.
+    expect(Buffer.from(a).equals(Buffer.from(b))).toBe(true);
   });
 
   it("flows a long letter onto extra pages", async () => {

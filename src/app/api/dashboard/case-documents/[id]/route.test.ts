@@ -16,11 +16,42 @@ function makeRequest(download = false) {
   return new Request(`http://localhost:3000/api/dashboard/case-documents/doc-1${download ? "?download=1" : ""}`);
 }
 
-async function pdfBlob(pages = 1) {
+async function pdfBytes(pages = 1): Promise<Uint8Array> {
   const pdf = await PDFDocument.create();
   for (let i = 0; i < pages; i++) pdf.addPage([400, 600]);
-  const bytes = await pdf.save();
-  return { arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) };
+  return pdf.save();
+}
+
+// A stand-in for the Supabase storage blob, over bytes the test keeps a
+// handle on. Comparing the response against a SEPARATELY generated PDF
+// is what this replaced, and it was flaky: pdf-lib writes a creation
+// timestamp into a Flate-compressed object stream, so two documents made
+// a second apart are 576 and 577 bytes. It passed locally and on two CI
+// runs before failing on a third (#108). The claim was never about size
+// anyway -- an unmarked document is byte-identical to the one we were
+// handed, which is both exact and what the route actually promises.
+function blobOf(bytes: Uint8Array) {
+  return {
+    arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+  };
+}
+
+async function pdfBlob(pages = 1) {
+  return blobOf(await pdfBytes(pages));
+}
+
+// Feeds the route a known document and hands back exactly what it served.
+async function serveDoc(status: string, pages = 1) {
+  queueDoc(status);
+  const source = await pdfBytes(pages);
+  adminMock.storageDownload.mockResolvedValue({ data: blobOf(source), error: null });
+  const res = await GET(makeRequest(), PARAMS);
+  expect(res.status).toBe(200);
+  return { res, source, served: new Uint8Array(await res.arrayBuffer()) };
+}
+
+function isByteIdentical(served: Uint8Array, source: Uint8Array) {
+  return Buffer.from(served).equals(Buffer.from(source));
 }
 
 function queueDoc(status: string) {
@@ -61,26 +92,19 @@ describe("GET /api/dashboard/case-documents/[id]", () => {
   });
 
   it("watermarks the file while the case is still in progress", async () => {
-    queueDoc("scanning");
-    const plain = await (await pdfBlob()).arrayBuffer();
+    const { res, source, served } = await serveDoc("scanning");
 
-    const res = await GET(makeRequest(), PARAMS);
-
-    expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toBe("application/pdf");
-    const served = await res.arrayBuffer();
     // The mark is inside the bytes, not an overlay on the page.
-    expect(served.byteLength).toBeGreaterThan(plain.byteLength);
+    expect(isByteIdentical(served, source)).toBe(false);
+    expect(served.byteLength).toBeGreaterThan(source.byteLength);
   });
 
   it("serves the untouched file once the case is completed", async () => {
-    queueDoc("paid");
-    const plain = await (await pdfBlob()).arrayBuffer();
-
-    const res = await GET(makeRequest(), PARAMS);
-
-    expect(res.status).toBe(200);
-    expect((await res.arrayBuffer()).byteLength).toBe(plain.byteLength);
+    const { source, served } = await serveDoc("paid");
+    // Byte-identical, not merely the same length: the route's unmarked
+    // branch hands back the bytes it was given, and that is the promise.
+    expect(isByteIdentical(served, source)).toBe(true);
   });
 
   it("serves inline by default and as an attachment on request", async () => {
@@ -205,30 +229,21 @@ describe("GET /api/dashboard/case-documents/[id] and the corrected bill", () => 
 // `resolved` -- a case with an agreed reduction and the success fee still
 // outstanding. Every document on such a case was served unmarked.
 describe("GET /api/dashboard/case-documents/[id] and when the mark comes off", () => {
-  async function sizes(status: string) {
-    queueDoc(status);
-    adminMock.storageDownload.mockResolvedValue({ data: await pdfBlob(), error: null });
-    const res = await GET(makeRequest(), PARAMS);
-    expect(res.status).toBe(200);
-    return {
-      served: (await res.arrayBuffer()).byteLength,
-      plain: (await (await pdfBlob()).arrayBuffer()).byteLength,
-    };
-  }
-
   it("still marks a resolved case, where the fee is not yet paid", async () => {
-    const { served, plain } = await sizes("resolved");
-    expect(served).toBeGreaterThan(plain);
+    const { served, source } = await serveDoc("resolved");
+    expect(isByteIdentical(served, source)).toBe(false);
+    expect(served.byteLength).toBeGreaterThan(source.byteLength);
   });
 
   it("marks a case waiting on that payment", async () => {
-    const { served, plain } = await sizes("payment_pending");
-    expect(served).toBeGreaterThan(plain);
+    const { served, source } = await serveDoc("payment_pending");
+    expect(isByteIdentical(served, source)).toBe(false);
+    expect(served.byteLength).toBeGreaterThan(source.byteLength);
   });
 
   it("stops marking once the fee is paid", async () => {
-    const { served, plain } = await sizes("paid");
-    expect(served).toBe(plain);
+    const { served, source } = await serveDoc("paid");
+    expect(isByteIdentical(served, source)).toBe(true);
   });
 
   it("stops marking on an ending that charges no fee", async () => {
@@ -236,8 +251,8 @@ describe("GET /api/dashboard/case-documents/[id] and when the mark comes off", (
     // download and keep" is what those emails promise, and a watermark
     // across it would make that promise worth less than it says.
     for (const status of ["closed", "closed_no_errors"]) {
-      const { served, plain } = await sizes(status);
-      expect(served).toBe(plain);
+      const { served, source } = await serveDoc(status);
+      expect(isByteIdentical(served, source)).toBe(true);
     }
   });
 });
