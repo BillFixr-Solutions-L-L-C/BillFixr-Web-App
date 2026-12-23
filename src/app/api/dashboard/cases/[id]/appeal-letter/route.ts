@@ -179,6 +179,20 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         generateLetter(
           audit,
           audit.settlement_options?.aggressive_offer ?? audit.settlement_options?.fair_market_offer ?? 0,
+          "fair_market",
+          // The deterministic letter, with the itemised breakdown table.
+          //
+          // This drafted the letter with the model until 2026-12-23, and
+          // the breakdown went missing: the system prompt asks for the
+          // table but the drafting model is not reliable about producing
+          // one. It is not only a preview either -- a supplied draft of
+          // 120 characters or more is what /api/negotiations/start
+          // actually sends, so the table was missing from the letter the
+          // provider received as well as from the one the customer read.
+          //
+          // The customer can still edit it before Proceed; PATCH on this
+          // route is untouched. What changed is the starting text.
+          true,
         ),
       { deadline, attempts: 3, retryTransient: true },
     );

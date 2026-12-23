@@ -314,13 +314,22 @@ export async function POST(request: Request) {
             generateLetter(
               audit,
               audit.settlement_options?.aggressive_offer ?? audit.settlement_options?.fair_market_offer ?? 0,
+              "fair_market",
+              // The deterministic letter with the breakdown table, for the
+              // same reason as the real draft route -- this writes
+              // appeal_letter_text too, so a simulated case must not end up
+              // holding a differently-shaped letter from a real one.
+              true,
             ),
           { deadline: engineDeadline },
         );
         draftLetter = generated?.letter_markdown?.trim() || null;
       } catch (err) {
-        // A letter preview failure must not fail the scan itself: the engine
-        // still builds the first letter deterministically when Proceed runs.
+        // A letter draft failure must not fail the scan itself. The engine
+        // falls back to building the first letter itself at Proceed --
+        // though only when no draft was stored, since
+        // /api/negotiations/start sends a supplied draft of 120 characters
+        // or more in preference to building its own.
         console.error("Engine letter draft failed for case", caseId, err);
       }
     }

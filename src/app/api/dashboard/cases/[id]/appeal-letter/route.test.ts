@@ -229,6 +229,51 @@ describe("POST /api/dashboard/cases/[id]/appeal-letter", () => {
     expect(generateLetter).toHaveBeenCalledTimes(1);
   });
 
+  it("asks the engine for the deterministic letter, the one with the breakdown", async () => {
+    // Reported 2026-12-22: "go back to the prev appeal letter that shows
+    // the breakdown". Until 5663d50 this text was read back from the
+    // negotiation's first sent message -- the engine's own template,
+    // which carries the BILLING ITEMS TO VERIFY table. Drafting moved to
+    // the model, and the table stopped appearing.
+    //
+    // Asserted on the argument rather than on the returned markdown
+    // because the engine is mocked here: the fourth argument IS the fix,
+    // and the table itself is checked on the engine side in
+    // tests/test_the_letter_shows_the_breakdown.py.
+    serverMock.getUser.mockResolvedValue({ data: { user: USER } });
+    serverMock.queueResult("cases", {
+      data: {
+        id: "case-1",
+        user_id: "user-1",
+        bill_id: "bill-1",
+        appeal_letter_text: null,
+        letter_sent_at: null,
+        admin_analysis: null,
+        bills: { id: "bill-1", provider_name: "Riverside General" },
+      },
+      error: null,
+    });
+    adminMock.queueResult("bill_extractions", {
+      data: { engine_result: { provider_name: "Riverside General", line_items: [] } },
+      error: null,
+    });
+    auditBill.mockResolvedValue({
+      provider_name: "Riverside General",
+      settlement_options: { aggressive_offer: 350, fair_market_offer: 450 },
+      issues: [],
+    });
+    generateLetter.mockResolvedValue({ letter_markdown: "Formal Dispute Letter Body" });
+    adminMock.queueResult("cases", { data: null, error: null });
+
+    expect((await post()).status).toBe(200);
+    expect(generateLetter).toHaveBeenCalledWith(
+      expect.anything(),
+      350,
+      "fair_market",
+      true,
+    );
+  });
+
   it("returns the existing letter immediately without calling the engine when already drafted", async () => {
     serverMock.getUser.mockResolvedValue({ data: { user: USER } });
     serverMock.queueResult("cases", {

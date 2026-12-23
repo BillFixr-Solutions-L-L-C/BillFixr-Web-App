@@ -312,6 +312,6 @@ Respectfully submitted,
 
 **BillFixr Patient Financial Advocacy**  
 Authorized Representative on behalf of: **{patient_name}**  
-Account #{account_number} &bull; Case Reference: {ref_id}  
+Account #{account_number} • Case Reference: {ref_id}  
 Advocate: {ADVOCATE_EMAIL}
 """
