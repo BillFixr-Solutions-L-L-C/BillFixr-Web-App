@@ -18,7 +18,7 @@ from database import NegotiationRepository
 from engine.config import ADVOCATE_EMAIL
 from engine.negotiation_policy import evaluate_negotiation_policy
 from engine.payments import completion_fee, savings_amount
-from engine.revised_bill import check_revised_bill, read_pdf, save_pdf
+from engine.revised_bill import check_revised_bill, read_attachment, save_pdf
 from engine.audit_engine import CITATIONS, autopilot_holds_for_review, findings_for_letter
 
 load_service_env()
@@ -444,7 +444,7 @@ def looks_like_revised_bill(text: str, category: str) -> bool:
 def revised_bill_has_arrived(
     text: str,
     category: str,
-    has_pdf: bool,
+    has_document: bool,
     settled_amount: float,
     expected_account: Optional[str] = None,
 ) -> bool:
@@ -461,9 +461,16 @@ def revised_bill_has_arrived(
 
     A bill is a document, so the evidence has to be a document:
 
-      - a PDF attachment, which is the normal case; or
+      - an attachment we can read -- a PDF, or a scan sent as a PNG or
+        a JPEG, which is how a great many billing offices send one; or
       - a body that actually carries the figures, which `check_revised_bill`
         already knows how to recognise.
+
+    This argument was called `has_pdf` until 2026-12-23, which was the
+    truth about the caller rather than about the question: an image scan
+    was not counted as a document, so a provider who attached one had the
+    body alone read for figures and, finding none, was treated as having
+    promised a bill they had in fact sent.
 
     Words alone are a promise. A promise leaves the case at
     SETTLEMENT_AGREED, where the promise chase added in #82 asks for the
@@ -472,7 +479,7 @@ def revised_bill_has_arrived(
     asked for: "if they accept then we move on till we receive the new
     bill".
     """
-    if has_pdf:
+    if has_document:
         return True
     if not looks_like_revised_bill(text, category):
         return False
@@ -1551,10 +1558,14 @@ def acknowledge_promise_if_due(neg: Dict[str, Any], status: str, letter_sent: bo
 
 
 async def process_revised_bill(
-    neg: Dict[str, Any], email_text: str, pdf_bytes: Optional[bytes] = None, filename: str = "revised_bill.pdf"
+    neg: Dict[str, Any],
+    email_text: str,
+    pdf_bytes: Optional[bytes] = None,
+    filename: str = "revised_bill.pdf",
+    media_type: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Reads the email and the PDF, checks the agreed amount, and only then asks the client to pay."""
-    pdf_text = await read_pdf(pdf_bytes, filename) if pdf_bytes else ""
+    """Reads the email and the attachment, checks the agreed amount, and only then asks the client to pay."""
+    pdf_text = await read_attachment(pdf_bytes, filename, media_type) if pdf_bytes else ""
     # Checked whether or not there is an attachment.
     #
     # This used to run only `if pdf_bytes`, so a revised bill that arrived
@@ -1573,7 +1584,9 @@ async def process_revised_bill(
         return NegotiationRepository.get_negotiation(neg["id"])
     pdf_path = save_pdf(neg["id"], pdf_bytes) if pdf_bytes else None
     bill_text = "\n\n".join(part.strip() for part in (email_text, pdf_text) if part and part.strip())
-    return receive_revised_bill(neg, bill_text, pdf_path, check, pdf_bytes=pdf_bytes)
+    return receive_revised_bill(
+        neg, bill_text, pdf_path, check, pdf_bytes=pdf_bytes, media_type=media_type
+    )
 
 
 def _acknowledge_revised_bill_quietly(neg: Dict[str, Any], settled: float) -> None:
@@ -1600,6 +1613,7 @@ def receive_revised_bill(
     pdf_path: Optional[str] = None,
     check: Optional[Dict[str, Any]] = None,
     pdf_bytes: Optional[bytes] = None,
+    media_type: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Stores the hospital's revised bill, works out the completion fee, and asks the client to pay it."""
     from datetime import datetime, timezone
@@ -1618,6 +1632,12 @@ def receive_revised_bill(
     # text-only message for the same bill ever came through.
     if pdf_bytes:
         stored["revised_bill_pdf_b64"] = base64.b64encode(pdf_bytes).decode("ascii")
+        # Written beside the bytes and only beside them. A scan sent as a
+        # PNG served back as application/pdf opens in nothing, and the
+        # customer sees the same empty window as the fault reported on
+        # 2026-12-23. Null means PDF, which is all the poller accepted
+        # before images.
+        stored["revised_bill_media_type"] = media_type or "application/pdf"
 
     if fee <= 0:
         NegotiationRepository.update_fields(
@@ -1765,7 +1785,18 @@ Analyze this hospital response according to the JSON schema.
         }
         new_status = status_map.get(cat, "IN_REVIEW")
         # After settlement, an itemized or revised bill is the hospital's revised bill.
-        pdf = next((a for a in (attachments or []) if a["filename"].lower().endswith(".pdf")), None)
+        # The first readable document on the message. `kind` is set by
+        # collect_readable_attachments; a caller that predates it (the
+        # reply-upload route, and every existing test) passes filenames
+        # only, so fall back to the extension.
+        document = next(
+            (
+                a
+                for a in (attachments or [])
+                if a.get("kind") in ("pdf", "image") or a["filename"].lower().endswith(".pdf")
+            ),
+            None,
+        )
         # The bill has to be HERE, not promised -- see
         # revised_bill_has_arrived(). This used to accept a sentence
         # mentioning a revised bill, so "we will send it shortly" moved
@@ -1774,7 +1805,7 @@ Analyze this hospital response according to the JSON schema.
         is_revised_bill = neg.get("status") == "SETTLEMENT_AGREED" and revised_bill_has_arrived(
             hospital_message_text,
             cat,
-            has_pdf=pdf is not None,
+            has_document=document is not None,
             settled_amount=float(neg.get("settled_amount") or neg.get("current_offer") or 0.0),
             expected_account=neg.get("account_number"),
         )
@@ -1824,7 +1855,11 @@ Analyze this hospital response according to the JSON schema.
 
         if is_revised_bill:
             updated = await process_revised_bill(
-                neg, hospital_message_text, pdf["content"] if pdf else None, pdf["filename"] if pdf else "revised_bill.pdf"
+                neg,
+                hospital_message_text,
+                document["content"] if document else None,
+                document["filename"] if document else "revised_bill.pdf",
+                document.get("media_type") if document else None,
             )
             return {"message_id": msg_record["id"], "analysis": analysis_data, "negotiation": updated}
 

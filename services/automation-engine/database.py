@@ -299,6 +299,15 @@ def init_db():
         # not, and the one document the customer pays for answered 404. The
         # bytes live in the row for the same reason the row exists at all.
         ("revised_bill_pdf_b64", "TEXT"),
+        # What those bytes actually are. A billing office that scans a
+        # statement sends a PNG or a JPEG as often as a PDF, and the
+        # serving route hard-coded application/pdf -- so an image bill
+        # would download as a .pdf that opens in nothing, which is the
+        # same "nothing is coming up" the customer already reported about
+        # a different fault. Null on every row written before
+        # 2026-12-23, which is read as a PDF because that is all the
+        # poller then accepted.
+        ("revised_bill_media_type", "TEXT"),
         ("revised_bill_check_json", "TEXT"),
         # Payment references from the web app's payment provider, and its fee rate for this case
         ("commitment_payment_ref", "TEXT"),
@@ -483,6 +492,24 @@ class NegotiationRepository:
             with open(path, "rb") as f:
                 return f.read()
         return None
+
+    @staticmethod
+    def get_revised_bill_media_type(negotiation_id: str) -> str:
+        """The stored bill's content type, defaulting to PDF.
+
+        Every row written before the poller accepted images holds null
+        here, and for those a PDF is exactly what it is.
+        """
+        conn = get_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT revised_bill_media_type FROM negotiations WHERE id = ? OR tracking_code = ?",
+            (negotiation_id, negotiation_id),
+        )
+        row = cursor.fetchone()
+        conn.close()
+        stored = row["revised_bill_media_type"] if row else None
+        return stored or "application/pdf"
 
     @staticmethod
     def get_revised_bill(negotiation_id: str) -> Optional[str]:

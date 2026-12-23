@@ -87,6 +87,76 @@ describe("GET /api/dashboard/cases/[id]/revised-bill/pdf", () => {
     expect(fetchRevisedBillPdf).toHaveBeenCalledWith("neg-1");
   });
 
+
+  it("serves a scanned image bill as an image, not as a PDF", async () => {
+    // Reported 2026-12-23. A billing office that scans a statement sends
+    // a PNG as often as a PDF, and a PNG served as application/pdf
+    // downloads as a file that opens in nothing.
+    pdfReady();
+    fetchRevisedBillPdf.mockResolvedValue(
+      new Response("PNGBYTES", { status: 200, headers: { "Content-Type": "image/png" } }),
+    );
+
+    const res = await GET(request(), { params });
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Type")).toBe("image/png");
+    expect(res.headers.get("Content-Disposition")).toContain("revised-bill-case-1.png");
+  });
+
+  it("serves a scanned JPEG under a .jpg name", async () => {
+    pdfReady();
+    fetchRevisedBillPdf.mockResolvedValue(
+      new Response("JPEGBYTES", { status: 200, headers: { "Content-Type": "image/jpeg" } }),
+    );
+
+    const res = await GET(request(), { params });
+
+    expect(res.headers.get("Content-Type")).toBe("image/jpeg");
+    expect(res.headers.get("Content-Disposition")).toContain("revised-bill-case-1.jpg");
+  });
+
+  it("never serves an HTML attachment as HTML", async () => {
+    // The type comes from an email attachment, so it is chosen by whoever
+    // wrote to us. Echoing text/html into a same-origin response is
+    // stored cross-site scripting.
+    pdfReady();
+    fetchRevisedBillPdf.mockResolvedValue(
+      new Response("<script>alert(1)</script>", {
+        status: 200,
+        headers: { "Content-Type": "text/html" },
+      }),
+    );
+
+    const res = await GET(request(), { params });
+
+    expect(res.headers.get("Content-Type")).toBe("application/pdf");
+  });
+
+  it("never serves an SVG attachment inline", async () => {
+    pdfReady();
+    fetchRevisedBillPdf.mockResolvedValue(
+      new Response("<svg onload=\"alert(1)\"/>", {
+        status: 200,
+        headers: { "Content-Type": "image/svg+xml" },
+      }),
+    );
+
+    const res = await GET(request(), { params });
+
+    expect(res.headers.get("Content-Type")).toBe("application/pdf");
+  });
+
+  it("falls back to PDF when the engine sends no content type", async () => {
+    pdfReady();
+    fetchRevisedBillPdf.mockResolvedValue(new Response("%PDF-1.4", { status: 200 }));
+
+    const res = await GET(request(), { params });
+
+    expect(res.headers.get("Content-Type")).toBe("application/pdf");
+    expect(res.headers.get("Content-Disposition")).toContain("revised-bill-case-1.pdf");
+  });
+
   it("passes the engine's paywall through as a 402", async () => {
     pdfReady();
     fetchRevisedBillPdf.mockResolvedValue(new Response("unpaid", { status: 402 }));

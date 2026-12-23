@@ -3,6 +3,7 @@ import { createClient } from "@/lib/supabase/server";
 import { getDomainAccess, hasDomainAccess } from "@/lib/domainAccess";
 import { fetchRevisedBillStaffPdf, fetchRevisedBillStaffText } from "@/lib/automation-engine";
 import { buildLetterPdf } from "@/lib/letterPdf";
+import { servedBillFile } from "@/lib/revisedBillFile";
 import { isBackendConfigured } from "@/lib/aiStack";
 
 // The corrected bill the provider sent back, for staff.
@@ -95,10 +96,16 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
 
   // Streamed, not buffered: this is a scan from a hospital and can be
   // large. The filename never comes from the engine's headers.
+  //
+  // Served as whatever it is -- a scanned statement attached as a PNG or
+  // a JPEG is as common as a PDF, and the team checking it against the
+  // agreed figure needs it to open. See @/lib/revisedBillFile for why the
+  // type is allowlisted rather than passed straight through.
+  const file = servedBillFile(upstream.headers.get("content-type"));
   return new Response(upstream.body, {
     headers: {
-      "Content-Type": "application/pdf",
-      "Content-Disposition": `${asAttachment ? "attachment" : "inline"}; filename="corrected-bill-${id.slice(0, 8)}.pdf"`,
+      "Content-Type": file.contentType,
+      "Content-Disposition": `${asAttachment ? "attachment" : "inline"}; filename="corrected-bill-${id.slice(0, 8)}.${file.extension}"`,
       "Cache-Control": "private, no-store",
     },
   });

@@ -93,6 +93,52 @@ describe("GET /api/admin/cases/[id]/revised-bill/pdf", () => {
     expect(fetchRevisedBillStaffPdf).toHaveBeenCalledTimes(1);
   });
 
+
+  it("serves a scanned image bill as an image so the team can open it", async () => {
+    // Staff check the corrected bill against the agreed figure before the
+    // customer is asked to pay, so a scan that will not open stops the
+    // case here rather than at the customer.
+    allowAdmin();
+    caseWithNegotiation();
+    fetchRevisedBillStaffPdf.mockResolvedValue(
+      new Response("PNGBYTES", { status: 200, headers: { "Content-Type": "image/png" } }),
+    );
+
+    const res = await GET(request(), { params });
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Type")).toBe("image/png");
+    expect(res.headers.get("Content-Disposition")).toContain(".png");
+  });
+
+  it("never serves an HTML attachment as HTML", async () => {
+    // The type comes from a hospital's email attachment, which is not a
+    // trusted source -- and this route is reachable by staff, whose
+    // session is the more valuable one to steal.
+    allowAdmin();
+    caseWithNegotiation();
+    fetchRevisedBillStaffPdf.mockResolvedValue(
+      new Response("<script>alert(1)</script>", {
+        status: 200,
+        headers: { "Content-Type": "text/html" },
+      }),
+    );
+
+    const res = await GET(request(), { params });
+
+    expect(res.headers.get("Content-Type")).toBe("application/pdf");
+  });
+
+  it("falls back to PDF when the engine sends no content type", async () => {
+    allowAdmin();
+    caseWithNegotiation();
+    fetchRevisedBillStaffPdf.mockResolvedValue(new Response(PDF, { status: 200 }));
+
+    const res = await GET(request(), { params });
+
+    expect(res.headers.get("Content-Type")).toBe("application/pdf");
+  });
+
   it("views inline by default and attaches when asked to download", async () => {
     allowAdmin();
     caseWithNegotiation();

@@ -1,8 +1,9 @@
 """
 Reads the hospital's revised bill and checks it against the agreed settlement.
 
-The revised bill can arrive as email text, as a PDF attachment, or both. Text PDFs are read directly.
-Scanned PDFs are read by the vision model. The check runs before the client is asked to pay.
+The revised bill can arrive as email text, as a PDF attachment, as a scan sent as a PNG or a JPEG,
+or any combination. Text PDFs are read directly. Scanned PDFs and images are read by the vision
+model. The check runs before the client is asked to pay.
 """
 
 import io
@@ -90,26 +91,68 @@ def check_revised_bill(
     }
 
 
-async def read_pdf(pdf_bytes: bytes, filename: str = "revised_bill.pdf") -> str:
-    """Returns the text of a PDF. Uses its text layer when there is one, otherwise the vision model reads the pages."""
+def _looks_like_pdf(file_bytes: bytes, filename: str = "", media_type: Optional[str] = None) -> bool:
+    """Is this a PDF? The bytes first, then the type, then the name.
+
+    The magic number is checked ahead of both because it is the only one
+    of the three the sender cannot get wrong, and a PDF arriving as
+    `application/octet-stream` named `statement` is a real thing providers
+    do.
+    """
+    if file_bytes[:5] == b"%PDF-":
+        return True
+    if media_type == "application/pdf":
+        return True
+    return (filename or "").lower().endswith(".pdf")
+
+
+async def _read_with_vision(file_bytes: bytes, filename: str, fallback: str = "") -> str:
+    """The vision model's reading of a document, or `fallback` if it cannot."""
+    # TESTING keeps tests off the network.
+    if os.getenv("TESTING"):
+        return fallback
     try:
-        reader = pypdf.PdfReader(io.BytesIO(pdf_bytes))
+        from engine.vision_extractor import VisionExtractor
+        extracted = await VisionExtractor().extract_bill_multi([(file_bytes, filename)])
+        return json.dumps(extracted)
+    except Exception as e:
+        print(f"Warning: vision model could not read the revised bill ({e}).")
+        return fallback
+
+
+async def read_attachment(
+    file_bytes: bytes,
+    filename: str = "revised_bill.pdf",
+    media_type: Optional[str] = None,
+) -> str:
+    """Returns the text of an attached bill, whatever shape it arrived in.
+
+    A PDF with a text layer is read directly. A scanned PDF, and an image
+    of any kind, go to the vision model -- which has always been able to
+    read both; `process_file_to_images` sends anything that is not a PDF
+    straight through as an image, and that is how an uploaded photo of a
+    bill is read in the first place.
+
+    Called `read_pdf` until 2026-12-23, when the inbound poller started
+    accepting image attachments. It had in fact handled an image before
+    then, but only by accident: pypdf threw, the text came back empty, and
+    the vision fallback picked it up. Relying on an exception for the
+    normal path of a supported format is how a format stays
+    half-supported, so the branch is now explicit.
+    """
+    if not _looks_like_pdf(file_bytes, filename, media_type):
+        return await _read_with_vision(file_bytes, filename)
+
+    try:
+        reader = pypdf.PdfReader(io.BytesIO(file_bytes))
         text = "\n".join((page.extract_text() or "") for page in reader.pages).strip()
     except Exception:
         text = ""
     if len(text) >= MIN_TEXT_LAYER_CHARS:
         return text
 
-    # Scanned PDF: no usable text layer. TESTING keeps tests off the network.
-    if os.getenv("TESTING"):
-        return text
-    try:
-        from engine.vision_extractor import VisionExtractor
-        extracted = await VisionExtractor().extract_bill_multi([(pdf_bytes, filename)])
-        return json.dumps(extracted)
-    except Exception as e:
-        print(f"Warning: vision model could not read the revised bill PDF ({e}).")
-        return text
+    # Scanned PDF: no usable text layer.
+    return await _read_with_vision(file_bytes, filename, fallback=text)
 
 
 def save_pdf(negotiation_id: str, pdf_bytes: bytes, base_dir: Optional[str] = None) -> str:
