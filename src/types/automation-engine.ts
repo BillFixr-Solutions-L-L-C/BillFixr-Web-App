@@ -236,6 +236,21 @@ export type AutomationMessage = {
    *  message it records; optional here because nothing guarantees an old
    *  row has it. */
   proposed_action?: Record<string, unknown>;
+  /** Files the provider attached to this reply, without their contents.
+   *
+   *  The bytes have their own endpoint: a scanned statement is megabytes
+   *  of base64 and this type is the body of every negotiation read.
+   *  Absent on every message recorded before attachments were kept. */
+  attachments?: AutomationMessageAttachment[];
+};
+
+/** One file on a provider's reply, listed rather than carried. */
+export type AutomationMessageAttachment = {
+  /** Its position on the message, which is how it is fetched. */
+  index: number;
+  filename: string | null;
+  media_type: string | null;
+  size: number | null;
 };
 
 export type AutomationRevisedBillCheck = {

@@ -441,6 +441,11 @@ export const MESSAGES = {
     // what this caption exists to say.
     "case.providerReplyNote":
       "This is what your provider sent us, exactly as they wrote it. Our summary of what it means is above.",
+    // The files a provider attached to a reply. "Attached" rather than
+    // "document", because the point is that it came from them.
+    "case.replyAttachments": "Attached by your provider",
+    "case.viewAttachment": "View",
+    "case.downloadAttachment": "Download",
     "case.originalUnavailable": "Original bill file unavailable",
     "case.availableAfterPayment": "Available from Completed Case once payment is complete",
     "pay.successFee": "Success fee",
@@ -1070,6 +1075,9 @@ export const MESSAGES = {
     "case.providerReply": "Respuesta de su proveedor",
     "case.providerReplyNote":
       "Esto es lo que nos envió su proveedor, tal como lo escribió (normalmente en inglés). Nuestro resumen de lo que significa está más arriba.",
+    "case.replyAttachments": "Adjuntado por su proveedor",
+    "case.viewAttachment": "Ver",
+    "case.downloadAttachment": "Descargar",
     "case.originalUnavailable": "El archivo de la factura original no está disponible",
     "case.availableAfterPayment": "Disponible en Casos cerrados cuando se complete el pago",
     "pay.successFee": "Comisión por resultado",

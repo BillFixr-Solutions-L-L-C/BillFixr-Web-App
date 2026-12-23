@@ -594,6 +594,26 @@ export async function confirmCompletionPayment(
   return data.negotiation;
 }
 
+// GET /api/negotiations/{id}/messages/{messageId}/attachments/{index} — a file
+// the provider attached to one of their replies.
+//
+// Not the corrected bill: a message that IS the revised bill stores no
+// attachment, precisely so this route cannot reach the document the
+// completion fee buys. See the engine's own note on that endpoint.
+//
+// The engine scopes the lookup by negotiation as well as message, so a
+// message id from another case does not resolve here even though the
+// engine trusts whoever holds the API key.
+export async function fetchReplyAttachment(
+  negotiationId: string,
+  messageId: string,
+  index: number,
+): Promise<Response> {
+  return automationEngineFetch(
+    `/api/negotiations/${encodeURIComponent(negotiationId)}/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(String(index))}`,
+  );
+}
+
 // Returns the engine's response as is so a route handler can stream the PDF to the client. The engine
 // answers 402 until the completion fee is paid, and 404 when the hospital sent no PDF.
 export async function fetchRevisedBillPdf(negotiationId: string): Promise<Response> {

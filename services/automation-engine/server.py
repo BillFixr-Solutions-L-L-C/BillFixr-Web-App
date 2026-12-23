@@ -1660,6 +1660,36 @@ async def pay_completion_fee(negotiation_id: str, payload: Optional[PaymentConfi
     add_client_notice(neg["id"], "Payment received", "Your completion fee is paid. Your new bill is now available.")
     return {"status": "paid", "negotiation": NegotiationRepository.get_negotiation(neg["id"])}
 
+@app.get("/api/negotiations/{negotiation_id}/messages/{message_id}/attachments/{index}")
+async def get_message_attachment(negotiation_id: str, message_id: str, index: int):
+    """A file the provider attached to one of their replies.
+
+    Not gated on the completion fee, and that is deliberate rather than an
+    oversight. The fee buys the CORRECTED BILL, which is stored on the
+    negotiation and served by the revised-bill routes above. A message
+    that is the revised bill has no attachments stored against it at all
+    -- see the add_message call in analyze_hospital_response -- so there
+    is nothing reachable here that the fee was ever meant to withhold.
+
+    What is here is the rest of what a billing office sends: the itemised
+    statement the dispute asked for, a financial-assistance form, a
+    corrected summary. The customer is already shown the text of every
+    one of those replies; withholding the attachment and showing the
+    sentence announcing it is the state that was reported.
+
+    Reachable only with the engine API key. The web app checks that the
+    signed-in user owns the case.
+    """
+    found = NegotiationRepository.get_message_attachment(negotiation_id, message_id, index)
+    if not found:
+        raise HTTPException(status_code=404, detail="No such attachment.")
+    return Response(
+        content=found["content"],
+        media_type=found["media_type"],
+        headers={"Content-Disposition": f'inline; filename="{_safe_filename(found["filename"])}"'},
+    )
+
+
 @app.get("/api/negotiations/{negotiation_id}/revised-bill")
 async def get_revised_bill(negotiation_id: str):
     neg = NegotiationRepository.get_negotiation(negotiation_id)
@@ -1679,6 +1709,17 @@ async def get_revised_bill(negotiation_id: str):
         # the flag.
         "has_pdf": bool(neg.get("revised_bill_has_pdf")),
     }
+
+def _safe_filename(name: str) -> str:
+    """A filename fit for a Content-Disposition header.
+
+    The name comes off an email attachment, so it is chosen by whoever
+    wrote to us. A quote or a newline in it would break out of the header
+    value and let the sender write headers of their own.
+    """
+    cleaned = re.sub(r'[^A-Za-z0-9._ -]', "_", (name or "").strip())[:120]
+    return cleaned or "attachment"
+
 
 # What each stored content type should be called when it is downloaded.
 # A browser that is handed image/png under the name "revised-bill.pdf"

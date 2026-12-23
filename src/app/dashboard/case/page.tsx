@@ -951,6 +951,46 @@ export default function ActiveCasePage() {
               <p className="mt-2 whitespace-pre-wrap break-words text-sm text-gray-800">
                 {stripQuotedTail(reply.content_markdown ?? "")}
               </p>
+              {/* What they attached. Before this the reply said "the
+                  itemised statement is attached" and nothing was: the
+                  engine read the file for its revised-bill check and
+                  dropped it. The corrected bill never appears here --
+                  that one is stored against the negotiation, behind the
+                  completion fee, and is listed in the documents table
+                  below. */}
+              {(reply.attachments ?? []).length > 0 && (
+                <div className="mt-3 rounded-xl border border-gray-100 bg-gray-50 px-3 py-2.5">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">
+                    {t("case.replyAttachments")}
+                  </p>
+                  <ul className="mt-2 space-y-1.5">
+                    {(reply.attachments ?? []).map((file) => {
+                      const href = `/api/dashboard/cases/${selectedCaseId}/replies/${reply.id}/attachments/${file.index}`;
+                      return (
+                        <li key={file.index} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                          <span className="text-sm text-gray-800">
+                            📎 {file.filename || `#${file.index + 1}`}
+                          </span>
+                          <a
+                            href={href}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-xs font-semibold text-primary-600 hover:underline"
+                          >
+                            {t("case.viewAttachment")}
+                          </a>
+                          <a
+                            href={`${href}?download=1`}
+                            className="text-xs font-semibold text-primary-600 hover:underline"
+                          >
+                            {t("case.downloadAttachment")}
+                          </a>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
             </div>
           ))}
         </div>
