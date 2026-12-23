@@ -21,6 +21,46 @@ from engine.negotiator import NegotiationService
 
 logger = logging.getLogger("billfixr.inbound")
 
+def collect_pdf_attachments(msg) -> tuple[List[Dict[str, Any]], List[str]]:
+    """The PDFs on a message, and the attachments that were left behind.
+
+    Only PDFs are read. A hospital that scans a statement sends a PNG or a
+    JPEG as often as a PDF, and this loop walked straight past those.
+
+    Reported 2026-12-23: "the provider said the revised bill is sent but
+    still saying pending". The body said "A revised bill is attached
+    below"; the engine recorded 155 characters of cover note and nothing
+    else. Nothing anywhere said whether nothing had been attached, or
+    whether something had been attached and dropped -- the only way to
+    find out was to open the mailbox by hand.
+
+    So the second return value names what was refused. It does NOT widen
+    what is accepted: reading an image bill is a separate piece of work,
+    and an unreadable attachment that is merely LOGGED is still an
+    unreadable attachment. It makes the question answerable from the
+    service log.
+    """
+    attachments: List[Dict[str, Any]] = []
+    skipped: List[str] = []
+    for part in msg.walk():
+        filename = part.get_filename() or ""
+        ctype = part.get_content_type()
+        if ctype == "application/pdf" or filename.lower().endswith(".pdf"):
+            payload = part.get_payload(decode=True)
+            if payload:
+                attachments.append({"filename": filename or "attachment.pdf", "content": payload})
+            else:
+                # An attachment that decodes to nothing is not a bill, and
+                # saying nothing about it is how this started.
+                skipped.append(f"{filename or 'attachment.pdf'} ({ctype}, empty)")
+            continue
+        # A filename is what makes a part an attachment rather than the
+        # body or a multipart wrapper.
+        if filename:
+            skipped.append(f"{filename} ({ctype})")
+    return attachments, skipped
+
+
 class InboundEmailPoller:
     def __init__(self):
         self._load_config()
@@ -183,14 +223,12 @@ class InboundEmailPoller:
                 if not body.strip() and html_body.strip():
                     body = self._html_to_text(html_body)
 
-                # PDF attachments, such as a revised bill sent as a PDF with a short cover email
-                attachments = []
-                for part in msg.walk():
-                    filename = part.get_filename() or ""
-                    if part.get_content_type() == "application/pdf" or filename.lower().endswith(".pdf"):
-                        pdf_payload = part.get_payload(decode=True)
-                        if pdf_payload:
-                            attachments.append({"filename": filename or "attachment.pdf", "content": pdf_payload})
+                attachments, skipped = collect_pdf_attachments(msg)
+                if skipped:
+                    print(
+                        f"[INBOUND] Ignored {len(skipped)} attachment(s) this poller cannot read: "
+                        + ", ".join(skipped)
+                    )
 
                 # Extract RFC 5322 threading headers before matching so replies
                 # that dropped the tracking tag from the subject can still match
