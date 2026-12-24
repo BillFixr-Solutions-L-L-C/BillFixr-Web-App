@@ -18,7 +18,17 @@ from database import NegotiationRepository
 from engine.config import ADVOCATE_EMAIL
 from engine.negotiation_policy import evaluate_negotiation_policy
 from engine.payments import completion_fee, savings_amount
-from engine.revised_bill import check_revised_bill, read_attachment, save_pdf
+from engine.revised_bill import (
+    CONFLICTING,
+    HIGHER,
+    NO_BASELINE,
+    NO_REDUCTION,
+    UNREADABLE,
+    check_revised_bill,
+    read_attachment,
+    read_unagreed_balance,
+    save_pdf,
+)
 from engine.audit_engine import CITATIONS, autopilot_holds_for_review, findings_for_letter
 
 load_service_env()
@@ -1568,15 +1578,72 @@ def acknowledge_promise_if_due(neg: Dict[str, Any], status: str, letter_sent: bo
     return kind
 
 
+_UNPRICED_REASONS = {
+    UNREADABLE: "we could not read a final balance on it",
+    CONFLICTING: "it shows more than one final balance",
+    NO_REDUCTION: "it shows the same balance as before",
+    HIGHER: "it asks for more than the original balance",
+    NO_BASELINE: "we do not hold an original balance to compare it against",
+}
+
+
+def _hold_unpriced_bill(
+    neg: Dict[str, Any], reading: Optional[Dict[str, Any]], tracking_code: str
+) -> None:
+    """A provider sent a bill whose reduction we cannot price. Ask a person.
+
+    Deliberately not a charge and not a lock. The file stays on the reply
+    where the customer can already open it for nothing, because the fee
+    buys a REDUCTION and we have not established that there is one. The
+    two ways of getting this wrong are charging for a document that saved
+    nothing, and sitting on a document in silence -- the first was case
+    ca38e385 and the second was the whole of the 2026-12-23 report.
+
+    `NO_REDUCTION` is a complete answer rather than a problem: the
+    provider reissued the same balance, there is nothing to take a share
+    of, and nobody is billed. It still goes to a person, because a
+    statement that moved nothing is worth someone's eyes.
+    """
+    from datetime import datetime, timezone
+
+    why = _UNPRICED_REASONS.get((reading or {}).get("reason") or "", "we could not price it")
+    balance = (reading or {}).get("balance")
+    detail = f"{why}." if balance is None else f"{why} (read as ${balance:,.2f})."
+    try:
+        NegotiationRepository.update_fields(
+            neg["id"],
+            escalated_at=datetime.now(timezone.utc).isoformat(),
+            escalated_reason=f"Provider sent a bill we could not price automatically: {detail}"[:2000],
+        )
+    except Exception as exc:
+        print(f"[UNPRICED-BILL] {tracking_code}: could not flag for review ({exc})", flush=True)
+    add_client_notice(
+        neg["id"],
+        "Your provider sent a bill",
+        "We've received a bill from your provider and it's on your case now, free to view. "
+        "A member of our team is checking what it changes before anything else happens.",
+    )
+    print(f"[UNPRICED-BILL] {tracking_code}: held for review -- {detail}", flush=True)
+
+
 async def process_revised_bill(
     neg: Dict[str, Any],
     email_text: str,
     pdf_bytes: Optional[bytes] = None,
     filename: str = "revised_bill.pdf",
     media_type: Optional[str] = None,
+    document_text: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Reads the email and the attachment, checks the agreed amount, and only then asks the client to pay."""
-    pdf_text = await read_attachment(pdf_bytes, filename, media_type) if pdf_bytes else ""
+    # The caller may already have read it. The inbound path does, because
+    # it has to read the bill before it can decide whether the bill may
+    # set the fee -- and for a photographed statement every read is a
+    # vision call, so reading it again here would double the cost of
+    # every scan a billing office sends.
+    if document_text is not None:
+        pdf_text = document_text
+    else:
+        pdf_text = await read_attachment(pdf_bytes, filename, media_type) if pdf_bytes else ""
     # Checked whether or not there is an attachment.
     #
     # This used to run only `if pdf_bytes`, so a revised bill that arrived
@@ -1813,13 +1880,77 @@ Analyze this hospital response according to the JSON schema.
         # mentioning a revised bill, so "we will send it shortly" moved
         # the case to AWAITING_COMPLETION_FEE and billed the client for a
         # document nobody had sent.
-        is_revised_bill = neg.get("status") == "SETTLEMENT_AGREED" and revised_bill_has_arrived(
+        bill_is_here = revised_bill_has_arrived(
             hospital_message_text,
             cat,
             has_document=document is not None,
             settled_amount=float(neg.get("settled_amount") or neg.get("current_offer") or 0.0),
             expected_account=neg.get("account_number"),
         )
+        settlement_agreed = neg.get("status") == "SETTLEMENT_AGREED"
+
+        # Read the attachment ONCE, here, before anything is decided.
+        #
+        # It used to be read inside process_revised_bill, which only ran
+        # once a case had reached SETTLEMENT_AGREED. That is no longer
+        # enough: a provider who simply reissues a lower bill never
+        # produces an agreed figure, and from 2026-12-24 that document
+        # may raise the fee on its own ("to make the payment the itemised
+        # should also work like the new bill"). Whether it may do so
+        # depends on what it SAYS, so it has to be read before the
+        # question can be answered -- and read here rather than twice,
+        # because for a photographed bill each read is a vision call.
+        document_text = ""
+        if bill_is_here and document is not None:
+            try:
+                document_text = await read_attachment(
+                    document["content"], document["filename"], document.get("media_type")
+                )
+            except Exception as exc:
+                # An unreadable attachment is a case for a person, not a
+                # failed ingestion: the reply itself still has to be
+                # recorded and answered.
+                print(
+                    f"[REVISED-BILL] {tracking_code}: could not read {document.get('filename')} ({exc})",
+                    flush=True,
+                )
+
+        # When we agreed a figure, that figure governs and nothing here
+        # changes. When we did not, the bill's own balance may stand in
+        # for it -- but only when it is unambiguous. See
+        # read_unagreed_balance: a fee charged on a misread number is
+        # worse than no fee at all.
+        unagreed = None
+        if bill_is_here and not settlement_agreed:
+            unagreed = read_unagreed_balance(
+                f"{hospital_message_text}\n{document_text}",
+                neg.get("original_balance_due") or neg.get("total_billed"),
+            )
+            analysis_data["unagreed_bill_reading"] = unagreed
+            if unagreed["confident"]:
+                # Adopt the provider's own figure as the settled amount,
+                # which is what it is: the balance they are now asking
+                # for. Everything downstream -- the fee, the check, the
+                # letter -- then works off it unchanged.
+                NegotiationRepository.update_fields(
+                    neg["id"],
+                    settled_amount=unagreed["balance"],
+                    current_offer=unagreed["balance"],
+                )
+                neg["settled_amount"] = unagreed["balance"]
+                neg["current_offer"] = unagreed["balance"]
+                settlement_agreed = True
+
+        is_revised_bill = bill_is_here and settlement_agreed
+        if bill_is_here and not is_revised_bill:
+            # The provider sent a bill we cannot price. It is NOT locked
+            # and NOT charged for: its file stays on the reply, free, on
+            # the Itemised Bill row, and a person decides what the
+            # reduction was. Silence here is what the whole 2026-12-23
+            # report was about, so the case says plainly that it is
+            # waiting on us.
+            _hold_unpriced_bill(neg, unagreed, tracking_code)
+            analysis_data["unpriced_bill_held"] = True
         if is_revised_bill:
             new_status = "AWAITING_COMPLETION_FEE"
         elif neg.get("status") == "SETTLEMENT_AGREED":
@@ -1886,6 +2017,7 @@ Analyze this hospital response according to the JSON schema.
                 document["content"] if document else None,
                 document["filename"] if document else "revised_bill.pdf",
                 document.get("media_type") if document else None,
+                document_text=document_text,
             )
             return {"message_id": msg_record["id"], "analysis": analysis_data, "negotiation": updated}
 

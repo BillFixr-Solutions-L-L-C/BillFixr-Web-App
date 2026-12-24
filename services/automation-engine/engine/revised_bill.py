@@ -39,6 +39,83 @@ def extract_revised_bill_fields(text: str) -> Dict[str, Any]:
     }
 
 
+# Why a bill's own figure could not be trusted to set a fee.
+UNREADABLE = "unreadable"
+CONFLICTING = "conflicting"
+NO_REDUCTION = "no_reduction"
+HIGHER = "higher"
+NO_BASELINE = "no_baseline"
+
+
+def read_unagreed_balance(text: str, original_balance_due: Optional[float]) -> Dict[str, Any]:
+    """What a provider's bill says is owed, when we never agreed a figure.
+
+    The engine's fee has always been a share of (what they owed) minus
+    (what we settled at), and `settled` is the number OUR negotiation
+    arrived at. A provider who simply reissues a lower bill never
+    produces one -- `settled_amount` stays null -- so that arithmetic
+    reads the saving as the entire balance and the fee as a fifth of the
+    whole bill. Asked for on 2026-12-24 ("to make the payment the
+    itemised should also work like the new bill"), the figure therefore
+    has to come off the document instead.
+
+    Which makes reading it a money decision, so this function's real job
+    is saying when it does NOT know. A fee charged on a misread number is
+    worse than no fee: the customer finds out before we do. Every answer
+    carries `confident`, and only a confident one may raise a charge --
+    anything else is a case for a person, with `reason` saying why.
+
+    Confident means all of:
+
+      - at least one explicitly LABELLED balance ("balance due", "amount
+        due", "new balance"...). A bare figure on a statement could be a
+        line item, a prior payment or a date;
+      - every labelled balance agreeing. Two different "amount due"
+        figures is a document we have misread or a statement covering
+        more than this account, and picking one would be a guess;
+      - a baseline to measure against;
+      - a figure that is a real reduction: at or above zero and below
+        what they were owed.
+
+    No reduction is its own answer rather than a failure. A provider is
+    entitled to reissue the same balance, and there is nothing to charge
+    a share of -- the bill is shown, free, and nobody is billed for it.
+    """
+    body = text or ""
+    found = sorted(
+        {round(float(m.replace(",", "")), 2) for m in BALANCE_DUE_PATTERN.findall(body)}
+    )
+
+    def answer(balance, saving, confident, reason):
+        return {"balance": balance, "saving": saving, "confident": confident, "reason": reason}
+
+    if not found:
+        return answer(None, None, False, UNREADABLE)
+    if len(found) > 1:
+        # Reported as a list so a person reading the case sees what we
+        # saw rather than being told only that we gave up.
+        return answer(None, None, False, CONFLICTING)
+
+    balance = found[0]
+    try:
+        baseline = round(float(original_balance_due), 2) if original_balance_due else 0.0
+    except (TypeError, ValueError):
+        baseline = 0.0
+    if baseline <= 0:
+        return answer(balance, None, False, NO_BASELINE)
+    if balance > baseline + 0.009:
+        # They are asking for MORE than before. Never a fee, and never
+        # silently either -- that is a dispute going backwards.
+        return answer(balance, None, False, HIGHER)
+    if balance < 0:
+        return answer(balance, None, False, UNREADABLE)
+
+    saving = round(baseline - balance, 2)
+    if saving < 0.01:
+        return answer(balance, 0.0, False, NO_REDUCTION)
+    return answer(balance, saving, True, None)
+
+
 def check_revised_bill(
     text: str,
     settled_amount: float,
