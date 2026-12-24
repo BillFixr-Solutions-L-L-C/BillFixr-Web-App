@@ -20,6 +20,7 @@ import {
   providerBills as engineProviderBills,
   providerReplies as engineProviderReplies,
 } from "@/lib/negotiationDocuments";
+import { successFeeAmount, successFeeSaving } from "@/lib/successFee";
 import type { AutomationNegotiation } from "@/types/automation-engine";
 import { useT } from "@/lib/i18n/client";
 import { DEFAULT_LANGUAGE, customerLanguage, type Language } from "@/lib/language";
@@ -192,17 +193,6 @@ export default function ActiveCasePage() {
 
   const selectedCase = cases.find((c) => c.id === selectedCaseId) ?? null;
 
-  // The fee is a share of the reduction, not of the corrected bill:
-  // $2,000 down to $500 is $1,500 saved, and the fee is that share of
-  // $1,500. Shown as a figure because the screen sits next to an
-  // "Adjusted Charges" card, and "% of the adjusted bill" next to $500
-  // reads as a fifth of $500 — which is not what gets charged.
-  const savingsFound =
-    selectedCase?.savings_found != null ? Number(selectedCase.savings_found) : null;
-  const successFeeAmount =
-    savingsFound != null && successFeePercentage != null
-      ? (savingsFound * successFeePercentage) / 100
-      : null;
 
   useEffect(() => {
     if (!selectedCase?.bills) return;
@@ -233,6 +223,31 @@ export default function ActiveCasePage() {
   // Declared before the effect that reads it; the engine fetch that fills
   // it lives further down with the rest of the negotiation state.
   const [negotiation, setNegotiation] = useState<AutomationNegotiation | null>(null);
+
+  // The fee is a share of the reduction, not of the corrected bill:
+  // $2,000 down to $500 is $1,500 saved, and the fee is that share of
+  // $1,500. Shown as a figure because the screen sits next to an
+  // "Adjusted Charges" card, and "% of the adjusted bill" next to $500
+  // reads as a fifth of $500 — which is not what gets charged.
+  //
+  // Which reduction, though, is the question this used to get wrong. It
+  // read `cases.savings_found` — the saving the ANALYSIS predicted —
+  // while the card was charged on the same figure and the engine knew a
+  // different one. Both now come from @/lib/successFee, so the number on
+  // this screen is the number the customer's card is charged.
+  //
+  // `undefined` while the negotiation is still loading would read as "no
+  // negotiation to ask" and briefly show the predicted figure, so the
+  // engine's answer is only used once it has arrived.
+  const savingsBasis = successFeeSaving({
+    savingsFound: selectedCase?.savings_found,
+    negotiation: selectedCase?.negotiation_id ? (negotiation ?? null) : undefined,
+  });
+  const savingsFound = savingsBasis.saving;
+  const successFeeAmountValue =
+    savingsFound != null && successFeePercentage != null
+      ? successFeeAmount(savingsFound, successFeePercentage)
+      : null;
   // Why there is no negotiation on screen, which is not the same question
   // as whether there is one. "none" means this case has not started one, or
   // has one and we read it; "unreachable" means we asked and could not get
@@ -765,11 +780,11 @@ export default function ActiveCasePage() {
           <div className="text-right">
             {successFeeLabel && (
               <p className="max-w-xs text-xs text-gray-400">
-                {successFeeAmount != null && savingsFound != null ? (
+                {successFeeAmountValue != null && savingsFound != null ? (
                   <>
                     Our fee is {successFeeLabel}% of the ${savingsFound.toLocaleString()} we saved you —{" "}
                     <span className="font-semibold text-gray-600">
-                      ${successFeeAmount.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                      ${successFeeAmountValue.toLocaleString(undefined, { maximumFractionDigits: 2 })}
                     </span>
                     .
                   </>
