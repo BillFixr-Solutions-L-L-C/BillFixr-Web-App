@@ -35,7 +35,7 @@ const { data: bills } = await db.from("bills").select("*").eq("user_id", userId)
 const billIds = (bills ?? []).map((b) => b.id);
 const { data: cases } = await db.from("cases").select("*").eq("user_id", userId);
 const caseIds = (cases ?? []).map((c) => c.id);
-const { data: pays } = await db.from("payment_records").select("*").in("bill_id", billIds.length ? billIds : ["none"]);
+const { data: pays } = await db.from("payment_records").select("*").eq("user_id", userId);
 const { data: notifications } = await db.from("notifications").select("*").eq("user_id", userId);
 const inCases = caseIds.length ? caseIds : ["none"];
 const { data: letterEvents } = await db.from("letter_events").select("*").in("case_id", inCases);
@@ -89,7 +89,10 @@ const steps = [
   // on follow_ups_case_id_fkey, and every later step fails behind it.
   ["letter_events", caseIds, () => db.from("letter_events").delete({ count: "exact" }).in("case_id", caseIds)],
   ["follow_ups", caseIds, () => db.from("follow_ups").delete({ count: "exact" }).in("case_id", caseIds)],
-  ["payment_records", billIds, () => db.from("payment_records").delete({ count: "exact" }).in("bill_id", billIds)],
+  // Scoped by user_id, not bill_id: a success_fee row carries case_id
+  // with bill_id null, so keying on bills alone missed it and the case
+  // delete then failed on payment_records_case_id_fkey.
+  ["payment_records", [userId], () => db.from("payment_records").delete({ count: "exact" }).eq("user_id", userId)],
   ["bill_extractions", billIds, () => db.from("bill_extractions").delete({ count: "exact" }).in("bill_id", billIds)],
   ["cases", [userId], () => db.from("cases").delete({ count: "exact" }).eq("user_id", userId)],
   ["bills", [userId], () => db.from("bills").delete({ count: "exact" }).eq("user_id", userId)],
