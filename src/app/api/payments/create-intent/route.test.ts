@@ -22,6 +22,14 @@ vi.mock("@/lib/stripe", () => ({
   COMMITMENT_FEE_CENTS: 500,
   MIN_CHARGE_CENTS: 50,
 }));
+const getNegotiation = vi.fn();
+const isBackendConfigured = vi.fn((..._a: unknown[]) => true);
+vi.mock("@/lib/automation-engine", () => ({
+  getNegotiation: (...a: unknown[]) => getNegotiation(...a),
+}));
+vi.mock("@/lib/aiStack", () => ({
+  isBackendConfigured: (...a: unknown[]) => isBackendConfigured(...a),
+}));
 
 const { POST } = await import("./route");
 
@@ -48,6 +56,7 @@ const READY_PROFILE = { name: "Jane", address: "1 Main St", client_hospital_numb
 beforeEach(() => {
   vi.clearAllMocks();
   serverMock.getUser.mockResolvedValue({ data: { user: USER } });
+  isBackendConfigured.mockReturnValue(true);
 });
 
 describe("POST /api/payments/create-intent", () => {
@@ -226,5 +235,139 @@ describe("POST /api/payments/create-intent", () => {
       expect(res.status).toBe(503);
       expect(paymentIntentsCreate).not.toHaveBeenCalled();
     });
+  });
+});
+// The fee is a share of the reduction the PROVIDER gave, not the one the
+// ANALYSIS predicted. Every case fixture here carries a negotiation_id,
+// because every real row does -- the fixtures above do not, so they only
+// ever exercised the no-negotiation fallback.
+describe("POST /api/payments/create-intent — success_fee on a negotiated case", () => {
+  const CASE = {
+    id: "case-1",
+    user_id: USER.id,
+    errors_detected: 4,
+    savings_found: 257.12,
+    negotiation_id: "neg-1",
+  };
+  // Measured from a live case: the provider reissued a $428.53 balance at
+  // $300, a real reduction of $128.53.
+  const NEGOTIATION = { settled_amount: 300, original_balance_due: 428.53, total_billed: 500 };
+
+  function ready(
+    caseRow: Record<string, unknown> = CASE,
+    negotiation: unknown = NEGOTIATION,
+  ) {
+    serverMock.queueResult("cases", { data: caseRow, error: null });
+    getNegotiation.mockResolvedValue(negotiation);
+    adminMock.queueResult("app_settings", { data: { success_fee_percentage: 20 }, error: null });
+    adminMock.queueResult("payment_records", { data: { amount: 5 }, error: null }); // commitment paid
+    adminMock.queueResult("payment_records", { data: null, error: null }); // no existing success_fee
+    paymentIntentsCreate.mockResolvedValue({ id: "pi_1", client_secret: "secret_1" });
+    adminMock.queueResult("payment_records", { data: null, error: null }); // insert
+  }
+
+  it("charges a share of the reduction the provider actually gave", async () => {
+    ready();
+
+    const res = await POST(makeRequest({ type: "success_fee", caseId: "case-1" }));
+
+    // 20% of $128.53 = $25.71, less the $5 commitment fee already paid.
+    expect(await res.json()).toEqual({
+      clientSecret: "secret_1",
+      intentId: "pi_1",
+      amount: 20.71,
+    });
+    expect(paymentIntentsCreate).toHaveBeenCalledWith(
+      expect.objectContaining({ amount: 2071 }),
+      { idempotencyKey: "success_fee:case-1" },
+    );
+  });
+
+  it("does not charge a share of the predicted saving", async () => {
+    // What this route did until 2026-12-24: 20% of $257.12 = $51.42,
+    // less $5 = $46.42, whatever the provider had actually done.
+    ready();
+
+    await POST(makeRequest({ type: "success_fee", caseId: "case-1" }));
+
+    const charged = paymentIntentsCreate.mock.calls[0][0].amount;
+    expect(charged).not.toBe(4642);
+    expect(charged).toBeLessThan(4642);
+  });
+
+  it("reads the negotiation named on the case", async () => {
+    ready();
+    await POST(makeRequest({ type: "success_fee", caseId: "case-1" }));
+    expect(getNegotiation).toHaveBeenCalledWith("neg-1");
+  });
+
+  it("refuses to charge when the engine cannot be reached", async () => {
+    // Falling back to the predicted figure would charge the higher amount
+    // exactly when we are least able to justify it.
+    ready();
+    getNegotiation.mockRejectedValue(new Error("ECONNREFUSED"));
+
+    const res = await POST(makeRequest({ type: "success_fee", caseId: "case-1" }));
+
+    expect(res.status).toBe(503);
+    expect(paymentIntentsCreate).not.toHaveBeenCalled();
+  });
+
+  it("refuses to charge when the engine is not configured", async () => {
+    ready();
+    isBackendConfigured.mockReturnValue(false);
+
+    const res = await POST(makeRequest({ type: "success_fee", caseId: "case-1" }));
+
+    expect(res.status).toBe(503);
+    expect(getNegotiation).not.toHaveBeenCalled();
+    expect(paymentIntentsCreate).not.toHaveBeenCalled();
+  });
+
+  it("owes nothing while the provider has named no figure", async () => {
+    ready(CASE, { settled_amount: null, original_balance_due: 428.53, total_billed: 500 });
+
+    const res = await POST(makeRequest({ type: "success_fee", caseId: "case-1" }));
+
+    expect(await res.json()).toEqual({ noFeeOwed: true });
+    expect(paymentIntentsCreate).not.toHaveBeenCalled();
+  });
+
+  it("owes nothing when the reissued bill took nothing off", async () => {
+    ready(CASE, { settled_amount: 428.53, original_balance_due: 428.53, total_billed: 500 });
+
+    const res = await POST(makeRequest({ type: "success_fee", caseId: "case-1" }));
+
+    expect(await res.json()).toEqual({ noFeeOwed: true });
+    expect(paymentIntentsCreate).not.toHaveBeenCalled();
+  });
+
+  it("still uses the analysis on a case with no negotiation", async () => {
+    // A legacy or manually handled case: the prediction is the only
+    // figure there is, and this route must not start refusing those.
+    ready({ ...CASE, negotiation_id: null }, NEGOTIATION);
+
+    const res = await POST(makeRequest({ type: "success_fee", caseId: "case-1" }));
+
+    // 20% of $257.12 = $51.42, less $5 = $46.42.
+    expect(await res.json()).toEqual({
+      clientSecret: "secret_1",
+      intentId: "pi_1",
+      amount: 46.42,
+    });
+    expect(getNegotiation).not.toHaveBeenCalled();
+  });
+
+  it("still charges nothing when no errors were found", async () => {
+    // The published promise, ahead of any of this.
+    serverMock.queueResult("cases", {
+      data: { ...CASE, errors_detected: 0, savings_found: null },
+      error: null,
+    });
+
+    const res = await POST(makeRequest({ type: "success_fee", caseId: "case-1" }));
+
+    expect(await res.json()).toEqual({ noFeeOwed: true });
+    expect(getNegotiation).not.toHaveBeenCalled();
   });
 });

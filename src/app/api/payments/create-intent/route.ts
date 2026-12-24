@@ -4,6 +4,10 @@ import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { stripe, COMMITMENT_FEE_CENTS, MIN_CHARGE_CENTS } from "@/lib/stripe";
 import { describeMissing, missingRequiredInformation } from "@/lib/requiredInformation";
+import { successFeeAmount, successFeeSaving } from "@/lib/successFee";
+import { getNegotiation } from "@/lib/automation-engine";
+import { isBackendConfigured } from "@/lib/aiStack";
+import type { AutomationNegotiation } from "@/types/automation-engine";
 
 type SupabaseClient = Awaited<ReturnType<typeof createClient>>;
 
@@ -102,7 +106,7 @@ async function handleSuccessFee(supabase: SupabaseClient, userId: string, caseId
 
   const { data: caseRow } = await supabase
     .from("cases")
-    .select("id, user_id, errors_detected, savings_found")
+    .select("id, user_id, errors_detected, savings_found, negotiation_id")
     .eq("id", caseId)
     .single();
   if (!caseRow || caseRow.user_id !== userId) {
@@ -117,6 +121,45 @@ async function handleSuccessFee(supabase: SupabaseClient, userId: string, caseId
 
   if (caseRow.savings_found == null) {
     return NextResponse.json({ error: "case not yet analyzed" }, { status: 409 });
+  }
+
+  // The fee is a share of the reduction the PROVIDER actually gave, not of
+  // the one the analysis predicted. Those are different numbers and only
+  // this route charges a card -- see @/lib/successFee for the measurement
+  // that settled it.
+  //
+  // `undefined` means there is no negotiation to ask, which is the only
+  // case where the predicted saving still stands. `null` means there is
+  // one and we could not read it, which is a refusal: falling back here
+  // would charge the old, higher figure precisely when we are least able
+  // to justify it.
+  let negotiation: AutomationNegotiation | null | undefined = undefined;
+  if (caseRow.negotiation_id) {
+    if (!isBackendConfigured("automation-engine")) {
+      negotiation = null;
+    } else {
+      try {
+        negotiation = await getNegotiation(caseRow.negotiation_id);
+      } catch (err) {
+        console.error("Could not read the negotiation to price case", caseId, err);
+        negotiation = null;
+      }
+    }
+  }
+
+  const basis = successFeeSaving({ savingsFound: caseRow.savings_found, negotiation });
+  if (basis.saving == null) {
+    if (basis.reason === "engine_unreachable") {
+      // Same principle as the unreadable percentage below: if the price
+      // cannot be established, charge nothing and say so.
+      return NextResponse.json(
+        { error: "We can't calculate your fee right now. Please try again shortly." },
+        { status: 503 },
+      );
+    }
+    // The provider has not reduced anything yet, so there is nothing to
+    // take a share of. Not an error -- there is simply no fee owed.
+    return NextResponse.json({ noFeeOwed: true });
   }
 
   const admin = createAdminClient();
@@ -144,7 +187,7 @@ async function handleSuccessFee(supabase: SupabaseClient, userId: string, caseId
     .eq("status", "paid")
     .maybeSingle();
 
-  const grossCents = Math.round(Number(caseRow.savings_found) * (Number(percentage) / 100) * 100);
+  const grossCents = Math.round(successFeeAmount(basis.saving, percentage) * 100);
   const alreadyPaidCents = Math.round(Number(commitmentPaid?.amount ?? 0) * 100);
   const netCents = grossCents - alreadyPaidCents;
 
