@@ -451,6 +451,7 @@ export const MESSAGES = {
     "case.availableAfterPayment": "Available from Completed Case once payment is complete",
     "pay.successFee": "Success fee",
     "pay.failed": "Payment failed. Please try again.",
+    "pay.feeChanged": "Your provider sent an updated bill, so your fee has changed. You have not been charged. Please check the new amount and enter your card again.",
     // --- documents / completed / support ---
     "docs.title": "My Documents",
     "docs.document": "Document",
@@ -1084,6 +1085,7 @@ export const MESSAGES = {
     "case.availableAfterPayment": "Disponible en Casos cerrados cuando se complete el pago",
     "pay.successFee": "Comisión por resultado",
     "pay.failed": "El pago falló. Inténtelo de nuevo.",
+    "pay.feeChanged": "Su proveedor envió una factura actualizada, por lo que nuestra comisión ha cambiado. No se le ha cobrado nada. Revise el nuevo importe e introduzca su tarjeta de nuevo.",
     // --- documents / completed / support ---
     "docs.title": "Mis documentos",
     "docs.document": "Documento",

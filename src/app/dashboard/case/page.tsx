@@ -526,9 +526,11 @@ export default function ActiveCasePage() {
   // today). Until then this reliably 409s and the "savings" view's mock
   // amounts stay exactly as they are — that content is Phase 2's, not
   // this step's, to make real.
-  async function handlePayWithCard() {
-    setPaymentError(null);
-    if (!selectedCaseId) return;
+  //
+  // Says whether the payment already on screen is still the right one, was
+  // replaced by a new one, or cannot be made at all (paid, or an error).
+  async function openSuccessFeePayment(): Promise<"unchanged" | "replaced" | "stopped"> {
+    if (!selectedCaseId) return "stopped";
 
     const res = await fetch("/api/payments/create-intent", {
       method: "POST",
@@ -543,17 +545,39 @@ export default function ActiveCasePage() {
           ? "This case hasn't finished being analyzed yet — payment isn't available until it has."
           : (body?.error ?? "Failed to start payment. Please try again."),
       );
-      return;
+      return "stopped";
     }
     if (body.noFeeOwed || body.alreadyPaid) {
       setCases((prev) => prev.map((c) => (c.id === selectedCaseId ? { ...c, status: "paid" } : c)));
       setView("paid");
-      return;
+      return "stopped";
     }
+    if (body.intentId === intentId && body.amount === chargeAmount) return "unchanged";
     setClientSecret(body.clientSecret);
     setIntentId(body.intentId);
     setChargeAmount(body.amount ?? null);
     setView("payment");
+    return "replaced";
+  }
+
+  async function handlePayWithCard() {
+    setPaymentError(null);
+    if ((await openSuccessFeePayment()) === "unchanged") setView("payment");
+  }
+
+  // The provider can send a different balance while this screen sits open.
+  // Asked again at the moment of paying, so the card is never charged for
+  // a fee that is no longer the fee.
+  async function confirmFeeUnchanged(): Promise<boolean> {
+    setPaymentError(null);
+    try {
+      const outcome = await openSuccessFeePayment();
+      if (outcome === "replaced") setPaymentError(t("pay.feeChanged"));
+      return outcome === "unchanged";
+    } catch {
+      setPaymentError(t("pay.failed"));
+      return false;
+    }
   }
 
   async function handlePaymentConfirmed() {
@@ -825,6 +849,7 @@ export default function ActiveCasePage() {
                 lineItems={[{ label: t("pay.successFee"), value: total }]}
                 total={total}
                 onSuccess={handlePaymentConfirmed}
+                beforeConfirm={confirmFeeUnchanged}
               />
               {confirmingPayment && (
                 <p className="mt-3 text-center text-sm text-gray-500">{t("case.confirmingPayment")}</p>

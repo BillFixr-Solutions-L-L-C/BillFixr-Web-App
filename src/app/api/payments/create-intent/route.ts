@@ -80,7 +80,7 @@ async function handleCommitmentFee(supabase: SupabaseClient, userId: string, bil
   // rows pointing at what should be the same charge.
   const { data: existing } = await admin
     .from("payment_records")
-    .select("processor_ref, status")
+    .select("id, processor_ref, status")
     .eq("bill_id", billId)
     .eq("type", "commitment_fee")
     .neq("status", "failed")
@@ -198,13 +198,20 @@ async function handleSuccessFee(supabase: SupabaseClient, userId: string, caseId
   const alreadyPaidCents = Math.round(Number(commitmentPaid?.amount ?? 0) * 100);
   const netCents = grossCents - alreadyPaidCents;
 
-  const { data: existing } = await admin
+  // Failed ones included. A declined card leaves the same PaymentIntent
+  // open for another try, so skipping its row meant writing a second row
+  // for it, and the webhook can only match an intent to one.
+  const { data: records, error: recordsError } = await admin
     .from("payment_records")
-    .select("processor_ref, status")
+    .select("id, processor_ref, status")
     .eq("case_id", caseId)
     .eq("type", "success_fee")
-    .neq("status", "failed")
-    .maybeSingle();
+    .order("created_at", { ascending: false });
+  if (recordsError) {
+    console.error("Could not read the success fee records for case", caseId, recordsError);
+    return tryAgainShortly();
+  }
+  const existing = records?.find((r) => r.status === "paid") ?? records?.[0] ?? null;
 
   // Net amount doesn't clear Stripe's own minimum charge — the commitment
   // fee already covers it. Mark it paid directly; nothing to actually
@@ -213,14 +220,23 @@ async function handleSuccessFee(supabase: SupabaseClient, userId: string, caseId
     if (existing?.status === "paid") {
       return NextResponse.json({ noFeeOwed: true });
     }
-    await admin.from("payment_records").insert({
-      user_id: userId,
-      case_id: caseId,
-      type: "success_fee",
-      amount: Math.max(netCents, 0) / 100,
-      status: "paid",
-      processor_ref: null,
-    });
+    // A payment opened when more was owed must not stay payable.
+    if (existing?.processor_ref) {
+      const retired = await retireIntent(existing.processor_ref);
+      if (retired === "paid") return NextResponse.json({ alreadyPaid: true });
+      if (retired === "busy") return tryAgainShortly();
+    }
+    const settled = { amount: Math.max(netCents, 0) / 100, status: "paid", processor_ref: null };
+    if (existing) {
+      await admin.from("payment_records").update(settled).eq("id", existing.id);
+    } else {
+      await admin.from("payment_records").insert({
+        user_id: userId,
+        case_id: caseId,
+        type: "success_fee",
+        ...settled,
+      });
+    }
     // No Stripe payment involved, so no webhook will fire to complete the
     // case — do it directly here instead, same end state either way.
     await admin.from("cases").update({ status: "paid" }).eq("id", caseId);
@@ -237,6 +253,36 @@ async function handleSuccessFee(supabase: SupabaseClient, userId: string, caseId
   });
 }
 
+function tryAgainShortly() {
+  return NextResponse.json(
+    { error: "We can't take your payment right now. Please try again shortly." },
+    { status: 503 },
+  );
+}
+
+/**
+ * Makes sure an earlier PaymentIntent can never be paid.
+ *
+ * Cancelled rather than repriced: another tab may still be showing the old
+ * figure, and changing the amount underneath it would charge the customer
+ * something their screen never said.
+ */
+async function retireIntent(intentId: string): Promise<"retired" | "paid" | "busy"> {
+  const intent = await stripe.paymentIntents.retrieve(intentId);
+  if (intent.status === "canceled") return "retired";
+  if (intent.status === "succeeded") return "paid";
+  if (intent.status === "processing" || intent.status === "requires_capture") return "busy";
+  try {
+    await stripe.paymentIntents.cancel(intentId);
+    return "retired";
+  } catch (err) {
+    // Most likely paid, or cancelled by another tab, in the moment since
+    // it was read. The next attempt will see which.
+    console.error("Could not cancel PaymentIntent", intentId, err);
+    return "busy";
+  }
+}
+
 async function createOrReuseIntent({
   admin,
   existing,
@@ -246,20 +292,31 @@ async function createOrReuseIntent({
   idempotencyKey,
 }: {
   admin: ReturnType<typeof createAdminClient>;
-  existing: { processor_ref: string | null; status: string } | null;
+  existing: { id: string; processor_ref: string | null; status: string } | null;
   amountCents: number;
   insertRow: { user_id: string; bill_id: string | null; case_id: string | null; type: string };
   metadata: Record<string, string>;
   idempotencyKey: string;
 }) {
+  if (existing?.status === "paid") {
+    return NextResponse.json({ alreadyPaid: true });
+  }
   if (existing?.processor_ref) {
-    if (existing.status === "paid") {
-      return NextResponse.json({ alreadyPaid: true });
-    }
     const intent = await stripe.paymentIntents.retrieve(existing.processor_ref);
-    if (intent.status !== "canceled" && intent.client_secret) {
+    if (intent.status !== "canceled" && intent.amount === amountCents && intent.client_secret) {
+      if (existing.status === "failed") {
+        // Another try after a declined card. Left as failed, the screen
+        // would report the new attempt as failed before it was confirmed.
+        await admin.from("payment_records").update({ status: "pending" }).eq("id", existing.id).eq("status", "failed");
+      }
       return NextResponse.json({ clientSecret: intent.client_secret, intentId: intent.id, amount: intent.amount / 100 });
     }
+    // What is owed has changed since this payment was opened: the provider
+    // sent a different balance. Charging the old amount is wrong whichever
+    // way it moved.
+    const retired = await retireIntent(existing.processor_ref);
+    if (retired === "paid") return NextResponse.json({ alreadyPaid: true });
+    if (retired === "busy") return tryAgainShortly();
   }
 
   const intent: Stripe.PaymentIntent = await stripe.paymentIntents.create(
@@ -269,15 +326,21 @@ async function createOrReuseIntent({
       metadata,
       automatic_payment_methods: { enabled: true },
     },
-    { idempotencyKey },
+    // Stripe answers a repeated key with the first response, which here is
+    // the cancelled intent, and rejects it outright for a new amount. So a
+    // replacement is keyed by what it replaces.
+    {
+      idempotencyKey: existing?.processor_ref
+        ? `${idempotencyKey}:after:${existing.processor_ref}:${amountCents}`
+        : idempotencyKey,
+    },
   );
 
-  const { error } = await admin.from("payment_records").insert({
-    ...insertRow,
-    amount: amountCents / 100,
-    status: "pending",
-    processor_ref: intent.id,
-  });
+  const payment = { amount: amountCents / 100, status: "pending", processor_ref: intent.id };
+  // The replaced payment's row is moved to the new one, so a fee has one row.
+  const { error } = existing
+    ? await admin.from("payment_records").update(payment).eq("id", existing.id)
+    : await admin.from("payment_records").insert({ ...insertRow, ...payment });
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
