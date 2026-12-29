@@ -597,9 +597,9 @@ export async function confirmCompletionPayment(
 // GET /api/negotiations/{id}/messages/{messageId}/attachments/{index} — a file
 // the provider attached to one of their replies.
 //
-// Not the corrected bill: a message that IS the revised bill stores no
-// attachment, precisely so this route cannot reach the document the
-// completion fee buys. See the engine's own note on that endpoint.
+// The engine answers 402 for a bill it is withholding: one that may carry
+// a reduction nobody has priced. A corrected bill that has been priced
+// stores no attachment here at all.
 //
 // The engine scopes the lookup by negotiation as well as message, so a
 // message id from another case does not resolve here even though the
@@ -612,6 +612,35 @@ export async function fetchReplyAttachment(
   return automationEngineFetch(
     `/api/negotiations/${encodeURIComponent(negotiationId)}/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(String(index))}`,
   );
+}
+
+// The same file without the fee gate, for the team that has to price a withheld bill. Never call this
+// from a customer route.
+export async function fetchReplyAttachmentForStaff(
+  negotiationId: string,
+  messageId: string,
+  index: number,
+): Promise<Response> {
+  return automationEngineFetch(
+    `/api/negotiations/${encodeURIComponent(negotiationId)}/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(String(index))}/staff`,
+  );
+}
+
+export type HeldBillResult = {
+  // priced: it is the corrected bill now and a fee is due. released: it saves nothing, so it is free.
+  // held: it was read again and still could not be priced.
+  outcome: "priced" | "released" | "held";
+  negotiation: AutomationNegotiation;
+};
+
+// Prices a bill the engine is withholding. With a balance, that figure governs; without one the engine
+// reads the bill again. Answers 409 when nothing is being held.
+export async function priceHeldBill(negotiationId: string, balance: number | null): Promise<HeldBillResult> {
+  const response = await automationEngineFetch(
+    `/api/negotiations/${encodeURIComponent(negotiationId)}/held-bill/price`,
+    jsonRequest("POST", { balance }),
+  );
+  return readJson<HeldBillResult>(response, "price held bill");
 }
 
 // Returns the engine's response as is so a route handler can stream the PDF to the client. The engine

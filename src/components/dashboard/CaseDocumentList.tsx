@@ -55,7 +55,11 @@ export default function CaseDocumentList({
                     read as "✓ Received" beside two dead buttons, which
                     looks like a broken document rather than the one thing
                     on the case the customer has not paid for yet. */}
-                {doc.locked && <span className="text-gray-400">{t("case.unlocksWithFee")}</span>}
+                {doc.locked && (
+                  <span className="text-gray-400">
+                    {t(doc.awaitingPrice ? "case.confirmingAmount" : "case.unlocksWithFee")}
+                  </span>
+                )}
               </p>
             </div>
             <p className="w-32 shrink-0 text-sm text-gray-500">{formatDate(doc.date)}</p>

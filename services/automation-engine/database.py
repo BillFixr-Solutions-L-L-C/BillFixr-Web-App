@@ -411,6 +411,31 @@ def init_db():
     # came on.
     _add_column(cursor, "negotiation_messages", "attachments_json", "TEXT")
 
+    # Whether those files are withheld until the completion fee is paid.
+    #
+    # Set on a bill whose reduction we could not work out by ourselves.
+    # Such a bill used to be left free to open, so a customer could read
+    # the corrected bill without paying for it whenever our reading of it
+    # failed (reported 2026-12-29).
+    #
+    # Three states, and the null matters: null is a message recorded
+    # before this column existed, 1 is withheld, 0 is a decision that the
+    # file is free. The update below only ever touches nulls, so a bill a
+    # person has released stays released across restarts.
+    _add_column(cursor, "negotiation_messages", "attachments_locked", "INTEGER")
+    cursor.execute(
+        "UPDATE negotiation_messages SET attachments_locked = 1 "
+        "WHERE attachments_locked IS NULL AND direction = ? AND attachments_json LIKE ? "
+        "AND analysis_json LIKE ? AND analysis_json NOT LIKE ? AND analysis_json NOT LIKE ?",
+        (
+            "INBOUND",
+            "%content_b64%",
+            '%"category": "ITEMIZED_BILL_PROVIDED"%',
+            '%"reason": "no_reduction"%',
+            '%"reason": "higher"%',
+        ),
+    )
+
     # Resolving a dead reply.
     #
     # Without these the count in /api/health can only ever go up. Two QA
@@ -508,7 +533,72 @@ class NegotiationRepository:
         return None
 
     @staticmethod
-    def backfill_message_attachments(message_id: str, attachments: List[Dict[str, Any]]) -> int:
+    def attachments_withheld(locked: Any, completion_paid: Any, status: Optional[str]) -> bool:
+        """Is this message's file being held for the completion fee?
+
+        A closed negotiation has no fee left to pay, so nothing on it is
+        held: a lock nobody can ever open is not a paywall.
+        """
+        return bool(locked) and not completion_paid and not str(status or "").startswith("CLOSED")
+
+    @staticmethod
+    def get_held_bill(negotiation_id: str) -> Optional[Dict[str, Any]]:
+        """The newest withheld bill on this negotiation, files and all, or None."""
+        conn = get_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT id, content_markdown, attachments_json FROM negotiation_messages "
+            "WHERE negotiation_id = ? AND attachments_locked = 1 AND attachments_json IS NOT NULL "
+            "ORDER BY created_at DESC",
+            (negotiation_id,),
+        )
+        row = cursor.fetchone()
+        conn.close()
+        if not row:
+            return None
+        return {
+            "message_id": row["id"],
+            "body": row["content_markdown"] or "",
+            "documents": [
+                {
+                    "filename": a.get("filename") or "attachment",
+                    "media_type": a.get("media_type") or "application/octet-stream",
+                    "content": base64.b64decode(a.get("content_b64") or ""),
+                }
+                for a in json.loads(row["attachments_json"] or "[]")
+            ],
+        }
+
+    @staticmethod
+    def release_held_bills(negotiation_id: str) -> None:
+        """Makes every withheld file on this negotiation free to open."""
+        conn = get_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            "UPDATE negotiation_messages SET attachments_locked = 0 "
+            "WHERE negotiation_id = ? AND attachments_locked = 1",
+            (negotiation_id,),
+        )
+        conn.commit()
+        conn.close()
+
+    @staticmethod
+    def move_bill_off_message(message_id: str, placeholder: str) -> None:
+        """Removes a bill from its message once the negotiation holds it."""
+        conn = get_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            "UPDATE negotiation_messages SET attachments_json = NULL, attachments_locked = 0, "
+            "content_markdown = ? WHERE id = ?",
+            (placeholder, message_id),
+        )
+        conn.commit()
+        conn.close()
+
+    @staticmethod
+    def backfill_message_attachments(
+        message_id: str, attachments: List[Dict[str, Any]], locked: bool = False
+    ) -> int:
         """Attach files to a reply that was recorded before they were kept.
 
         The poller re-reads the latest messages in the mailbox on every
@@ -555,9 +645,9 @@ class NegotiationRepository:
         # set would let the second one overwrite the first one's files
         # between the two statements.
         cursor.execute(
-            "UPDATE negotiation_messages SET attachments_json = ? "
+            "UPDATE negotiation_messages SET attachments_json = ?, attachments_locked = ? "
             "WHERE id = ? AND (attachments_json IS NULL OR attachments_json = '' OR attachments_json = '[]')",
-            (json.dumps(payload), message_id),
+            (json.dumps(payload), 1 if locked else 0, message_id),
         )
         changed = cursor.rowcount
         conn.commit()
@@ -579,7 +669,8 @@ class NegotiationRepository:
         conn = get_connection()
         cursor = conn.cursor()
         cursor.execute(
-            "SELECT m.attachments_json FROM negotiation_messages m "
+            "SELECT m.attachments_json, m.attachments_locked, n.completion_paid, n.status "
+            "FROM negotiation_messages m "
             "JOIN negotiations n ON n.id = m.negotiation_id "
             "WHERE m.id = ? AND (n.id = ? OR n.tracking_code = ?)",
             (message_id, negotiation_id, negotiation_id),
@@ -596,6 +687,9 @@ class NegotiationRepository:
             "filename": found.get("filename") or "attachment",
             "media_type": found.get("media_type") or "application/octet-stream",
             "content": base64.b64decode(found.get("content_b64") or ""),
+            "withheld": NegotiationRepository.attachments_withheld(
+                row["attachments_locked"], row["completion_paid"], row["status"]
+            ),
         }
 
     @staticmethod
@@ -753,6 +847,9 @@ class NegotiationRepository:
                 {"index": i, "filename": a.get("filename"), "media_type": a.get("media_type"), "size": a.get("size")}
                 for i, a in enumerate(stored_attachments)
             ]
+            m["attachments_locked"] = bool(stored_attachments) and NegotiationRepository.attachments_withheld(
+                m.get("attachments_locked"), neg.get("completion_paid"), neg.get("status")
+            )
             messages.append(m)
 
         neg["messages"] = messages
@@ -860,6 +957,7 @@ class NegotiationRepository:
         in_reply_to_header: Optional[str] = None,
         references_header: Optional[str] = None,
         attachments: Optional[List[Dict[str, Any]]] = None,
+        attachments_locked: bool = False,
     ) -> Dict[str, Any]:
         conn = get_connection()
         cursor = conn.cursor()
@@ -886,8 +984,9 @@ class NegotiationRepository:
         INSERT INTO negotiation_messages (
             id, negotiation_id, direction, sender, recipient, subject,
             content_markdown, analysis_json, proposed_action_json, status, created_at,
-            message_id_header, in_reply_to_header, references_header, attachments_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            message_id_header, in_reply_to_header, references_header, attachments_json,
+            attachments_locked
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             msg_id, negotiation_id, direction, sender, recipient, subject,
             content_markdown,
@@ -896,6 +995,7 @@ class NegotiationRepository:
             status, now,
             message_id_header, in_reply_to_header, references_header,
             attachments_json,
+            1 if attachments_locked else 0,
         ))
 
         # Update last_message_id on negotiation if provided

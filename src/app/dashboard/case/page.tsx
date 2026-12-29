@@ -490,8 +490,10 @@ export default function ActiveCasePage() {
   // is nothing left to patch here.
   const rowsToShow = docRows;
 
-  // Figma labels this "ADJUSTED BILL"; the stored type is new_bill.
-  const adjustedBillDoc = docRows.find((d) => d.label === "New Bill" && d.available) ?? null;
+  // Figma labels this "ADJUSTED BILL"; the stored type is new_bill. A bill
+  // still waiting for its amount is not one yet: it leads to a payment that
+  // cannot be taken.
+  const adjustedBillDoc = docRows.find((d) => d.label === "New Bill" && d.available && !d.awaitingPrice) ?? null;
 
   // The corrected bill arrives two ways: uploaded by staff as a case
   // document, or sent to the engine by the provider. Only the first used
@@ -500,6 +502,8 @@ export default function ActiveCasePage() {
   // a download.
   const correctedBillReady = Boolean(negotiation?.revised_bill_available);
   const correctedBillPaid = Boolean(negotiation?.completion_paid);
+  // The same question the document list asks before it links a bill.
+  const casePaid = correctedBillPaid || (selectedCase ? nothingIsOwed(selectedCase.status) : false);
 
   // The only way back to the case list from any non-list view — none of
   // them had one before, including mid-payment, so a user who clicked
@@ -999,20 +1003,29 @@ export default function ActiveCasePage() {
                           <span className="text-sm text-gray-800">
                             📎 {file.filename || `#${file.index + 1}`}
                           </span>
-                          <a
-                            href={href}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="text-xs font-semibold text-primary-600 hover:underline"
-                          >
-                            {t("case.viewAttachment")}
-                          </a>
-                          <a
-                            href={`${href}?download=1`}
-                            className="text-xs font-semibold text-primary-600 hover:underline"
-                          >
-                            {t("case.downloadAttachment")}
-                          </a>
+                          {/* Named but not linked while it is withheld:
+                              this card was the second way to open a bill
+                              nobody had paid for (2026-12-29). */}
+                          {reply.attachments_locked && !casePaid ? (
+                            <span className="text-xs text-gray-500">🔒 {t("case.confirmingAmount")}</span>
+                          ) : (
+                            <>
+                              <a
+                                href={href}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-xs font-semibold text-primary-600 hover:underline"
+                              >
+                                {t("case.viewAttachment")}
+                              </a>
+                              <a
+                                href={`${href}?download=1`}
+                                className="text-xs font-semibold text-primary-600 hover:underline"
+                              >
+                                {t("case.downloadAttachment")}
+                              </a>
+                            </>
+                          )}
                         </li>
                       );
                     })}
@@ -1063,6 +1076,11 @@ export default function ActiveCasePage() {
                       ? ` · ${new Date(doc.date).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}`
                       : ""}
                   </p>
+                  {doc.locked && (
+                    <p className="text-xs text-gray-500">
+                      🔒 {t(doc.awaitingPrice ? "case.confirmingAmount" : "case.unlocksWithFee")}
+                    </p>
+                  )}
                   {doc.id === "appeal-letter" && letterTracking.sent && (
                     <p
                       // Delivery is a fact and a failure is actionable, so

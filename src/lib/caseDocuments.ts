@@ -67,6 +67,13 @@ export type CaseDocumentRow = {
    * why.
    */
   locked?: boolean;
+  /**
+   * Locked, and there is no fee to pay yet either: the provider's bill is
+   * here but nobody has established what it saves. Saying "unlocks once
+   * the fee is paid" would point the customer at a payment that does not
+   * exist.
+   */
+  awaitingPrice?: boolean;
 };
 
 /**
@@ -316,12 +323,18 @@ export async function buildCaseDocumentRows(
       // in: we demand the itemised statement in the dispute letter, and
       // only ask for a reissued bill once a reduction is agreed.
       //
-      // Never `locked`. The fee buys the reduction, and this document is
-      // not it -- see `providerBills`. Withholding the statement we asked
+      // A plain itemised statement is never locked. The fee buys the
+      // reduction, and this document is not it -- see `providerBills`. Withholding the statement we asked
       // for on the customer's behalf until they paid a share of a saving
       // nobody has made yet would be the 2026-12-21 fault over again,
       // charging for a document that does not represent what was sold.
-      for (const bill of source.providerBills ?? []) {
+      //
+      // A bill the engine is withholding is the exception, and is not
+      // listed here for anyone who has yet to pay: it is the New Bill,
+      // below. A paid customer and the team see its pages like any other.
+      const bills = source.providerBills ?? [];
+      const withheld = feePaid ? [] : bills.filter((b) => b.locked);
+      for (const bill of bills.filter((b) => !withheld.includes(b))) {
         const url = source.providerBillUrl?.(bill.messageId, bill.index) ?? null;
         rows.push({
           id: `provider-bill-${bill.messageId}-${bill.index}`,
@@ -339,6 +352,23 @@ export async function buildCaseDocumentRows(
       }
 
       const revised = source.revisedBill;
+      if (!revised && withheld.length > 0) {
+        // It has arrived, which is the question this row answers. One row
+        // for all its pages, and no links: the engine would refuse them.
+        rows.push({
+          id: "withheld-bill",
+          label: CASE_DOCUMENT_LABELS.new_bill,
+          status: "Received",
+          date: withheld[withheld.length - 1]!.receivedAt,
+          sizeLabel: null,
+          previewUrl: null,
+          downloadUrl: null,
+          available: true,
+          locked: true,
+          awaitingPrice: true,
+        });
+        if (!source.stored.some((d) => d.type === type)) continue;
+      }
       if (revised) {
         // Linked once the fee has been paid. NOT also gated on
         // `hasPdf`: a provider who sends the corrected statement in the

@@ -4,12 +4,16 @@ import { createSupabaseMock } from "@/test/supabaseMock";
 const serverMock = createSupabaseMock();
 const fetchReplyAttachment = vi.fn();
 const isBackendConfigured = vi.fn();
+const repairCompletionUnlock = vi.fn();
 
 vi.mock("@/lib/supabase/server", () => ({ createClient: vi.fn(async () => serverMock.client) }));
 vi.mock("@/lib/automation-engine", () => ({
   fetchReplyAttachment: (...a: unknown[]) => fetchReplyAttachment(...a),
 }));
 vi.mock("@/lib/aiStack", () => ({ isBackendConfigured: (...a: unknown[]) => isBackendConfigured(...a) }));
+vi.mock("@/lib/completionUnlock", () => ({
+  repairCompletionUnlock: (...a: unknown[]) => repairCompletionUnlock(...a),
+}));
 
 const { GET } = await import("./route");
 
@@ -235,5 +239,29 @@ describe("GET /api/dashboard/cases/[id]/replies/[messageId]/attachments/[index]"
     expect(res.headers.get("Content-Disposition")).toBe(
       'inline; filename="provider-attachment-1.pdf"',
     );
+  });
+
+  it("passes on the engine's refusal of a bill that is not paid for", async () => {
+    ready();
+    repairCompletionUnlock.mockResolvedValue(false);
+    fetchReplyAttachment.mockResolvedValue(new Response("{}", { status: 402 }));
+
+    const res = await GET(request(), { params: params() });
+
+    expect(res.status).toBe(402);
+    expect(fetchReplyAttachment).toHaveBeenCalledOnce();
+  });
+
+  it("opens it for a customer whose payment the engine never heard about", async () => {
+    ready();
+    repairCompletionUnlock.mockResolvedValue(true);
+    fetchReplyAttachment
+      .mockResolvedValueOnce(new Response("{}", { status: 402 }))
+      .mockResolvedValueOnce(new Response("JPG", { status: 200, headers: { "Content-Type": "image/jpeg" } }));
+
+    const res = await GET(request(), { params: params() });
+
+    expect(res.status).toBe(200);
+    expect(repairCompletionUnlock).toHaveBeenCalledWith("case-1", "neg-1");
   });
 });
