@@ -40,6 +40,7 @@ export default function BillingSettingsCard({
       <h2 className="mb-1 text-lg font-semibold text-gray-900">Billing Settings</h2>
       <p className="mb-4 text-sm text-gray-500">
         Success fee — the percentage of a customer&apos;s savings charged once a case is resolved with errors found.
+        A change applies to negotiations started after it. Cases already under way keep the percentage they started with.
       </p>
       <div className="flex items-center gap-3">
         <div className="relative">

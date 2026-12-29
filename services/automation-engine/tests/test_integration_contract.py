@@ -37,6 +37,19 @@ def test_fees_endpoint_reports_the_defaults():
     assert fees["completion_fee_rate"] == 0.20
 
 
+def test_a_case_started_without_a_rate_reports_the_one_it_will_be_quoted_at():
+    # The web app charges the rate it reads here, so an unset one would
+    # leave it to use whatever the admin setting says by then.
+    from database import NegotiationRepository
+
+    neg_id = _start(commitment_paid=True).json()["id"]
+    assert client.get(f"/api/negotiations/{neg_id}").json()["completion_fee_rate"] == 0.20
+
+    # A row from before the rate was recorded.
+    NegotiationRepository.update_fields(neg_id, completion_fee_rate=None)
+    assert client.get(f"/api/negotiations/{neg_id}").json()["completion_fee_rate"] == 0.20
+
+
 def test_case_fee_rate_and_payment_references_are_kept():
     started = _start(commitment_paid=True, commitment_payment_ref="pi_commit_1", completion_fee_rate=0.30).json()
     assert started["commitment_payment_ref"] == "pi_commit_1"

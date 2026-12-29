@@ -283,6 +283,16 @@ describe("POST /api/payments/create-intent — success_fee on a negotiated case"
     );
   });
 
+  it("charges the percentage the case started with after the setting has changed", async () => {
+    // The setting is 20 now; this case was started, and quoted, at 10%.
+    ready(CASE, { ...NEGOTIATION, completion_fee_rate: 0.1 });
+
+    const res = await POST(makeRequest({ type: "success_fee", caseId: "case-1" }));
+
+    // 10% of $128.53 = $12.85, less $5.
+    expect((await res.json()).amount).toBe(7.85);
+  });
+
   it("does not charge a share of the predicted saving", async () => {
     // What this route did until 2026-12-24: 20% of $257.12 = $51.42,
     // less $5 = $46.42, whatever the provider had actually done.

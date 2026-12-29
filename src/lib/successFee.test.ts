@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { providerReduction, successFeeAmount, successFeeSaving } from "./successFee";
+import { providerReduction, successFeeAmount, successFeePercentage, successFeeSaving } from "./successFee";
 
 // The fee is a share of the reduction, and these tests are about WHICH
 // reduction. The web charged on `cases.savings_found` -- what the analysis
@@ -119,6 +119,25 @@ describe("successFeeSaving", () => {
     expect(successFeeSaving({ savingsFound: 100, negotiation: null }).reason).toBe(
       "engine_unreachable",
     );
+  });
+});
+
+describe("successFeePercentage", () => {
+  it("is the rate the negotiation started with, not the current setting", () => {
+    expect(successFeePercentage({ completion_fee_rate: 0.2 }, 30)).toBe(20);
+    expect(successFeePercentage({ completion_fee_rate: 0.275 }, 30)).toBe(27.5);
+    expect(successFeePercentage({ completion_fee_rate: 0 }, 30)).toBe(0);
+  });
+
+  it("is the current setting only where the case has no rate of its own", () => {
+    expect(successFeePercentage(undefined, 30)).toBe(30);
+    expect(successFeePercentage({ completion_fee_rate: null }, 30)).toBe(30);
+  });
+
+  it("is unknown when the negotiation could not be read or its rate is nonsense", () => {
+    expect(successFeePercentage(null, 30)).toBeNull();
+    expect(successFeePercentage({ completion_fee_rate: 20 }, 30)).toBeNull();
+    expect(successFeePercentage({ completion_fee_rate: Number.NaN }, 30)).toBeNull();
   });
 });
 

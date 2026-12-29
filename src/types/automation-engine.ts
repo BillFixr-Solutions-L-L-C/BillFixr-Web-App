@@ -294,6 +294,9 @@ export type AutomationNegotiation = {
   commitment_paid: boolean;
   settled_amount: number | null;
   completion_fee: number | null;
+  /** The success fee as a fraction (0.2 is 20%), fixed when this
+   *  negotiation started. See successFeePercentage(). */
+  completion_fee_rate?: number | null;
   completion_paid: boolean;
   /** The figure autopilot was about to accept when the review hold stopped
    *  it. Null unless the status is HELD_FOR_REVIEW. Without it a held case
