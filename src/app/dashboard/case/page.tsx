@@ -20,7 +20,7 @@ import {
   providerBills as engineProviderBills,
   providerReplies as engineProviderReplies,
 } from "@/lib/negotiationDocuments";
-import { successFeeAmount, successFeeSaving } from "@/lib/successFee";
+import { successFeeAmount, successFeePercentage, successFeeSaving } from "@/lib/successFee";
 import type { AutomationNegotiation } from "@/types/automation-engine";
 import { useT } from "@/lib/i18n/client";
 import { DEFAULT_LANGUAGE, customerLanguage, type Language } from "@/lib/language";
@@ -93,7 +93,7 @@ export default function ActiveCasePage() {
   const [chargeAmount, setChargeAmount] = useState<number | null>(null);
   const [paymentError, setPaymentError] = useState<string | null>(null);
   const [confirmingPayment, setConfirmingPayment] = useState(false);
-  const [successFeePercentage, setSuccessFeePercentage] = useState<number | null>(null);
+  const [currentFeePercentage, setCurrentFeePercentage] = useState<number | null>(null);
   // The language we WRITE to this customer in, from their profile. Not
   // the display language: someone who flips the site to English to read
   // a page still gets the account of their provider's reply in the
@@ -144,7 +144,7 @@ export default function ActiveCasePage() {
       if (loaded) {
         setCases(loaded.rows);
         setWriteLanguage(loaded.language);
-        if (loaded.successFee != null) setSuccessFeePercentage(loaded.successFee);
+        if (loaded.successFee != null) setCurrentFeePercentage(loaded.successFee);
       }
       setLoading(false);
 
@@ -181,14 +181,6 @@ export default function ActiveCasePage() {
     };
   }, [fetchCases]);
 
-  // Formats the same way admins enter it (e.g. "30" or "27.5"), never a
-  // trailing ".00" for the common whole-number case.
-  const successFeeLabel =
-    successFeePercentage == null
-      ? null
-      : Number.isInteger(successFeePercentage)
-        ? String(successFeePercentage)
-        : successFeePercentage.toFixed(2);
 
 
   const selectedCase = cases.find((c) => c.id === selectedCaseId) ?? null;
@@ -239,14 +231,22 @@ export default function ActiveCasePage() {
   // `undefined` while the negotiation is still loading would read as "no
   // negotiation to ask" and briefly show the predicted figure, so the
   // engine's answer is only used once it has arrived.
+  const feeNegotiation = selectedCase?.negotiation_id ? (negotiation ?? null) : undefined;
   const savingsBasis = successFeeSaving({
     savingsFound: selectedCase?.savings_found,
-    negotiation: selectedCase?.negotiation_id ? (negotiation ?? null) : undefined,
+    negotiation: feeNegotiation,
   });
+  // This case's own percentage, which an admin changing the setting does
+  // not move. Null, and so not shown, until the negotiation has loaded.
+  const feePercentage = successFeePercentage(feeNegotiation, currentFeePercentage);
+  // Formats the same way admins enter it (e.g. "30" or "27.5"), never a
+  // trailing ".00" for the common whole-number case.
+  const successFeeLabel =
+    feePercentage == null ? null : Number.isInteger(feePercentage) ? String(feePercentage) : feePercentage.toFixed(2);
   const savingsFound = savingsBasis.saving;
   const successFeeAmountValue =
-    savingsFound != null && successFeePercentage != null
-      ? successFeeAmount(savingsFound, successFeePercentage)
+    savingsFound != null && feePercentage != null
+      ? successFeeAmount(savingsFound, feePercentage)
       : null;
   // Why there is no negotiation on screen, which is not the same question
   // as whether there is one. "none" means this case has not started one, or

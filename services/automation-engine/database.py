@@ -32,6 +32,8 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
+from engine.payments import COMPLETION_FEE_RATE
+
 DATABASE_URL = os.getenv("ENGINE_DATABASE_URL", "").strip()
 POSTGRES = bool(DATABASE_URL)
 # Postgres only. The engine's tables do NOT belong in `public`: Supabase
@@ -823,6 +825,10 @@ class NegotiationRepository:
             return None
 
         neg = dict(row)
+        # Rows from before the rate was recorded are quoted at the default,
+        # so say so: the web app charges the rate it reads here.
+        if neg.get("completion_fee_rate") is None:
+            neg["completion_fee_rate"] = COMPLETION_FEE_RATE
         if neg.get("audit_summary_json"):
             neg["audit_summary"] = json.loads(neg["audit_summary_json"])
         if neg.get("payment_instructions_json"):

@@ -154,7 +154,9 @@ async function openComparison(user: ReturnType<typeof userEvent.setup>) {
     error: null,
   });
   await user.click(await screen.findByText("bill.pdf"));
-  await user.click(await screen.findByRole("button", { name: "Check and Proceed" }));
+  // Once the bill is in, the notice above the list has this button too.
+  const proceed = await screen.findAllByRole("button", { name: "Check and Proceed" });
+  await user.click(proceed[proceed.length - 1]);
   await screen.findByText("Over Billed");
 }
 
@@ -181,6 +183,45 @@ describe("ActiveCasePage success fee", () => {
     // not come back is the fee being stated as a share of it.
     expect(screen.queryByText(/% of the adjusted bill/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/\$100/)).not.toBeInTheDocument();
+  });
+
+  it("shows the percentage the case started with after the setting has changed", async () => {
+    mock.reset();
+    mock.getUser.mockResolvedValue({ data: { user: { id: "user-1" } } });
+    mock.queueResult("cases", {
+      data: [{ ...CASE_ROW, savings_found: 1500, adjusted_total: 500, negotiation_id: "neg-1" }],
+      error: null,
+    });
+    mock.queueResult("app_settings", { data: { success_fee_percentage: 30 }, error: null });
+    const realFetch = global.fetch;
+    global.fetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            id: "neg-1",
+            status: "AWAITING_COMPLETION_FEE",
+            total_billed: 2000,
+            original_balance_due: 2000,
+            settled_amount: 500,
+            completion_fee_rate: 0.2,
+            updated_at: "2026-11-13T20:46:47Z",
+            revised_bill_available: true,
+            messages: [],
+          }),
+          { status: 200 },
+        ),
+    ) as typeof fetch;
+
+    try {
+      const user = userEvent.setup();
+      render(<ActiveCasePage />);
+      await openComparison(user);
+
+      expect(await screen.findByText(/Our fee is 20% of the \$1,500\.00 we saved you/)).toBeInTheDocument();
+      expect(screen.getByText("$300.00")).toBeInTheDocument();
+    } finally {
+      global.fetch = realFetch;
+    }
   });
 
   it("states the basis when the saving is not known yet", async () => {

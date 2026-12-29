@@ -102,7 +102,29 @@ export function successFeeSaving(input: {
   return { saving: reduction, basis: "provider" };
 }
 
-/** The fee itself, from a saving and the configured percentage. */
+/**
+ * The percentage this case is charged, or null if it cannot be established.
+ *
+ * A negotiation keeps the percentage it started with. The admin setting
+ * applies to new ones only: reading it here for a case already under way
+ * would charge a different share than the engine quoted the customer.
+ *
+ * `negotiation` is `undefined` or `null` with the same meanings as in
+ * successFeeSaving: none to ask, and one we could not read.
+ */
+export function successFeePercentage(
+  negotiation: Pick<AutomationNegotiation, "completion_fee_rate"> | null | undefined,
+  currentPercentage: number | null,
+): number | null {
+  if (negotiation === null) return null;
+  const rate = negotiation?.completion_fee_rate;
+  if (rate == null) return currentPercentage;
+  if (!Number.isFinite(rate) || rate < 0 || rate > 1) return null;
+  // 0.275 * 100 is 27.500000000000004 in binary floating point.
+  return Math.round(rate * 1e6) / 1e4;
+}
+
+/** The fee itself, from a saving and the case's percentage. */
 export function successFeeAmount(saving: number, percentage: number): number {
   // Rounded to the cent here rather than at the point of charging, so the
   // figure shown to the customer is the figure charged.

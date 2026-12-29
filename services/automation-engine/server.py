@@ -692,7 +692,11 @@ async def start_negotiation(payload: StartNegotiationRequest):
             record["id"],
             commitment_paid=1,
             commitment_payment_ref=payload.commitment_payment_ref,
-            completion_fee_rate=payload.completion_fee_rate,
+            # Fixed here for the life of the case, default included, so that
+            # changing either setting later cannot reprice it.
+            completion_fee_rate=(
+                COMPLETION_FEE_RATE if payload.completion_fee_rate is None else payload.completion_fee_rate
+            ),
             # Recorded, not inferred later: whether the stored text is a
             # document the patient signed decides every later letter that
             # could enclose it.

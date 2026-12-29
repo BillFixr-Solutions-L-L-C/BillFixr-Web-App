@@ -4,7 +4,7 @@ import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { stripe, COMMITMENT_FEE_CENTS, MIN_CHARGE_CENTS } from "@/lib/stripe";
 import { describeMissing, missingRequiredInformation } from "@/lib/requiredInformation";
-import { successFeeAmount, successFeeSaving } from "@/lib/successFee";
+import { successFeeAmount, successFeePercentage, successFeeSaving } from "@/lib/successFee";
 import { getNegotiation } from "@/lib/automation-engine";
 import { isBackendConfigured } from "@/lib/aiStack";
 import type { AutomationNegotiation } from "@/types/automation-engine";
@@ -169,10 +169,17 @@ async function handleSuccessFee(supabase: SupabaseClient, userId: string, caseId
   // empty would have charged half again over the published price without
   // anything looking wrong. A price is not something to guess at: if the
   // configured fee can't be read, charge nothing and say so.
-  const { data: settings } = await admin.from("app_settings").select("success_fee_percentage").eq("id", 1).single();
-  const percentage = Number(settings?.success_fee_percentage);
-  if (!Number.isFinite(percentage) || percentage <= 0) {
-    console.error("Refusing to charge a success fee: success_fee_percentage is unreadable", settings);
+  //
+  // The setting is only for a case with no percentage of its own. One
+  // with a negotiation is charged at the rate it started with.
+  let percentage = successFeePercentage(negotiation, null);
+  if (percentage == null) {
+    const { data: settings } = await admin.from("app_settings").select("success_fee_percentage").eq("id", 1).single();
+    const current = Number(settings?.success_fee_percentage);
+    percentage = Number.isFinite(current) && current > 0 ? current : null;
+  }
+  if (percentage == null) {
+    console.error("Refusing to charge a success fee: no readable percentage for case", caseId);
     return NextResponse.json(
       { error: "We can't calculate your fee right now. Please try again shortly." },
       { status: 503 },
