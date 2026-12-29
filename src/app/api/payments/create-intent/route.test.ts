@@ -5,6 +5,7 @@ const serverMock = createSupabaseMock();
 const adminMock = createSupabaseMock();
 const paymentIntentsCreate = vi.fn();
 const paymentIntentsRetrieve = vi.fn();
+const paymentIntentsCancel = vi.fn();
 
 vi.mock("@/lib/supabase/server", () => ({
   createClient: vi.fn(async () => serverMock.client),
@@ -17,6 +18,7 @@ vi.mock("@/lib/stripe", () => ({
     paymentIntents: {
       create: (...args: unknown[]) => paymentIntentsCreate(...args),
       retrieve: (...args: unknown[]) => paymentIntentsRetrieve(...args),
+      cancel: (...args: unknown[]) => paymentIntentsCancel(...args),
     },
   },
   COMMITMENT_FEE_CENTS: 500,
@@ -379,5 +381,100 @@ describe("POST /api/payments/create-intent — success_fee on a negotiated case"
 
     expect(await res.json()).toEqual({ noFeeOwed: true });
     expect(getNegotiation).not.toHaveBeenCalled();
+  });
+});
+
+// A customer opens the payment screen and leaves; the provider then sends a
+// different balance. The payment opened at the old fee used to be handed
+// back unchanged, and charged.
+describe("POST /api/payments/create-intent — an unpaid success fee that has changed", () => {
+  const CASE = { id: "case-1", user_id: USER.id, errors_detected: 4, savings_found: 257.12, negotiation_id: "neg-1" };
+
+  // 20% of $128.53 less $5 is $20.71: what is owed now.
+  function reopened(record: Record<string, unknown>, intent: Record<string, unknown>, settled = 300) {
+    adminMock.reset();
+    serverMock.reset();
+    serverMock.queueResult("cases", { data: CASE, error: null });
+    getNegotiation.mockResolvedValue({
+      settled_amount: settled,
+      original_balance_due: 428.53,
+      total_billed: 500,
+      completion_fee_rate: 0.2,
+    });
+    adminMock.queueResult("payment_records", { data: { amount: 5 }, error: null }); // commitment fee
+    adminMock.queueResult("payment_records", {
+      data: [{ id: "rec-1", processor_ref: "pi_old", status: "pending", ...record }],
+      error: null,
+    });
+    paymentIntentsRetrieve.mockResolvedValue({ id: "pi_old", client_secret: "secret_old", ...intent });
+    paymentIntentsCancel.mockResolvedValue({ id: "pi_old", status: "canceled" });
+    paymentIntentsCreate.mockResolvedValue({ id: "pi_new", client_secret: "secret_new" });
+  }
+  const pay = () => POST(makeRequest({ type: "success_fee", caseId: "case-1" }));
+  // The builder returned by the nth admin .from() call.
+  const table = (n: number) => adminMock.from.mock.results[n].value as Record<string, ReturnType<typeof vi.fn>>;
+
+  it("cancels the old payment and opens one for what is owed now", async () => {
+    reopened({}, { status: "requires_payment_method", amount: 4642 });
+
+    expect(await (await pay()).json()).toEqual({ clientSecret: "secret_new", intentId: "pi_new", amount: 20.71 });
+    expect(paymentIntentsCancel).toHaveBeenCalledWith("pi_old");
+    // Not the key the old one was made with: Stripe would refuse it.
+    expect(paymentIntentsCreate).toHaveBeenCalledWith(expect.objectContaining({ amount: 2071 }), {
+      idempotencyKey: "success_fee:case-1:after:pi_old:2071",
+    });
+    expect(table(2).update).toHaveBeenCalledWith({ amount: 20.71, status: "pending", processor_ref: "pi_new" });
+    expect(table(2).insert).not.toHaveBeenCalled();
+  });
+
+  it("keeps the payment when the fee has not changed", async () => {
+    reopened({}, { status: "requires_payment_method", amount: 2071 });
+
+    expect(await (await pay()).json()).toEqual({ clientSecret: "secret_old", intentId: "pi_old", amount: 20.71 });
+    expect(paymentIntentsCancel).not.toHaveBeenCalled();
+    expect(paymentIntentsCreate).not.toHaveBeenCalled();
+  });
+
+  it("reopens a declined payment instead of recording it twice", async () => {
+    reopened({ status: "failed" }, { status: "requires_payment_method", amount: 2071 });
+
+    expect((await (await pay()).json()).intentId).toBe("pi_old");
+    expect(paymentIntentsCreate).not.toHaveBeenCalled();
+    expect(table(2).update).toHaveBeenCalledWith({ status: "pending" });
+    expect(table(2).insert).not.toHaveBeenCalled();
+  });
+
+  it("does not ask for a second payment when the old one went through", async () => {
+    reopened({}, { status: "succeeded", amount: 4642 });
+
+    expect(await (await pay()).json()).toEqual({ alreadyPaid: true });
+    expect(paymentIntentsCancel).not.toHaveBeenCalled();
+    expect(paymentIntentsCreate).not.toHaveBeenCalled();
+  });
+
+  it.each(["processing", "requires_capture"])("opens nothing new while the old one is %s", async (status) => {
+    reopened({}, { status, amount: 4642 });
+
+    expect((await pay()).status).toBe(503);
+    expect(paymentIntentsCreate).not.toHaveBeenCalled();
+  });
+
+  it("opens nothing new when the old one could not be cancelled", async () => {
+    // It may have been paid in that moment. Two live payments for one fee
+    // is the outcome to avoid.
+    reopened({}, { status: "requires_payment_method", amount: 4642 });
+    paymentIntentsCancel.mockRejectedValue(new Error("already succeeded"));
+
+    expect((await pay()).status).toBe(503);
+    expect(paymentIntentsCreate).not.toHaveBeenCalled();
+  });
+
+  it("cancels the old payment when nothing more is owed", async () => {
+    // $10 off is a $2 fee, already covered by the $5 commitment fee.
+    reopened({}, { status: "requires_payment_method", amount: 4642 }, 418.53);
+
+    expect(await (await pay()).json()).toEqual({ noFeeOwed: true });
+    expect(paymentIntentsCancel).toHaveBeenCalledWith("pi_old");
+    expect(table(2).update).toHaveBeenCalledWith({ amount: 0, status: "paid", processor_ref: null });
   });
 });

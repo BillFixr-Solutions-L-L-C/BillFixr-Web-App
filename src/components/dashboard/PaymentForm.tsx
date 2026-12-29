@@ -76,10 +76,12 @@ function CheckoutInner({
   lineItems,
   total,
   onSuccess,
+  beforeConfirm,
 }: {
   lineItems: LineItem[];
   total: string;
   onSuccess: () => void;
+  beforeConfirm?: () => Promise<boolean>;
 }) {
   const t = useT();
   const tr = useT();
@@ -162,6 +164,21 @@ function CheckoutInner({
     setSubmitting(true);
     setError(null);
 
+    if (beforeConfirm) {
+      // Stripe needs submit() called before any other waiting, or Apple Pay
+      // and Google Pay refuse to open.
+      const { error: submitError } = await elements.submit();
+      if (submitError) {
+        setSubmitting(false);
+        setError(submitError.message ?? t("pay.failed"));
+        return;
+      }
+      if (!(await beforeConfirm())) {
+        setSubmitting(false);
+        return;
+      }
+    }
+
     const { error: confirmError, paymentIntent } = await stripe.confirmPayment({
       elements,
       redirect: "if_required",
@@ -243,11 +260,15 @@ export default function PaymentForm({
   lineItems,
   total,
   onSuccess,
+  beforeConfirm,
 }: {
   clientSecret: string;
   lineItems: LineItem[];
   total: string;
   onSuccess: () => void;
+  /** Asked when the customer presses pay. False means don't charge; the
+   *  caller is responsible for saying why. */
+  beforeConfirm?: () => Promise<boolean>;
 }) {
   const t = useT();
   return (
@@ -255,8 +276,8 @@ export default function PaymentForm({
       <h2 className="text-xl font-bold text-gray-900">{t("pay.details")}</h2>
       <p className="mt-1 text-sm text-gray-500">{t("pay.enterCard")}</p>
 
-      <Elements stripe={getStripe()} options={{ clientSecret, appearance: STRIPE_APPEARANCE }}>
-        <CheckoutInner lineItems={lineItems} total={total} onSuccess={onSuccess} />
+      <Elements key={clientSecret} stripe={getStripe()} options={{ clientSecret, appearance: STRIPE_APPEARANCE }}>
+        <CheckoutInner lineItems={lineItems} total={total} onSuccess={onSuccess} beforeConfirm={beforeConfirm} />
       </Elements>
     </div>
   );

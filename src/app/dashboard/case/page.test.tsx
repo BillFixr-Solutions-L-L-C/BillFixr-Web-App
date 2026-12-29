@@ -1,12 +1,22 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSupabaseMock } from "@/test/supabaseMock";
 import ActiveCasePage from "./page";
 
 const mock = createSupabaseMock();
 vi.mock("@/lib/supabase/client", () => ({
   createClient: () => mock.client,
+}));
+// Stripe's form cannot load here. This stands in for it: it shows the total
+// and, like the real one, asks beforeConfirm before charging.
+const charged = vi.fn();
+vi.mock("@/components/dashboard/PaymentForm", () => ({
+  default: ({ total, beforeConfirm }: { total: string; beforeConfirm?: () => Promise<boolean> }) => (
+    <button onClick={async () => { if (!beforeConfirm || (await beforeConfirm())) charged(total); }}>
+      Charge {total}
+    </button>
+  ),
 }));
 vi.mock("@/lib/billDocuments", () => ({
   getBillDocuments: async () => [null],
@@ -222,6 +232,52 @@ describe("ActiveCasePage success fee", () => {
     } finally {
       global.fetch = realFetch;
     }
+  });
+
+  describe("a fee that changes while the payment screen is open", () => {
+    async function openPayment(responses: Record<string, unknown>[]) {
+      charged.mockClear();
+      mock.reset();
+      mock.getUser.mockResolvedValue({ data: { user: { id: "user-1" } } });
+      mock.queueResult("cases", {
+        data: [{ ...CASE_ROW, savings_found: 1500, adjusted_total: 500 }],
+        error: null,
+      });
+      mock.queueResult("app_settings", { data: { success_fee_percentage: 20 }, error: null });
+      const queue = [...responses];
+      global.fetch = vi.fn(async (url: RequestInfo | URL) =>
+        String(url).includes("create-intent")
+          ? new Response(JSON.stringify(queue.shift()), { status: 200 })
+          : new Response("{}", { status: 404 }),
+      ) as typeof fetch;
+      const user = userEvent.setup();
+      render(<ActiveCasePage />);
+      await openComparison(user);
+      await user.click(screen.getByRole("button", { name: /pay with card/i }));
+      return user;
+    }
+    const realFetch = global.fetch;
+    afterEach(() => {
+      global.fetch = realFetch;
+    });
+
+    const OLD = { clientSecret: "s_old", intentId: "pi_old", amount: 295 };
+
+    it("shows the new amount and does not charge", async () => {
+      const user = await openPayment([OLD, { clientSecret: "s_new", intentId: "pi_new", amount: 195 }]);
+      await user.click(await screen.findByRole("button", { name: "Charge $295.00" }));
+
+      expect(await screen.findByRole("button", { name: "Charge $195.00" })).toBeInTheDocument();
+      expect(screen.getByText(/your fee has changed/)).toBeInTheDocument();
+      expect(charged).not.toHaveBeenCalled();
+    });
+
+    it("charges when the fee is still the same", async () => {
+      const user = await openPayment([OLD, OLD]);
+      await user.click(await screen.findByRole("button", { name: "Charge $295.00" }));
+
+      await vi.waitFor(() => expect(charged).toHaveBeenCalledWith("$295.00"));
+    });
   });
 
   it("states the basis when the saving is not known yet", async () => {
