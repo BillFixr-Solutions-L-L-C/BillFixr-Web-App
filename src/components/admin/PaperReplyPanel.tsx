@@ -25,19 +25,24 @@ export default function PaperReplyPanel({
   const router = useRouter();
   const inputRef = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
+  // Asked, never defaulted: a bill can lead to a fee and a letter cannot.
+  const [fileKind, setFileKind] = useState<"letter" | "bill" | null>(null);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState(false);
 
-  const hasSomething = file !== null || text.trim().length > 0;
+  const ready = file ? fileKind !== null : text.trim().length > 0;
 
   async function submit() {
     setSending(true);
     setError(null);
 
     const body = new FormData();
-    if (file) body.append("file", file);
+    if (file && fileKind) {
+      body.append("file", file);
+      body.append("fileKind", fileKind);
+    }
     if (text.trim()) body.append("text", text.trim());
 
     const res = await fetch(`/api/admin/cases/${caseId}/negotiation/reply`, { method: "POST", body });
@@ -50,6 +55,7 @@ export default function PaperReplyPanel({
     }
     setDone(true);
     setFile(null);
+    setFileKind(null);
     setText("");
     if (inputRef.current) inputRef.current.value = "";
     // The status, the negotiation and anything the analysis concluded all
@@ -80,7 +86,7 @@ export default function PaperReplyPanel({
     <div className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm">
       <h2 className="font-serif text-lg font-bold text-gray-900">Reply that came by post, fax or phone</h2>
       <p className="mt-1 text-sm text-gray-600">
-        Attach a scan or photo of the letter, or type what they said. It is read and analysed exactly as an
+        Attach a scan or photo of the letter or bill, or type what they said. It is read and analysed exactly as an
         emailed reply would be.
       </p>
 
@@ -92,9 +98,36 @@ export default function PaperReplyPanel({
         ref={inputRef}
         type="file"
         accept="application/pdf,image/png,image/jpeg,image/webp,image/heic"
-        onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+        onChange={(e) => {
+          setFile(e.target.files?.[0] ?? null);
+          setFileKind(null);
+        }}
         className="mt-1 block w-full text-sm text-gray-600 file:mr-3 file:rounded-full file:border-0 file:bg-primary-50 file:px-4 file:py-2 file:text-sm file:font-semibold file:text-primary-700"
       />
+
+      {file && (
+        <fieldset className="mt-4">
+          <legend className="text-xs font-semibold uppercase tracking-wide text-gray-500">What is this file?</legend>
+          {(
+            [
+              ["letter", "A letter or message from the provider"],
+              ["bill", "The provider's new or itemized bill"],
+            ] as const
+          ).map(([value, label]) => (
+            <label key={value} className="mt-2 flex items-center gap-2 text-sm text-gray-800">
+              <input
+                type="radio"
+                name="paper-reply-kind"
+                value={value}
+                checked={fileKind === value}
+                onChange={() => setFileKind(value)}
+                className="accent-primary-600"
+              />
+              {label}
+            </label>
+          ))}
+        </fieldset>
+      )}
 
       <label htmlFor="paper-reply-text" className="mt-4 block text-xs font-semibold uppercase tracking-wide text-gray-500">
         What they said (optional if a file is attached)
@@ -111,7 +144,7 @@ export default function PaperReplyPanel({
       <button
         type="button"
         onClick={submit}
-        disabled={!canSubmit || !hasSomething || sending}
+        disabled={!canSubmit || !ready || sending}
         className="mt-4 rounded-full bg-primary-600 px-6 py-2.5 text-sm font-semibold text-white hover:bg-primary-700 disabled:cursor-not-allowed disabled:opacity-50"
       >
         {sending ? "Reading…" : "Record the reply"}

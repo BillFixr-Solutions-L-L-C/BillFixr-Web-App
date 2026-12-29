@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { AutomationEngineError, uploadHospitalReply } from "@/lib/automation-engine";
+import { AutomationEngineError, uploadHospitalReply, type ReplyFileKind } from "@/lib/automation-engine";
 import { getDomainAccess, hasFullDomainAccess } from "@/lib/domainAccess";
 import { isBackendConfigured } from "@/lib/aiStack";
 import { syncCaseFromNegotiation } from "@/lib/caseStatusSync";
@@ -31,6 +31,17 @@ function isUploadedFile(value: unknown): value is UploadedFile & Blob {
     typeof (value as UploadedFile).name === "string" &&
     typeof (value as UploadedFile).size === "number"
   );
+}
+
+// The engine's own sentence, without the wrapper it travels in.
+function engineReason(err: AutomationEngineError): string {
+  try {
+    const { detail } = JSON.parse(err.detail);
+    if (typeof detail === "string" && detail) return detail;
+  } catch {
+    // Not JSON, so the wrapped message is all there is.
+  }
+  return err.message;
 }
 
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -87,6 +98,11 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     );
   }
 
+  const kind = form.get("fileKind");
+  if (file && kind !== "letter" && kind !== "bill") {
+    return NextResponse.json({ error: "Say whether the file is a letter or a bill." }, { status: 400 });
+  }
+
   const { data: caseRow } = await supabase
     .from("cases")
     .select("id, user_id, status, negotiation_id, savings_found, adjusted_total, last_provider_reply_at")
@@ -103,7 +119,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   try {
     negotiation = await uploadHospitalReply(caseRow.negotiation_id, {
       text: text || undefined,
-      file: file ? { filename: file.name, bytes: file } : undefined,
+      file: file ? { filename: file.name, bytes: file, kind: kind as ReplyFileKind } : undefined,
     });
   } catch (err) {
     if (err instanceof AutomationEngineError) {
@@ -113,8 +129,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       if (err.status === 404) {
         return NextResponse.json({ error: "The negotiation service has no record of this case." }, { status: 409 });
       }
-      if (err.status === 400 || err.status === 502) {
-        return NextResponse.json({ error: err.message }, { status: err.status === 400 ? 400 : 502 });
+      if (err.status === 400 || err.status === 409 || err.status === 502) {
+        return NextResponse.json({ error: engineReason(err) }, { status: err.status });
       }
     }
     console.error("Could not submit the hospital reply for case", id, err);

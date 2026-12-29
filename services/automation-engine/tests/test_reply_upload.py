@@ -23,6 +23,8 @@ from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 
+import server
+from database import NegotiationRepository
 from server import app
 
 client = TestClient(app)
@@ -73,7 +75,7 @@ def test_the_uploaded_file_is_transcribed_and_its_words_are_analysed() -> None:
             "analysis": {"category": "COUNTER_OFFER", "summary": "Hospital offered $610.00."},
             "proposed_action": {"recommendation": "Counter at $450.00."},
         }
-        resp = _upload(neg_id, files={"file": ("reply.png", b"\x89PNGfake", "image/png")})
+        resp = _upload(neg_id, data={"file_kind": "letter"}, files={"file": ("reply.png", b"\x89PNGfake", "image/png")})
 
     assert resp.status_code == 200, resp.text
     # The file reached the transcriber at all -- the old handler never
@@ -116,7 +118,7 @@ def test_a_typed_note_and_a_scan_are_both_sent() -> None:
         analyse.return_value = {"analysis": {}, "proposed_action": {}}
         _upload(
             neg_id,
-            data={"reply_text": "Support note: arrived by fax 12 Nov."},
+            data={"reply_text": "Support note: arrived by fax 12 Nov.", "file_kind": "letter"},
             files={"file": ("reply.png", b"\x89PNGfake", "image/png")},
         )
 
@@ -152,7 +154,7 @@ def test_an_unreadable_document_is_reported_not_papered_over() -> None:
         "server.vision_extractor.read_document_text",
         new=AsyncMock(side_effect=RuntimeError("OpenRouter API error (HTTP 503)")),
     ), patch("server.negotiation_service.analyze_hospital_response", new=AsyncMock()) as analyse:
-        resp = _upload(neg_id, files={"file": ("reply.png", b"\x89PNGfake", "image/png")})
+        resp = _upload(neg_id, data={"file_kind": "letter"}, files={"file": ("reply.png", b"\x89PNGfake", "image/png")})
 
     assert resp.status_code == 502
     assert "Could not read the uploaded document" in resp.json()["detail"]
@@ -204,3 +206,103 @@ def test_a_revised_bill_is_not_sent_to_the_transcriber() -> None:
     # point is that the guard, not the transcriber, is what answered.
     assert resp.status_code == 400
     assert "settlement is agreed" in resp.json()["detail"]
+
+
+# --- a bill added by hand reaches the case (2026-12-29) --------------------
+#
+# The file used to be dropped after transcription. The case went to
+# SETTLEMENT_AGREED and the provider was emailed asking for the bill they
+# had already sent. These run the real analysis, not a mock of it.
+
+PNG = b"\x89PNGfake"
+
+
+def _run(neg_id: str, kind: str, reads: str = "", transcript: str = "", note: str = ""):
+    with patch("server.vision_extractor.read_document_text", new=AsyncMock(return_value=transcript)), patch(
+        "engine.negotiator.read_attachment", new=AsyncMock(return_value=reads)
+    ), patch.object(server.negotiation_service, "api_key", ""):
+        return _upload(
+            neg_id,
+            data={"file_kind": kind, "reply_text": note},
+            files={"file": ("page.png", PNG, "image/png")},
+        )
+
+
+def _stored(neg_id: str) -> dict:
+    return NegotiationRepository.get_negotiation(neg_id)
+
+
+def _outbound(neg_id: str) -> int:
+    return sum(m["direction"] == "OUTBOUND" for m in _stored(neg_id)["messages"])
+
+
+def test_a_priced_bill_raises_the_fee_and_is_locked() -> None:
+    neg_id = _negotiation()
+    resp = _run(neg_id, "bill", reads="Account number: REPLY-1\nBalance due: $700.00")
+
+    assert resp.status_code == 200, resp.text
+    neg = _stored(neg_id)
+    assert neg["status"] == "AWAITING_COMPLETION_FEE"
+    assert neg["completion_fee"] == 100.00  # 20% of the 500.00 saved
+    assert client.get(f"/api/negotiations/{neg_id}/revised-bill/pdf").status_code == 402
+    inbound = [m for m in neg["messages"] if m["direction"] == "INBOUND"][-1]
+    assert not inbound["attachments"]
+
+
+def test_a_note_beside_the_bill_does_not_ask_the_provider_for_it_again() -> None:
+    # The reported fault: "accepted" in the note settled the case and
+    # wrote to the provider for the bill in hand.
+    neg_id = _negotiation()
+    before = _outbound(neg_id)
+    _run(neg_id, "bill", reads="", note="They accept your offer of $400.00 in full.")
+
+    neg = _stored(neg_id)
+    assert neg["status"] == "ITEMIZED_BILL_RECEIVED"
+    assert _outbound(neg_id) == before
+    assert not neg["completion_fee"]
+    # Unreadable, so a person prices it; the file is kept and withheld.
+    inbound = [m for m in neg["messages"] if m["direction"] == "INBOUND"][-1]
+    assert len(inbound["attachments"]) == 1
+    assert inbound["attachments_locked"] is True
+    assert NegotiationRepository.get_held_bill(neg_id)["documents"][0]["content"] == PNG
+
+
+def test_the_bill_we_were_waiting_for_completes_an_agreed_case() -> None:
+    neg_id = _negotiation()
+    client.post(f"/api/negotiations/{neg_id}/accept", json={"accepted_amount": 400.00})
+    _run(neg_id, "bill", reads="Account number: REPLY-1\nBalance due: $400.00")
+
+    assert _stored(neg_id)["status"] == "AWAITING_COMPLETION_FEE"
+    assert _stored(neg_id)["completion_fee"] == 160.00
+
+
+def test_a_letter_quoting_a_new_balance_never_raises_a_fee() -> None:
+    neg_id = _negotiation()
+    _run(neg_id, "letter", transcript="We will send a revised bill. New balance: $400.00")
+
+    neg = _stored(neg_id)
+    assert neg["status"] != "AWAITING_COMPLETION_FEE"
+    assert not neg["completion_fee"]
+    assert neg["revised_bill_available"] is False
+    # And the letter is kept with the reply.
+    inbound = [m for m in neg["messages"] if m["direction"] == "INBOUND"][-1]
+    assert len(inbound["attachments"]) == 1
+
+
+def test_a_file_nobody_has_named_is_refused() -> None:
+    neg_id = _negotiation()
+    before = len(_stored(neg_id)["messages"])
+    resp = _upload(neg_id, files={"file": ("page.png", PNG, "image/png")})
+
+    assert resp.status_code == 400
+    assert "letter or a bill" in resp.json()["detail"]
+    assert len(_stored(neg_id)["messages"]) == before
+
+
+def test_a_second_bill_cannot_replace_the_one_being_paid_for() -> None:
+    neg_id = _negotiation()
+    _run(neg_id, "bill", reads="Balance due: $700.00")
+    resp = _run(neg_id, "bill", reads="Balance due: $100.00")
+
+    assert resp.status_code == 409
+    assert _stored(neg_id)["completion_fee"] == 100.00

@@ -3,6 +3,7 @@ FastAPI Server for BillFixr: AI Medical Bill Auditor and Negotiator.
 """
 
 import hmac
+import mimetypes
 import os
 from typing import Optional, Dict, Any
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request, Response
@@ -33,7 +34,7 @@ from engine.payments import COMMITMENT_FEE, COMPLETION_FEE_RATE, completion_fee
 from engine.email_dispatcher import email_dispatcher, case_tags
 from engine.letter_open_pixel import is_our_pixel
 from engine import readiness
-from engine.inbound_poller import inbound_poller
+from engine.inbound_poller import _attachment_kind, inbound_poller
 from engine.demo_data import DEMO_BILLS, get_demo_bill
 from database import NegotiationRepository
 from engine.contact_finder import ProviderContactFinder
@@ -824,7 +825,8 @@ async def upload_hospital_reply(
     negotiation_id: str,
     file: Optional[UploadFile] = File(None),
     reply_text: Optional[str] = Form(None),
-    reply_type: Optional[str] = Form("auto")
+    reply_type: Optional[str] = Form("auto"),
+    file_kind: Optional[str] = Form(None),
 ):
     """A hospital reply that arrived some way other than the engine's inbox:
     a letter, a fax, a scan forwarded by support.
@@ -841,6 +843,12 @@ async def upload_hospital_reply(
     analyze_hospital_response, which is the same real analysis that
     /api/negotiations/{id}/inbound has always used for an emailed reply. One
     path, whichever way the reply arrives.
+
+    `file_kind` says whether the file is a "letter" or a "bill" (2026-12-29).
+    The file itself used to be dropped after transcription, so a bill added
+    by hand never reached the case and the provider was emailed asking for
+    the bill they had already sent. It is asked for rather than guessed: a
+    letter mistaken for a bill charges the client for one that has not come.
     """
     neg = NegotiationRepository.get_negotiation(negotiation_id)
     if not neg:
@@ -865,8 +873,17 @@ async def upload_hospital_reply(
         )
         return {"status": "success", "category": "REVISED_BILL", "negotiation": updated}
 
+    if content and file_kind not in ("letter", "bill"):
+        raise HTTPException(status_code=400, detail="Say whether the file is a letter or a bill.")
+    is_bill = bool(content) and file_kind == "bill"
+    if is_bill and (neg.get("completion_paid") or neg.get("revised_bill_available")):
+        # Pricing a second one would replace the bill and the fee already
+        # on the case.
+        raise HTTPException(status_code=409, detail="This case already has its corrected bill.")
+
     transcript = ""
-    if content:
+    # A bill is read by the analysis, as an emailed one is.
+    if content and not is_bill:
         try:
             transcript = await vision_extractor.read_document_text(
                 [(content, file.filename or "reply.pdf")]
@@ -881,7 +898,8 @@ async def upload_hospital_reply(
 
     # The customer's own typed note and the transcription are both the
     # hospital's words as far as the analysis is concerned, so both are sent.
-    parts = [part for part in (transcript, (reply_text or "").strip()) if part]
+    opening = "The provider's bill is attached." if is_bill else transcript
+    parts = [part for part in (opening, (reply_text or "").strip()) if part]
     message_text = PARAGRAPH_BREAK.join(parts)
     if not message_text:
         # Refused rather than invented. Previously this became "Hospital
@@ -892,10 +910,25 @@ async def upload_hospital_reply(
             detail="Attach the reply as a file, or paste its text. Nothing was readable in what was sent.",
         )
 
+    attachments = None
+    if file and content:
+        filename = file.filename or "reply.pdf"
+        kind = _attachment_kind(filename, file.content_type or "") or "image"
+        media_type = file.content_type or ""
+        if not media_type or media_type == "application/octet-stream":
+            media_type = mimetypes.guess_type(filename)[0] or (
+                "application/pdf" if kind == "pdf" else "image/png"
+            )
+        attachments = [
+            {"filename": filename, "content": content, "kind": kind, "media_type": media_type}
+        ]
+
     try:
         result = await negotiation_service.analyze_hospital_response(
             negotiation_id=negotiation_id,
             hospital_message_text=message_text,
+            attachments=attachments,
+            file_kind=file_kind if content else None,
             sender_email=neg.get("hospital_email") or "billing@provider.example",
             subject=f"RE: Medical Bill Determination (Fax/Paper Upload) [{neg['tracking_code']}]",
             inbound_message_id=f"<{neg['tracking_code']}-reply-upload@billfixr.com>",

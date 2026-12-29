@@ -566,14 +566,20 @@ export async function setAutopilot(
 // At least one of `file` and `text` must carry something. The engine refuses an empty submission
 // rather than inventing a placeholder — it used to substitute a fixed sentence and analyse that,
 // which produced the same hardcoded answer for every reply.
+//
+// `kind` is the submitter's own answer. A bill can raise the completion fee and a letter never does,
+// so the engine refuses a file that comes without one.
+export type ReplyFileKind = "letter" | "bill";
+
 export async function uploadHospitalReply(
   negotiationId: string,
-  reply: { file?: { filename: string; bytes: Blob }; text?: string },
+  reply: { file?: { filename: string; bytes: Blob; kind: ReplyFileKind }; text?: string },
 ): Promise<AutomationNegotiation> {
   const body = new FormData();
   body.append("reply_text", reply.text ?? "");
   if (reply.file) {
     body.append("file", reply.file.bytes, reply.file.filename);
+    body.append("file_kind", reply.file.kind);
   }
 
   const response = await automationEngineFetch(`/api/negotiations/${negotiationId}/reply/upload`, {

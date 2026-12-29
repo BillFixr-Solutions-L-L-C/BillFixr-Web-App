@@ -1838,9 +1838,15 @@ class NegotiationService:
         inbound_message_id: Optional[str] = None,
         inbound_in_reply_to: Optional[str] = None,
         inbound_references: Optional[str] = None,
-        attachments: Optional[List[Dict[str, Any]]] = None
+        attachments: Optional[List[Dict[str, Any]]] = None,
+        file_kind: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
+        `file_kind` is what a person said an uploaded file is: "bill" or
+        "letter". None is an email, where nobody has said and it is worked
+        out. A bill is not sent to the model: its own figure governs, and a
+        note typed beside it must not settle or counter the case.
+
         Analyzes an inbound response from the hospital billing department,
         persists the message to SQLite with RFC 5322 threading headers,
         evaluates deal quality, and in Auto-Pilot mode automatically accepts
@@ -1889,7 +1895,12 @@ Analyze this hospital response according to the JSON schema.
 """
 
         analysis_data = {}
-        if self.api_key:
+        if file_kind == "bill":
+            analysis_data = {
+                "category": "ITEMIZED_BILL_PROVIDED",
+                "summary": "The provider sent a bill, added to the case by our team.",
+            }
+        elif self.api_key:
             headers = {
                 "Authorization": f"Bearer {self.api_key}",
                 "Content-Type": "application/json",
@@ -1949,12 +1960,15 @@ Analyze this hospital response according to the JSON schema.
         # After settlement, an itemized or revised bill is the hospital's revised bill.
         # Every readable document on the message, because a photographed
         # bill is one file per page. `kind` is set by
-        # collect_readable_attachments; a caller that predates it (the
-        # reply-upload route, and every existing test) passes filenames
-        # only, so fall back to the extension.
+        # collect_readable_attachments; a caller that predates it passes
+        # filenames only, so fall back to the extension.
+        #
+        # A file a person called a letter is kept but is never a bill. A
+        # scanned offer reading "new balance: $610.00" would otherwise be
+        # priced, and the client charged for a bill nobody has sent.
         documents = [
             a
-            for a in (attachments or [])
+            for a in (attachments or [] if file_kind != "letter" else [])
             if a.get("kind") in ("pdf", "image") or a["filename"].lower().endswith(".pdf")
         ]
         # The bill has to be HERE, not promised -- see
@@ -1962,7 +1976,7 @@ Analyze this hospital response according to the JSON schema.
         # mentioning a revised bill, so "we will send it shortly" moved
         # the case to AWAITING_COMPLETION_FEE and billed the client for a
         # document nobody had sent.
-        bill_is_here = revised_bill_has_arrived(
+        bill_is_here = file_kind != "letter" and revised_bill_has_arrived(
             hospital_message_text,
             cat,
             has_document=bool(documents),

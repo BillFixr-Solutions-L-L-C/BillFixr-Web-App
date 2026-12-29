@@ -41,12 +41,16 @@ describe("recording a reply that did not come by email", () => {
 
     await user.upload(
       screen.getByLabelText(/Scan or photo/),
-      new File([new Uint8Array(4)], "letter.pdf", { type: "application/pdf" }),
+      new File([new Uint8Array(4)], "bill.pdf", { type: "application/pdf" }),
     );
+    // A bill can lead to a fee and a letter cannot, so it is never assumed.
+    expect(screen.getByRole("button", { name: "Record the reply" })).toBeDisabled();
+    await user.click(screen.getByLabelText(/new or itemized bill/));
     await user.click(screen.getByRole("button", { name: "Record the reply" }));
 
     const [, init] = (global.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls[0];
     expect((init.body as FormData).get("file")).toBeTruthy();
+    expect((init.body as FormData).get("fileKind")).toBe("bill");
   });
 
   it("shows the engine saying it could not read the document", async () => {
