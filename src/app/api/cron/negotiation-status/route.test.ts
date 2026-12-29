@@ -388,6 +388,44 @@ describe("GET /api/cron/negotiation-status", () => {
     expect(tickFollowUpCadence).toHaveBeenCalledTimes(1);
   });
 
+  describe("when the engine answers that the mailbox refused it", () => {
+    // A 200 whose body says "error". Read as an empty inbox, it hid every
+    // provider reply from 2026-12-26 to 29 behind a green run.
+    const refused = {
+      status: "error",
+      error: "error: LOGIN Authentication failed. Viewing emails has been disabled",
+      new_messages_processed: 0,
+    };
+
+    it("says so, and tells the team why", async () => {
+      syncEngineInbox.mockResolvedValue(refused);
+      adminMock.queueResult("notifications", { data: [], error: null });
+      adminMock.queueResult("cases", { data: [], error: null });
+
+      const body = await (await GET(request())).json();
+
+      expect(body).toMatchObject({ inboxError: true, inboxMessages: null });
+      expect(notifyAdmins).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          type: "inbox_unreadable",
+          message: expect.stringContaining("Viewing emails has been disabled"),
+        }),
+      );
+    });
+
+    it("does not repeat the alert within a day", async () => {
+      syncEngineInbox.mockResolvedValue(refused);
+      adminMock.queueResult("notifications", { data: [{ id: "n-1" }], error: null });
+      adminMock.queueResult("cases", { data: [], error: null });
+
+      const body = await (await GET(request())).json();
+
+      expect(body.inboxError).toBe(true);
+      expect(notifyAdmins).not.toHaveBeenCalled();
+    });
+  });
+
   it("reports how many new messages the mailbox had", async () => {
     syncEngineInbox.mockResolvedValue({ status: "success", new_messages_processed: 3 });
     adminMock.queueResult("cases", { data: [], error: null });

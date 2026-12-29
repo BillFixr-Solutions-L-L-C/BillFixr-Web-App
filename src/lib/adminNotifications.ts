@@ -16,7 +16,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 // anywhere — it is something the engine tells us when we ask it, so the
 // only place that can know is the code doing the asking.
 
-export type AdminNotificationType = "provider_replied" | "settlement_held" | "case_stalled";
+export type AdminNotificationType = "provider_replied" | "settlement_held" | "case_stalled" | "inbox_unreadable";
 
 /** Which admins to tell. `null` means every admin, as the support-ticket
  *  trigger does; a domain name narrows it to those with full access to

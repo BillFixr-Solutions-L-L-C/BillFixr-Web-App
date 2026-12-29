@@ -205,7 +205,7 @@ async def start_background_inbox_poller():
                 # Was `pass`: a bad password or a blocked IMAP port looked
                 # identical to an empty inbox, and replies silently stopped.
                 print(f"[INBOX POLLER] sync failed: {type(e).__name__}: {e}", flush=True)
-            await asyncio.sleep(30)
+            await asyncio.sleep(inbound_poller.seconds_until_next_poll())
 
     return asyncio.create_task(poll_loop())
 
@@ -374,6 +374,10 @@ async def health_check(check: str = ""):
         "ready": state["ready"],
         "letters_tracked": state["letters_tracked"],
         "replies_read": state["replies_read"],
+        # The line above says credentials are set. This says whether the last
+        # read worked: for three days it said "yes" while every login failed.
+        # A boolean, because this route is public.
+        "last_inbox_read_failed": bool(inbound_poller.last_sync_error),
         "api_protected": state["api_protected"],
         "store_durable": state["store_durable"],
         # A count, not the replies themselves -- this route is outside the

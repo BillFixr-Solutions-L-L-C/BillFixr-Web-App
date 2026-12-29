@@ -140,6 +140,16 @@ class InboundEmailPoller:
         # and an AI analysis takes seconds, so both would otherwise ingest the same message.
         self._sync_lock = asyncio.Lock()
 
+    def seconds_until_next_poll(self) -> float:
+        """30 seconds, or ten minutes once the mail host has refused the login.
+
+        A refused login does not fix itself between two polls, and signing in
+        120 times an hour to an account that is locked is what a mail host
+        takes for an attack.
+        """
+        refused = re.search(r"authentication|login", self.last_sync_error or "", re.IGNORECASE)
+        return 600.0 if refused else 30.0
+
     def _load_config(self):
         load_service_env(override=True)
         self.imap_host = os.getenv("IMAP_HOST", "imap.gmail.com")

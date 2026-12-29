@@ -73,6 +73,28 @@ function quietLongEnough(
   return (now.getTime() - latest) / 3_600_000 >= FORCE_COMPLETE_AFTER_HOURS;
 }
 
+// Tells the team at most once a day: this runs several times a day, and the
+// same alert on every run is one people learn to ignore.
+//
+// Only for a mailbox that answered and refused, not for an engine that was
+// asleep, which is routine and fixes itself.
+async function reportUnreadableInbox(admin: ReturnType<typeof createAdminClient>, reason?: string) {
+  const { data: recent } = await admin
+    .from("notifications")
+    .select("id")
+    .eq("type", "inbox_unreadable")
+    .gte("created_at", new Date(Date.now() - 24 * 3_600_000).toISOString())
+    .limit(1);
+  if (recent?.length) return;
+  await notifyAdmins(admin, {
+    type: "inbox_unreadable",
+    domain: "client_data",
+    message:
+      "Provider replies are not coming in: the advocate mailbox could not be read. " +
+      `Nothing providers send will appear on any case until this is fixed. Reason: ${reason ?? "unknown"}`,
+  });
+}
+
 export async function GET(request: Request) {
   const deadline = Date.now() + budgetMs();
   const authHeader = request.headers.get("authorization");
@@ -107,7 +129,15 @@ export async function GET(request: Request) {
   let inboxError = false;
   try {
     const synced = await withEngineRetry(() => syncEngineInbox(), { deadline });
-    inboxMessages = Number(synced?.new_messages_processed ?? 0);
+    if (synced?.status === "error") {
+      // The mail host refused us. Read as "0 new messages", this hid three
+      // days of provider replies (2026-12-26 to 29).
+      console.error("The engine could not read its inbox:", synced.error);
+      inboxError = true;
+      await reportUnreadableInbox(admin, synced.error);
+    } else {
+      inboxMessages = Number(synced?.new_messages_processed ?? 0);
+    }
   } catch (err) {
     console.error("Could not make the engine sync its inbox", err);
     inboxError = true;

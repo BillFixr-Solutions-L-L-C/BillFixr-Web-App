@@ -186,10 +186,9 @@ export default async function CaseDetailPage({ params }: { params: Promise<{ id:
     hasAnalysis: Boolean(bill?.analysis_result),
     analysisDate: caseRow.created_at,
     // The row used to carry no link at all, so an admin could see that an
-    // analysis existed and had no way to open it. It is the customer's
-    // own analysis screen, which staff may now read -- see
-    // src/app/dashboard/documents/[id]/page.tsx.
-    analysisUrl: bill?.id ? `/dashboard/documents/${bill.id}` : null,
+    // analysis existed and had no way to open it. The admin route, not
+    // the customer's: that one renders inside the customer dashboard.
+    analysisUrl: bill?.id ? `/admin/cases/${id}/analysis` : null,
     stored: (caseDocuments ?? []) as CaseDocumentSource["stored"],
     signStored: true,
     showFilenames: true,
