@@ -106,6 +106,18 @@ describe("describeNextStep", () => {
     expect(describeNextStep({ letterSentAt: SENT, entries: build() })).toMatch(/provider's response/);
   });
 
+  it("counts a reply the engine read, which is not a document", () => {
+    const entries = build({ repliedAt: "2026-10-03T09:00:00Z" });
+    expect(entries.at(-1)?.title).toBe("Provider Response Received");
+    expect(describeNextStep({ letterSentAt: SENT, entries })).toBeNull();
+  });
+
+  it("lists one response when it is both a document and a reply", () => {
+    const at = "2026-10-03T09:00:00Z";
+    const entries = build({ repliedAt: at, documents: [{ type: "provider_response", created_at: at }] });
+    expect(entries.filter((e) => e.title === "Provider Response Received")).toHaveLength(1);
+  });
+
   it("says nothing once the provider has responded", () => {
     const entries = build({ documents: [{ type: "provider_response", created_at: "2026-10-03T09:00:00Z" }] });
     expect(describeNextStep({ letterSentAt: SENT, entries })).toBeNull();

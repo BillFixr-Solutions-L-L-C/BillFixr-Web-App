@@ -19,12 +19,13 @@ export default function AcceptSettlementPanel({
   caseId: string;
   /** What the client owes today — the settlement has to come in under it. */
   patientBalance: number;
-  /** What we last offered the provider, as a starting point. */
+  /** What we last offered the provider. Shown, never filled in: it is our
+   *  figure, and after a refusal nobody has agreed to it. */
   currentOffer: number | null;
   canAccept: boolean;
 }) {
   const router = useRouter();
-  const [amount, setAmount] = useState(currentOffer != null ? String(currentOffer) : "");
+  const [amount, setAmount] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [settled, setSettled] = useState<number | null>(null);
@@ -93,6 +94,10 @@ export default function AcceptSettlementPanel({
           className="w-40 rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-900 focus:border-primary-500 focus:outline-none"
         />
       </div>
+
+      {currentOffer != null && (
+        <p className="mt-2 text-xs text-gray-500">Our last offer was {money(currentOffer)}.</p>
+      )}
 
       {saving_ !== null && (
         <p className="mt-2 text-sm text-gray-600">

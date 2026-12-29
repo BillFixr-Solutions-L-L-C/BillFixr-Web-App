@@ -234,6 +234,42 @@ describe("ActiveCasePage success fee", () => {
     }
   });
 
+  it("measures the reduction from what the customer owed, not the hospital's total", async () => {
+    mock.reset();
+    mock.getUser.mockResolvedValue({ data: { user: { id: "user-1" } } });
+    mock.queueResult("cases", { data: [{ ...CASE_ROW, savings_found: 2000, adjusted_total: 500, negotiation_id: "neg-1" }], error: null });
+    mock.queueResult("letter_events", { data: [], error: null });
+    mock.queueResult("case_documents", { data: [], error: null });
+    mock.queueResult("app_settings", { data: { success_fee_percentage: 20 }, error: null });
+    const realFetch = global.fetch;
+    global.fetch = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            id: "neg-1",
+            status: "SETTLEMENT_AGREED",
+            total_billed: 12450,
+            original_balance_due: 2500,
+            settled_amount: 500,
+            updated_at: "2026-11-13T20:46:47Z",
+            messages: [],
+          }),
+          { status: 200 },
+        ),
+    ) as typeof fetch;
+
+    try {
+      const user = userEvent.setup();
+      render(<ActiveCasePage />);
+      await user.click(await screen.findByText("bill.pdf"));
+
+      expect(await screen.findByText(/down from \$2,500/)).toHaveTextContent("$2,000 saved");
+      expect(screen.queryByText(/12,450/)).not.toBeInTheDocument();
+    } finally {
+      global.fetch = realFetch;
+    }
+  });
+
   describe("a fee that changes while the payment screen is open", () => {
     async function openPayment(responses: Record<string, unknown>[]) {
       charged.mockClear();
