@@ -175,8 +175,8 @@ describe("ActiveCasePage success fee", () => {
     // 20% of the $1,500 saved is $300. 20% of the $500 corrected bill
     // would be $100, which is what the old "% of the adjusted bill"
     // wording told the customer to expect.
-    expect(await screen.findByText(/\$300/)).toBeInTheDocument();
-    expect(screen.getByText(/of the \$1,500 we saved you/)).toBeInTheDocument();
+    expect(await screen.findByText(/\$300\.00/)).toBeInTheDocument();
+    expect(screen.getByText(/of the \$1,500\.00 we saved you/)).toBeInTheDocument();
     // "Adjusted Bill" is a legitimate heading on this screen; what must
     // not come back is the fee being stated as a share of it.
     expect(screen.queryByText(/% of the adjusted bill/i)).not.toBeInTheDocument();

@@ -143,4 +143,18 @@ describe("successFeeAmount", () => {
     expect(successFeeAmount(257.12, 20)).toBe(51.42);
     expect(successFeeAmount(0.01, 20)).toBe(0);
   });
+
+  // The engine quotes this fee in the customer's notice. The same table is
+  // in services/automation-engine/tests/test_the_fee_quoted_is_the_fee_charged.py;
+  // change one and the other must follow.
+  it.each([
+    [128.53, 20, 25.71],
+    [1850.51, 30, 555.15],
+    [0.5, 25, 0.13],
+    [0.1, 25, 0.03],
+    [1500, 20, 300],
+    [0.01, 20, 0],
+  ])("matches the fee the engine quotes: %d at %d%%", (saving, percentage, fee) => {
+    expect(successFeeAmount(saving, percentage)).toBe(fee);
+  });
 });

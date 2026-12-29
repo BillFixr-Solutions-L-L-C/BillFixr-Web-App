@@ -122,7 +122,7 @@ If you would rather have one service, port the pieces of the engine you want int
 
 ## 7. Open decisions
 
-- **Fee amounts.** The commitment fee ($20) and completion rate (10% of savings, rounded up to the next dollar) are placeholders to confirm with the business. Savings means original billed charges minus the accepted amount.
+- **Fee amounts.** The commitment fee ($20) and completion rate (20% of savings, to the cent) are placeholders to confirm with the business. Savings means original billed charges minus the accepted amount.
 - **Review hold.** With `AUTOPILOT_HOLD_FOR_REVIEW=0` (the default) the engine sends everything automatically and includes every finding in the letter. With `1` it sends only high-confidence findings and holds sends while any finding needs review. Decide which you want in production.
 - **Settlement amount.** When the hospital accepts, the engine settles at the offer on record, not the figure the hospital states in its reply. If they differ, the engine will not notice. Decide which figure governs.
 - **Benchmarks and citations.** The rates in `engine/benchmarks.json` are unverified and must be checked against CMS data. The citations in `engine/audit_engine.py` (`CITATIONS`) need legal review.

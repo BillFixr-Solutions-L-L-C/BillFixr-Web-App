@@ -786,9 +786,9 @@ export default function ActiveCasePage() {
               <p className="max-w-xs text-xs text-gray-400">
                 {successFeeAmountValue != null && savingsFound != null ? (
                   <>
-                    Our fee is {successFeeLabel}% of the ${savingsFound.toLocaleString()} we saved you —{" "}
+                    Our fee is {successFeeLabel}% of the ${savingsFound.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} we saved you —{" "}
                     <span className="font-semibold text-gray-600">
-                      ${successFeeAmountValue.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                      ${successFeeAmountValue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </span>
                     .
                   </>

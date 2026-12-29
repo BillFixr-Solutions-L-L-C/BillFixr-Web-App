@@ -8,7 +8,7 @@ It does the following for a case:
 2. **Builds the first dispute letter** on the server from the audit findings and sends it to the hospital.
 3. **Runs the negotiation on autopilot.** It sends follow-ups on a timer, reads hospital replies from the inbox, answers a rejected dispute with a rebuttal, and accepts an agreed reduction.
 4. **Asks for the revised bill** after the hospital accepts. It reads the reply and any PDF attachment, and checks that the bill shows the agreed amount. If it does not, it asks the hospital to correct it.
-5. **Calculates the completion fee** (a share of savings, rounded up to the next dollar) and keeps the revised bill locked until the web app confirms the client paid.
+5. **Calculates the completion fee** (a share of savings, to the cent) and keeps the revised bill locked until the web app confirms the client paid.
 6. **Posts notices** for the client in the case timeline.
 
 The engine does not take payments and does not know who the user is. The web app charges the client, authorises the user, and tells the engine what happened. See [INTEGRATION.md](INTEGRATION.md).
