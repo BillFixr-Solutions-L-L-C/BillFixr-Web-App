@@ -1,0 +1,24 @@
+import { createRequire } from "node:module"; import { readFileSync, writeFileSync } from "node:fs";
+const [, , root, dir, URL_, KEY] = process.argv; const { createClient } = createRequire(root + "/package.json")("@supabase/supabase-js");
+if (!/127\.0\.0\.1|localhost/.test(URL_)) throw new Error("local only");
+const db = createClient(URL_, KEY, { auth: { persistSession: false } }); const neg = JSON.parse(readFileSync(dir + "/neg.json"));
+const must = (r) => { if (r.error) throw new Error(JSON.stringify(r.error)); return r.data; };
+const roles = must(await db.from("roles").select("id,name")); const PASS = "Qa1-local-Only-9x"; const users = {};
+const mk = async (key, name, extra) => { const u = must(await db.auth.admin.createUser({ email: `${key}@example.test`, password: PASS, email_confirm: true, user_metadata: { name } })).user; must(await db.from("profiles").upsert({ id: u.id, email: u.email, name, role: "customer", address: "1 Test St", city: "Burlington", postal_code: "05401", country: "United States", avatar_url: "/logo-icon-green.png", ...extra })); users[key] = u.id; return u.id; };
+for (const r of roles) await mk("adm-" + r.name.toLowerCase().replace(/\W+/g, "-"), "QA " + r.name, { role: "admin", role_id: r.id });
+const cust = await mk("customer", "Jordan Taylor", {}); await mk("spare", "Spare Customer", {}); await mk("promote", "Promote Me", {}); const del = await mk("remove", "Remove Me", {});
+const png = readFileSync(root + "/services/ai-service/samples/sample_scanned_hospital_bill.png");
+const analysis = { memberName: "Jordan Taylor", memberId: "", group: "", claimNumber: "", providerName: "North Valley Hospital", accountNumber: "IMG12345", serviceDate: "2026-07-18", statementDate: "2026-08-01", errorsFound: 1, estimatedSavings: 2892.5, errorTypes: [], lineItems: [], issues: [], breakdown: [] };
+const bill = async (name, extra = {}) => { const p = `${cust}/${name}.png`; must(await db.storage.from("bills").upload(p, png, { contentType: "image/png", upsert: true })); return must(await db.from("bills").insert({ user_id: cust, filename: name + ".png", storage_url: p, status: "analyzed", provider_name: "North Valley Hospital", provider_email: "delivered@resend.dev", ...extra }).select().single()).id; };
+const cases = {};
+for (const [k, n] of Object.entries(neg)) { const b = await bill("bill-" + k, { analysis_result: analysis }); cases[k] = must(await db.from("cases").insert({ bill_id: b, user_id: cust, status: ["held", "settle", "refused"].includes(k) ? "response_received" : "letter_sent", errors_detected: 1, savings_found: 2892.5, appeal_letter_text: "# Dispute\n\nTest letter", provider_email: "delivered@resend.dev", letter_sent_at: new Date().toISOString(), negotiation_id: n }).select().single()).id; }
+const loose = await bill("duplicate-upload", { status: "uploaded" });
+let charge = "pi_none"; if (process.env.SK) { const r = await fetch("https://api.stripe.com/v1/payment_intents", { method: "POST", headers: { Authorization: "Bearer " + process.env.SK, "content-type": "application/x-www-form-urlencoded" }, body: "amount=2000&currency=usd&payment_method=pm_card_visa&payment_method_types[]=card&confirm=true&description=local admin e2e" }); const j = await r.json(); if (j.livemode !== false) throw new Error("not test mode"); charge = j.id; }
+const pay = must(await db.from("payment_records").insert({ user_id: cust, case_id: cases.close, type: "success_fee", amount: 20, status: "paid", processor_ref: charge }).select().single()).id;
+const ticket = must(await db.from("support_tickets").insert({ user_id: cust, subject: "QA ticket", message: "Please help" }).select().single()).id;
+const live = must(await db.from("support_tickets").insert({ user_id: cust, subject: "Live Chat", message: "hello" }).select().single()).id; must(await db.from("chat_messages").insert({ ticket_id: live, from: "user", text: "hello from the customer" }).select());
+const testi = []; for (const x of ["Great service", "Second review"]) testi.push(must(await db.from("testimonials").insert({ user_id: cust, name: "Jordan Taylor", rating: 5, message: x }).select().single()).id);
+const job = must(await db.from("job_postings").insert({ title: "QA Analyst", location: "Remote", listing_description: "Test" }).select().single()).id; const app = must(await db.from("job_applications").insert({ job_id: job, full_name: "Ada Applicant", email: "ada@example.test" }).select().single()).id;
+must(await db.from("app_settings").update({ success_fee_percentage: 20 }).eq("id", 1).select());
+const matrix = must(await db.from("role_domain_access").select("domain,access_level,roles(name)"));
+writeFileSync(dir + "/world.json", JSON.stringify({ PASS, users, roles, cases, loose, pay, charge, ticket, live, testi, job, app, del, matrix })); console.log("seeded", roles.map((r) => r.name).join(", "), "| charge", charge.slice(0, 6));

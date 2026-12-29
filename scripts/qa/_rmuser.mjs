@@ -95,6 +95,7 @@ const steps = [
   ["payment_records", [userId], () => db.from("payment_records").delete({ count: "exact" }).eq("user_id", userId)],
   ["bill_extractions", billIds, () => db.from("bill_extractions").delete({ count: "exact" }).in("bill_id", billIds)],
   ["cases", [userId], () => db.from("cases").delete({ count: "exact" }).eq("user_id", userId)],
+  ["hipaa_authorizations", [userId], () => db.from("hipaa_authorizations").delete({ count: "exact" }).eq("user_id", userId)],
   ["bills", [userId], () => db.from("bills").delete({ count: "exact" }).eq("user_id", userId)],
   // notifications references profiles.id with ON DELETE NO ACTION, and
   // profiles.id references auth.users with ON DELETE CASCADE -- so one

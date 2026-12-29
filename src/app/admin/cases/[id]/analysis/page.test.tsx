@@ -4,10 +4,8 @@ import { createSupabaseMock } from "@/test/supabaseMock";
 import AdminCaseAnalysisPage from "./page";
 
 const mock = createSupabaseMock();
-const adminMock = createSupabaseMock();
 const getDomainAccess = vi.fn();
 vi.mock("@/lib/supabase/server", () => ({ createClient: async () => mock.client }));
-vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => adminMock.client }));
 vi.mock("@/lib/domainAccess", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/domainAccess")>()),
   getDomainAccess: (...a: unknown[]) => getDomainAccess(...a),
@@ -27,7 +25,6 @@ const open = async () => render(await AdminCaseAnalysisPage({ params: Promise.re
 
 beforeEach(() => {
   mock.reset();
-  adminMock.reset();
   vi.clearAllMocks();
   props = null;
   mock.getUser.mockResolvedValue({ data: { user: { id: "admin-1" } } });
@@ -37,11 +34,11 @@ describe("the analysis, opened from an admin case", () => {
   it("shows it read-only, with the way back to the admin case", async () => {
     getDomainAccess.mockResolvedValue("full");
     mock.queueResult("cases", { data: { bill_id: "bill-1" }, error: null });
-    adminMock.queueResult("bills", {
+    mock.queueResult("bills", {
       data: { id: "bill-1", filename: "bill.png", status: "analyzed", analysis_result: { analysisSummary: "Two issues." } },
       error: null,
     });
-    adminMock.queueResult("cases", { data: { id: "case-1", status: "analyzed" }, error: null });
+    mock.queueResult("cases", { data: { id: "case-1", status: "analyzed" }, error: null });
 
     await open();
 
@@ -59,6 +56,6 @@ describe("the analysis, opened from an admin case", () => {
     await open();
 
     expect(screen.queryByTestId("analysis")).not.toBeInTheDocument();
-    expect(adminMock.from).not.toHaveBeenCalled();
+    expect(mock.from).not.toHaveBeenCalled();
   });
 });

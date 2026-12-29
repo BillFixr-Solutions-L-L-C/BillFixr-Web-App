@@ -36,18 +36,24 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ i
   // upload, not let an admin silently erase evidence of a paid case.
   // Checked independently rather than relying only on the case check,
   // same defense-in-depth style as the webhook's own case-creation guard.
-  const { data: existingCase } = await supabase.from("cases").select("id").eq("bill_id", id).maybeSingle();
-  const { data: paidPayment } = await supabase
+  // Read with the service role: what a role may see must not decide whether
+  // a payment exists. A row hidden from the caller would read as "no
+  // payment" and the bill would be deleted.
+  const admin = createAdminClient();
+  const { data: existingCase, error: caseError } = await admin.from("cases").select("id").eq("bill_id", id).maybeSingle();
+  const { data: paidPayments, error: paymentError } = await admin
     .from("payment_records")
     .select("id")
     .eq("bill_id", id)
     .eq("status", "paid")
-    .maybeSingle();
-  if (existingCase || paidPayment) {
+    .limit(1);
+  if (caseError || paymentError) {
+    console.error("Could not check bill before deleting", id, caseError ?? paymentError);
+    return NextResponse.json({ error: "Could not check this bill. Nothing was deleted." }, { status: 500 });
+  }
+  if (existingCase || paidPayments?.length) {
     return NextResponse.json({ error: "This bill has an active case and can't be deleted." }, { status: 409 });
   }
-
-  const admin = createAdminClient();
 
   // Any leftover pending/failed payment attempt for this bill (no case,
   // no successful charge) isn't a real transaction — safe to clear

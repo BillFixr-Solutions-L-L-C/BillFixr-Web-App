@@ -4,14 +4,10 @@ import { createSupabaseMock } from "@/test/supabaseMock";
 import DocumentAnalysisPage from "./page";
 
 const mock = createSupabaseMock();
-const adminMock = createSupabaseMock();
 const getDomainAccess = vi.fn();
 vi.mock("@/lib/supabase/server", () => ({
   createClient: async () => mock.client,
 }));
-// Staff reading a customer's analysis come through the service role,
-// because the customer's own policy is what refused the first read.
-vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => adminMock.client }));
 vi.mock("@/lib/domainAccess", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/domainAccess")>()),
   getDomainAccess: (...a: unknown[]) => getDomainAccess(...a),
@@ -69,7 +65,6 @@ async function renderPage() {
 
 beforeEach(() => {
   mock.reset();
-  adminMock.reset();
   vi.clearAllMocks();
   mock.getUser.mockResolvedValue({ data: { user: { id: "user-1" } } });
   // Not staff unless a test says so.
@@ -204,8 +199,8 @@ describe("an admin opening a customer's analysis", () => {
     // The customer-scoped read finds nothing: this bill is not theirs.
     mock.queueResult("bills", { data: null, error: null });
     getDomainAccess.mockResolvedValue(access);
-    adminMock.queueResult("bills", { data: BILL, error: null });
-    adminMock.queueResult("cases", { data: { ...CASE, ...caseOverrides }, error: null });
+    mock.queueResult("bills", { data: BILL, error: null });
+    mock.queueResult("cases", { data: { ...CASE, ...caseOverrides }, error: null });
   }
 
   it("reads it when they have client_data access", async () => {
@@ -214,7 +209,16 @@ describe("an admin opening a customer's analysis", () => {
     const captured = await renderPage();
 
     expect(captured.analysis).toBeDefined();
-    expect(adminMock.from).toHaveBeenCalledWith("bills");
+  });
+
+  it("is refused when the database does not show them this customer's bill", async () => {
+    // A contractor who has not been assigned the customer: their role
+    // reaches client data, and their own read still finds nothing.
+    mock.queueResult("bills", { data: null, error: null });
+    mock.queueResult("bills", { data: null, error: null });
+    getDomainAccess.mockResolvedValue("assigned_only");
+
+    await expect(renderPage()).rejects.toThrow();
   });
 
   it("is refused without it", async () => {
@@ -222,7 +226,6 @@ describe("an admin opening a customer's analysis", () => {
     getDomainAccess.mockResolvedValue("none");
 
     await expect(renderPage()).rejects.toThrow();
-    expect(adminMock.from).not.toHaveBeenCalled();
   });
 
   it("still shows them the appeal letter on a case at the decision point", async () => {
@@ -256,7 +259,6 @@ describe("an admin opening a customer's analysis", () => {
     const captured = await renderPage();
 
     expect(captured.atDecisionPoint).toBe(true);
-    expect(adminMock.from).not.toHaveBeenCalled();
   });
 });
 

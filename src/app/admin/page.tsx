@@ -5,12 +5,30 @@ import OpsPanel from "@/components/admin/OpsPanel";
 import { WalletIcon, UploadsIcon, SupportIcon } from "@/components/admin/icons";
 import { createClient } from "@/lib/supabase/server";
 import { COMPLETED_STATUSES, PENDING_REVIEW_STATUSES } from "@/lib/caseStatus";
+import { getDomainAccess, hasDomainAccess } from "@/lib/domainAccess";
 import { bucketRevenueByMonth, caseStatusSegments } from "@/lib/adminAnalytics";
 
 const REVENUE_MONTHS = 7;
 
 export default async function AdminDashboardPage() {
   const supabase = await createClient();
+
+  // A role that cannot read cases or payments gets no rows back, and a
+  // count of no rows is 0. Leave those figures out rather than print them.
+  const [seesCustomers, seesFinance] = (
+    await Promise.all([getDomainAccess(supabase, "client_data"), getDomainAccess(supabase, "finance")])
+  ).map(hasDomainAccess);
+
+  if (!seesCustomers && !seesFinance) {
+    return (
+      <div className="rounded-2xl bg-white p-8 shadow-sm">
+        <h1 className="font-serif text-2xl font-bold text-gray-900">Welcome</h1>
+        <p className="mt-2 text-sm text-gray-500">
+          Your role doesn&apos;t include customer or payment figures. Use the menu to open your sections.
+        </p>
+      </div>
+    );
+  }
 
   const revenueWindowStart = new Date();
   revenueWindowStart.setMonth(revenueWindowStart.getMonth() - (REVENUE_MONTHS - 1), 1);
@@ -32,7 +50,11 @@ export default async function AdminDashboardPage() {
     supabase.from("bills").select("id", { count: "exact", head: true }),
     supabase.from("support_tickets").select("id", { count: "exact", head: true }),
     supabase.from("payment_records").select("amount").eq("status", "paid"),
-    supabase.from("profiles").select("id", { count: "exact", head: true }).eq("role", "customer").eq("status", "active"),
+    supabase
+      .from("profiles")
+      .select("id", { count: "exact", head: true })
+      .eq("role", "customer")
+      .eq("status", "active"),
     supabase.from("payment_records").select("id", { count: "exact", head: true }).eq("status", "pending"),
     supabase
       .from("payment_records")
@@ -59,32 +81,43 @@ export default async function AdminDashboardPage() {
 
   const iconStats = [
     {
+      shown: seesFinance,
       label: "Total Revenue",
       value: `$${totalRevenue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
       trend: null,
       bg: "bg-primary-500",
       icon: WalletIcon,
     },
-    { label: "Upload count", value: (uploadCount ?? 0).toLocaleString(), trend: null, bg: "bg-blue-500", icon: UploadsIcon },
     {
+      shown: seesCustomers,
+      label: "Upload count",
+      value: (uploadCount ?? 0).toLocaleString(),
+      trend: null,
+      bg: "bg-blue-500",
+      icon: UploadsIcon,
+    },
+    {
+      shown: seesCustomers,
       label: "Support tickets",
       value: (supportTicketCount ?? 0).toLocaleString(),
       trend: null,
       bg: "bg-accent-500",
       icon: SupportIcon,
     },
-  ];
+  ].filter((s) => s.shown);
 
   return (
     <div>
-      <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {stats.map((s) => (
-          <div key={s.label} className="rounded-2xl bg-white p-5 shadow-sm">
-            <p className="text-sm text-gray-400">{s.label}</p>
-            <p className={`mt-2 text-2xl font-bold ${s.tone}`}>{s.value}</p>
-          </div>
-        ))}
-      </div>
+      {seesCustomers && (
+        <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          {stats.map((s) => (
+            <div key={s.label} className="rounded-2xl bg-white p-5 shadow-sm">
+              <p className="text-sm text-gray-400">{s.label}</p>
+              <p className={`mt-2 text-2xl font-bold ${s.tone}`}>{s.value}</p>
+            </div>
+          ))}
+        </div>
+      )}
 
       <div className="mb-6 grid gap-4 sm:grid-cols-3">
         {iconStats.map((s) => {
@@ -108,23 +141,32 @@ export default async function AdminDashboardPage() {
 
       <div className="grid gap-4 lg:grid-cols-[1fr_320px]">
         <div className="flex min-w-0 flex-col gap-4">
-          <div className="grid min-w-0 gap-4 md:grid-cols-2">
-            <div className="min-w-0 rounded-2xl bg-white p-6 shadow-sm">
-              <h2 className="mb-4 text-sm font-semibold text-gray-800">System Health & Reporting</h2>
-              <RevenueChart months={revenueMonths} />
-            </div>
-            <div className="min-w-0 rounded-2xl bg-white p-6 shadow-sm">
-              <h2 className="mb-4 text-sm font-semibold text-gray-800">Case Status Distribution</h2>
-              <DonutChart segments={statusSegments} />
-            </div>
+          <div className={`grid min-w-0 gap-4 ${seesFinance && seesCustomers ? "md:grid-cols-2" : ""}`}>
+            {seesFinance && (
+              <div className="min-w-0 rounded-2xl bg-white p-6 shadow-sm">
+                <h2 className="mb-4 text-sm font-semibold text-gray-800">System Health & Reporting</h2>
+                <RevenueChart months={revenueMonths} />
+              </div>
+            )}
+            {seesCustomers && (
+              <div className="min-w-0 rounded-2xl bg-white p-6 shadow-sm">
+                <h2 className="mb-4 text-sm font-semibold text-gray-800">Case Status Distribution</h2>
+                <DonutChart segments={statusSegments} />
+              </div>
+            )}
           </div>
 
-          <div className="min-w-0 rounded-2xl bg-white p-6 shadow-sm">
-            <CaseTable />
-          </div>
+          {seesCustomers && (
+            <div className="min-w-0 rounded-2xl bg-white p-6 shadow-sm">
+              <CaseTable />
+            </div>
+          )}
         </div>
 
-        <OpsPanel activeAccounts={activeAccounts ?? 0} pendingPayments={pendingPayments ?? 0} />
+        <OpsPanel
+          activeAccounts={seesCustomers ? (activeAccounts ?? 0) : null}
+          pendingPayments={seesFinance ? (pendingPayments ?? 0) : null}
+        />
       </div>
     </div>
   );

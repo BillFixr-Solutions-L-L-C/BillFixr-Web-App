@@ -32,8 +32,9 @@ export default function OpsPanel({
   activeAccounts,
   pendingPayments,
 }: {
-  activeAccounts: number;
-  pendingPayments: number;
+  /** null when the viewer's role does not cover it. */
+  activeAccounts: number | null;
+  pendingPayments: number | null;
 }) {
   return (
     <div className="flex min-w-0 flex-col gap-4">
@@ -43,8 +44,10 @@ export default function OpsPanel({
       </Card>
 
       <Card title="User Management Snapshots">
-        <Row label="Active Accounts" value={activeAccounts.toLocaleString()} />
-        <Row label="Pending Payments" value={pendingPayments.toLocaleString()} highlight={pendingPayments > 0} />
+        {activeAccounts !== null && <Row label="Active Accounts" value={activeAccounts.toLocaleString()} />}
+        {pendingPayments !== null && (
+          <Row label="Pending Payments" value={pendingPayments.toLocaleString()} highlight={pendingPayments > 0} />
+        )}
       </Card>
 
       <Card title="Automation Alerts">

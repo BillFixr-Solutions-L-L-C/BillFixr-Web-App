@@ -1,6 +1,5 @@
 import { notFound } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
-import { createAdminClient } from "@/lib/supabase/admin";
 import { getDomainAccess, hasDomainAccess } from "@/lib/domainAccess";
 import { getBillDocuments } from "@/lib/billDocuments";
 import { EMPTY_BILL_ANALYSIS, type BillAnalysis } from "@/lib/billAnalysis";
@@ -43,8 +42,9 @@ export async function renderDocumentAnalysis(id: string, staffCaseId: string | n
   // existed without being able to read it. Reported 2026-11-24.
   //
   // Gated on the same client_data access every other admin view of a
-  // customer's documents uses, and read with the service role because the
-  // customer's own RLS policy is what refused the first read. Nothing is
+  // customer's documents uses. The read is the staff member's own, so the
+  // database decides whose bill this is: it used the service role, which
+  // let someone limited to assigned customers open any bill. Nothing is
   // written here, and the decision-point buttons are withheld below:
   // Re-scan spends the customer's allowance and Proceed writes to their
   // provider, and neither is staff's to press.
@@ -53,7 +53,7 @@ export async function renderDocumentAnalysis(id: string, staffCaseId: string | n
     if (!hasDomainAccess(await getDomainAccess(supabase, "client_data"))) {
       notFound();
     }
-    const { data: asStaff } = await createAdminClient().from("bills").select(COLUMNS).eq("id", id).single();
+    const { data: asStaff } = await supabase.from("bills").select(COLUMNS).eq("id", id).single();
     bill = asStaff;
   }
 
@@ -71,11 +71,7 @@ export async function renderDocumentAnalysis(id: string, staffCaseId: string | n
 
   const CASE_COLUMNS =
     "id, status, errors_detected, appeal_letter_text, provider_email, letter_sent_at, negotiation_id, rescanned_at, rescan_count";
-  // Read with whichever client could see the bill: the customer's own
-  // policy refuses a case that is not theirs, and staff got here only by
-  // passing the client_data check above.
-  const reader = viewingAsStaff ? createAdminClient() : supabase;
-  const { data: caseRow } = await reader
+  const { data: caseRow } = await supabase
     .from("cases")
     .select(CASE_COLUMNS)
     .eq("bill_id", bill.id)

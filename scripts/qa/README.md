@@ -82,8 +82,26 @@ them installed somewhere else.
 | `_rmuser.mjs` | deletes that account and its rows | `--apply`, scoped to a recorded id |
 | `_payclean.mjs` | deletes payment rows Stripe says never paid | `--apply`, Stripe-confirmed only |
 | `_e2e.mjs` | drives the whole flow in a browser | spends test-mode money only |
+| `_e2e_checkout.mjs` | Proceed, provider reply, checkout and unlock, with a pass or fail per step (`email`, `paper` or `same`) | QA account and sink addresses only |
 | `login.mjs` | mints a login link for an account (helper) | — |
 
 ## Output
 
 Everything written goes to `scripts/qa/.out/`, which is gitignored.
+
+### Admin roles, on a private local copy
+
+`admin-local/` never touches production. It needs local Supabase, the
+engine (`local_rig.py`), a mail stub (`mail.mjs`) and `next start -p 3100`,
+all pointed at 127.0.0.1; `seed.mjs` refuses any other address.
+
+| script | answers |
+| --- | --- |
+| `rls.mjs` | what the database itself lets each role read and change |
+| `roles.mjs` | every role against every admin page and action |
+| `access_ui.mjs` | what limited roles see at home; assigning a contractor |
+| `ui.mjs` | a Super Admin using the real buttons |
+
+Run `rls.mjs` after changing any policy. A policy on a table that queries
+the same table fails on every update once that table's read policy has a
+sub-select in it, and unit tests cannot see that.
