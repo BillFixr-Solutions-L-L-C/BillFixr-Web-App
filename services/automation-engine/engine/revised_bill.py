@@ -10,7 +10,7 @@ import io
 import json
 import os
 import re
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import pypdf
 
@@ -183,15 +183,68 @@ def _looks_like_pdf(file_bytes: bytes, filename: str = "", media_type: Optional[
     return (filename or "").lower().endswith(".pdf")
 
 
+def vision_reading_as_text(extracted: Dict[str, Any]) -> str:
+    """The vision model's reading, written the way a bill prints it.
+
+    This used to be `json.dumps(extracted)`, and every pattern in this
+    module matches PRINTED bills: "Balance due: $300.00". The JSON said
+    `"patient_due": 300.0` -- no label we look for, and one decimal place
+    where AMOUNT_PATTERN needs two. So no photographed bill could ever be
+    priced, however clearly it stated its balance (cases 545ad745,
+    569b513a and f627d2dc, reported 2026-12-29).
+
+    The balance is printed only when it can be believed:
+
+      - never when it is zero. The extraction schema defaults to 0.0, so
+        a zero means "not found" as often as "nothing owed", and reading
+        it as a balance would charge a share of the entire bill;
+      - never when it contradicts the page's own totals.
+
+    Left out, the bill is unreadable to read_unagreed_balance and goes to
+    a person, which is the right answer to both.
+    """
+    def money(value: Any) -> float:
+        try:
+            return round(float(value or 0), 2)
+        except (TypeError, ValueError):
+            return 0.0
+
+    lines: List[str] = []
+    if extracted.get("provider_name"):
+        lines.append(f"Provider: {extracted['provider_name']}")
+    if extracted.get("account_number"):
+        lines.append(f"Account number: {extracted['account_number']}")
+    if extracted.get("statement_date"):
+        lines.append(f"Statement date: {extracted['statement_date']}")
+    for item in extracted.get("line_items") or []:
+        if isinstance(item, dict):
+            label = " ".join(str(item.get(k) or "") for k in ("date", "cpt_code", "description")).strip()
+            lines.append(f"{label}: ${money(item.get('charge_amount')):,.2f}")
+    total, paid, due = (money(extracted.get(k)) for k in ("total_billed", "insurance_paid", "patient_due"))
+    if total > 0:
+        lines.append(f"Total charges: ${total:,.2f}")
+    if paid > 0:
+        lines.append(f"Insurance paid: ${paid:,.2f}")
+    contradicts = total > 0 and paid > 0 and abs(max(0.0, total - paid) - due) > 0.02
+    if due > 0 and not contradicts:
+        lines.append(f"Balance due: ${due:,.2f}")
+    return "\n".join(lines)
+
+
 async def _read_with_vision(file_bytes: bytes, filename: str, fallback: str = "") -> str:
     """The vision model's reading of a document, or `fallback` if it cannot."""
+    return await _read_files_with_vision([(file_bytes, filename)], fallback)
+
+
+async def _read_files_with_vision(files: List[tuple], fallback: str = "") -> str:
+    """One reading of several files, which are the pages of one bill."""
     # TESTING keeps tests off the network.
     if os.getenv("TESTING"):
         return fallback
     try:
         from engine.vision_extractor import VisionExtractor
-        extracted = await VisionExtractor().extract_bill_multi([(file_bytes, filename)])
-        return json.dumps(extracted)
+        extracted = await VisionExtractor().extract_bill_multi(files)
+        return vision_reading_as_text(extracted) or fallback
     except Exception as e:
         print(f"Warning: vision model could not read the revised bill ({e}).")
         return fallback
@@ -230,6 +283,77 @@ async def read_attachment(
 
     # Scanned PDF: no usable text layer.
     return await _read_with_vision(file_bytes, filename, fallback=text)
+
+
+async def read_attachments(documents: List[Dict[str, Any]]) -> str:
+    """The text of a bill that arrived as one file or as many.
+
+    A billing office photographing a five-page statement sends five
+    JPEGs. Only the first was ever read, in whatever order the mail
+    client attached them, so the page carrying the balance was usually
+    not the one we looked at. Images are therefore read together, in one
+    call, as the pages of one document.
+    """
+    images = [
+        d for d in documents if not _looks_like_pdf(d["content"], d["filename"], d.get("media_type"))
+    ]
+    parts: List[str] = []
+    for doc in documents:
+        if not any(doc is image for image in images):
+            parts.append(await read_attachment(doc["content"], doc["filename"], doc.get("media_type")))
+    if images:
+        parts.append(await _read_files_with_vision([(d["content"], d["filename"]) for d in images]))
+    return "\n".join(p for p in parts if p and p.strip())
+
+
+def in_page_order(documents: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Files numbered as a sequence, in that sequence; anything else as sent.
+
+    Phone photos are named 1001281044.jpg, 1001281045.jpg... and a mail
+    client attaches them in any order it likes. Names that differ only in
+    their digits are such a sequence. Names that do not are left alone,
+    because the sender's order is then the only evidence there is.
+    """
+    names = [str(d.get("filename") or "").lower() for d in documents]
+    if len({re.sub(r"\d+", "#", n) for n in names}) != 1 or not re.search(r"\d", names[0]):
+        return list(documents)
+    return sorted(documents, key=lambda d: [int(x) for x in re.findall(r"\d+", d["filename"])])
+
+
+def combine_documents(documents: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Every page of the bill as the one file the fee releases.
+
+    The negotiation stores a single document. Storing only the first page
+    of five would sell the customer a fifth of their bill. One file is
+    kept exactly as it came.
+    """
+    if not documents:
+        return None
+    if len(documents) == 1:
+        return documents[0]
+    from PIL import Image, ImageOps
+
+    writer = pypdf.PdfWriter()
+    for doc in in_page_order(documents):
+        try:
+            if _looks_like_pdf(doc["content"], doc["filename"], doc.get("media_type")):
+                pdf = doc["content"]
+            else:
+                # Phones record rotation in EXIF, which a PDF ignores.
+                image = ImageOps.exif_transpose(Image.open(io.BytesIO(doc["content"]))).convert("RGB")
+                buffer = io.BytesIO()
+                image.save(buffer, format="PDF", resolution=150.0)
+                pdf = buffer.getvalue()
+            pages = list(pypdf.PdfReader(io.BytesIO(pdf)).pages)
+            for page in pages:
+                writer.add_page(page)
+        except Exception as exc:
+            print(f"[REVISED-BILL] could not add {doc.get('filename')} to the combined bill ({exc})", flush=True)
+    if not writer.pages:
+        return documents[0]
+    out = io.BytesIO()
+    writer.write(out)
+    return {"filename": "revised_bill.pdf", "content": out.getvalue(), "media_type": "application/pdf", "kind": "pdf"}
 
 
 def save_pdf(negotiation_id: str, pdf_bytes: bytes, base_dir: Optional[str] = None) -> str:

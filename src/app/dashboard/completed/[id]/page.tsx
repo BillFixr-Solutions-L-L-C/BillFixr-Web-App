@@ -5,7 +5,7 @@ import { isCaseCompleted, nothingIsOwed } from "@/lib/caseStatus";
 import { buildCaseDocumentRows } from "@/lib/caseDocuments";
 import { loadNegotiation } from "@/lib/caseEngineLetters";
 import { isSuccessFeePaid } from "@/lib/successFeePaid";
-import { engineLetters, providerReplies } from "@/lib/negotiationDocuments";
+import { engineLetters, providerBills, providerReplies } from "@/lib/negotiationDocuments";
 import ProviderReplyCard from "@/components/dashboard/ProviderReplyCard";
 import PageHeading from "@/components/dashboard/PageHeading";
 import CaseDocumentList from "@/components/dashboard/CaseDocumentList";
@@ -108,6 +108,11 @@ export default async function CompletedCaseDetailPage({ params }: { params: Prom
     // been paid for".
     completionFeePaid: settledUp,
     revisedBillUrl: `/api/dashboard/cases/${id}/revised-bill/pdf`,
+    // The provider's own copies, which were on the active case and
+    // disappeared from the record the moment it completed.
+    providerBills: providerBills(negotiation),
+    providerBillUrl: (messageId, index) =>
+      `/api/dashboard/cases/${id}/replies/${messageId}/attachments/${index}`,
   });
 
   const stats = [

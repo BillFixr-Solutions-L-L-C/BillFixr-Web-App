@@ -5,7 +5,7 @@ const h = vi.hoisted(() => ({
   from: vi.fn(),
   getDomainAccess: vi.fn(),
   hasDomainAccess: vi.fn(),
-  fetchReplyAttachment: vi.fn(),
+  fetchReplyAttachmentForStaff: vi.fn(),
   isBackendConfigured: vi.fn(),
 }));
 
@@ -17,7 +17,7 @@ vi.mock("@/lib/domainAccess", () => ({
   hasDomainAccess: h.hasDomainAccess,
 }));
 vi.mock("@/lib/automation-engine", () => ({
-  fetchReplyAttachment: (...a: unknown[]) => h.fetchReplyAttachment(...a),
+  fetchReplyAttachmentForStaff: (...a: unknown[]) => h.fetchReplyAttachmentForStaff(...a),
 }));
 vi.mock("@/lib/aiStack", () => ({ isBackendConfigured: (...a: unknown[]) => h.isBackendConfigured(...a) }));
 
@@ -46,7 +46,7 @@ function ready(opts: Parameters<typeof rows>[0] = {}) {
   h.getDomainAccess.mockResolvedValue("full");
   h.hasDomainAccess.mockReturnValue(true);
   h.isBackendConfigured.mockReturnValue(true);
-  h.fetchReplyAttachment.mockResolvedValue(
+  h.fetchReplyAttachmentForStaff.mockResolvedValue(
     new Response("PDFBYTES", { status: 200, headers: { "Content-Type": "application/pdf" } }),
   );
 }
@@ -68,12 +68,12 @@ describe("GET /api/admin/cases/[id]/replies/[messageId]/attachments/[index]", ()
     expect(res.status).toBe(200);
     expect(await res.text()).toBe("PDFBYTES");
     expect(res.headers.get("Content-Type")).toBe("application/pdf");
-    expect(h.fetchReplyAttachment).toHaveBeenCalledWith("neg-1", "msg-1", 0);
+    expect(h.fetchReplyAttachmentForStaff).toHaveBeenCalledWith("neg-1", "msg-1", 0);
   });
 
   it("serves a scan under its own type, not as a PDF", async () => {
     ready();
-    h.fetchReplyAttachment.mockResolvedValue(
+    h.fetchReplyAttachmentForStaff.mockResolvedValue(
       new Response("PNG", { status: 200, headers: { "Content-Type": "image/png" } }),
     );
 
@@ -96,7 +96,7 @@ describe("GET /api/admin/cases/[id]/replies/[messageId]/attachments/[index]", ()
     // same session that holds their admin cookie. text/html here is
     // stored XSS aimed at the most privileged reader in the product.
     ready();
-    h.fetchReplyAttachment.mockResolvedValue(
+    h.fetchReplyAttachmentForStaff.mockResolvedValue(
       new Response("<script>x</script>", { status: 200, headers: { "Content-Type": "text/html" } }),
     );
 
@@ -108,7 +108,7 @@ describe("GET /api/admin/cases/[id]/replies/[messageId]/attachments/[index]", ()
 
   it("never echoes a filename the sender chose", async () => {
     ready();
-    h.fetchReplyAttachment.mockResolvedValue(
+    h.fetchReplyAttachmentForStaff.mockResolvedValue(
       new Response("x", {
         status: 200,
         headers: { "Content-Type": "application/pdf", "Content-Disposition": 'inline; filename="../../etc/passwd"' },
@@ -126,7 +126,7 @@ describe("GET /api/admin/cases/[id]/replies/[messageId]/attachments/[index]", ()
     ready();
     h.getUser.mockResolvedValue({ data: { user: null } });
     expect((await GET(request(), { params: params() })).status).toBe(401);
-    expect(h.fetchReplyAttachment).not.toHaveBeenCalled();
+    expect(h.fetchReplyAttachmentForStaff).not.toHaveBeenCalled();
   });
 
   it("refuses a signed-in customer", async () => {
@@ -135,14 +135,14 @@ describe("GET /api/admin/cases/[id]/replies/[messageId]/attachments/[index]", ()
     // and every other customer's files.
     ready({ role: "user" });
     expect((await GET(request(), { params: params() })).status).toBe(403);
-    expect(h.fetchReplyAttachment).not.toHaveBeenCalled();
+    expect(h.fetchReplyAttachmentForStaff).not.toHaveBeenCalled();
   });
 
   it("refuses an admin without client data access", async () => {
     ready();
     h.hasDomainAccess.mockReturnValue(false);
     expect((await GET(request(), { params: params() })).status).toBe(403);
-    expect(h.fetchReplyAttachment).not.toHaveBeenCalled();
+    expect(h.fetchReplyAttachmentForStaff).not.toHaveBeenCalled();
   });
 
   it("answers 404 for a case that does not exist or has no negotiation", async () => {
@@ -150,7 +150,7 @@ describe("GET /api/admin/cases/[id]/replies/[messageId]/attachments/[index]", ()
     expect((await GET(request(), { params: params() })).status).toBe(404);
     ready({ negotiationId: null });
     expect((await GET(request(), { params: params() })).status).toBe(404);
-    expect(h.fetchReplyAttachment).not.toHaveBeenCalled();
+    expect(h.fetchReplyAttachmentForStaff).not.toHaveBeenCalled();
   });
 
   it("rejects an index that is not a plain position", async () => {
@@ -161,7 +161,7 @@ describe("GET /api/admin/cases/[id]/replies/[messageId]/attachments/[index]", ()
       ready();
       const res = await GET(request(), { params: params(index) });
       expect(res.status, index).toBe(404);
-      expect(h.fetchReplyAttachment, index).not.toHaveBeenCalled();
+      expect(h.fetchReplyAttachmentForStaff, index).not.toHaveBeenCalled();
     }
   });
 
@@ -169,7 +169,7 @@ describe("GET /api/admin/cases/[id]/replies/[messageId]/attachments/[index]", ()
     ready();
     const res = await GET(request(), { params: params("3") });
     expect(res.status).toBe(200);
-    expect(h.fetchReplyAttachment).toHaveBeenCalledWith("neg-1", "msg-1", 3);
+    expect(h.fetchReplyAttachmentForStaff).toHaveBeenCalledWith("neg-1", "msg-1", 3);
     expect(res.headers.get("Content-Disposition")).toContain("provider-attachment-4.pdf");
   });
 
@@ -179,14 +179,14 @@ describe("GET /api/admin/cases/[id]/replies/[messageId]/attachments/[index]", ()
     expect((await GET(request(), { params: params() })).status).toBe(503);
 
     ready();
-    h.fetchReplyAttachment.mockRejectedValue(new Error("ECONNREFUSED"));
+    h.fetchReplyAttachmentForStaff.mockRejectedValue(new Error("ECONNREFUSED"));
     expect((await GET(request(), { params: params() })).status).toBe(502);
   });
 
   it("flattens any engine refusal to 404", async () => {
     for (const status of [404, 403, 500]) {
       ready();
-      h.fetchReplyAttachment.mockResolvedValue(new Response("no", { status }));
+      h.fetchReplyAttachmentForStaff.mockResolvedValue(new Response("no", { status }));
       expect((await GET(request(), { params: params() })).status, String(status)).toBe(404);
     }
   });

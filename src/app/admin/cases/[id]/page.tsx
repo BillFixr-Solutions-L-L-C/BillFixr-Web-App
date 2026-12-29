@@ -21,6 +21,7 @@ import HeldSettlementPanel from "@/components/admin/HeldSettlementPanel";
 import CloseNoResponsePanel from "@/components/admin/CloseNoResponsePanel";
 import CloseDisputedPanel from "@/components/admin/CloseDisputedPanel";
 import CloseCasePanel from "@/components/admin/CloseCasePanel";
+import PriceHeldBillPanel from "@/components/admin/PriceHeldBillPanel";
 import AcceptSettlementPanel from "@/components/admin/AcceptSettlementPanel";
 import PaperReplyPanel from "@/components/admin/PaperReplyPanel";
 import CounterOfferPanel from "@/components/admin/CounterOfferPanel";
@@ -115,6 +116,14 @@ export default async function CaseDetailPage({ params }: { params: Promise<{ id:
     providerHasResponded(negotiation.status) &&
     negotiation.settled_amount == null &&
     !isCaseCompleted(caseRow.status)
+      ? negotiation
+      : null;
+
+  // A bill the engine is withholding because it could not read what it
+  // asks for. Offered instead of recording a settlement, which would ask
+  // the provider to send the bill they have already sent.
+  const heldBill =
+    negotiation && !negotiation.revised_bill_available && negotiation.messages.some((m) => m.attachments_locked)
       ? negotiation
       : null;
 
@@ -404,7 +413,11 @@ export default async function CaseDetailPage({ params }: { params: Promise<{ id:
             />
           )}
 
-          {acceptable && !heldSettlement && (
+          {heldBill && (
+            <PriceHeldBillPanel caseId={id} patientBalance={patientBalance(heldBill)} canPrice={canOverride} />
+          )}
+
+          {acceptable && !heldSettlement && !heldBill && (
             <AcceptSettlementPanel
               caseId={id}
               patientBalance={patientBalance(acceptable)}

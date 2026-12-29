@@ -242,6 +242,10 @@ export type AutomationMessage = {
    *  of base64 and this type is the body of every negotiation read.
    *  Absent on every message recorded before attachments were kept. */
   attachments?: AutomationMessageAttachment[];
+  /** Those files are withheld until the completion fee is paid: a bill
+   *  that may carry a reduction nobody has priced yet. The engine answers
+   *  402 for them. Already false once the fee is paid. */
+  attachments_locked?: boolean;
 };
 
 /** One file on a provider's reply, listed rather than carried. */

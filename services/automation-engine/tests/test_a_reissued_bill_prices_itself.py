@@ -15,7 +15,8 @@ So the figure now comes off the document, and the point of
 `read_unagreed_balance` is knowing when it cannot be trusted to. A fee
 charged on a misread number is worse than no fee at all: the customer
 finds out before we do. Confident readings price themselves and raise the
-fee; everything else shows the bill free and asks a person.
+fee; everything else asks a person. Since 2026-12-29 a bill we could not
+price is withheld while they answer, not left free.
 
 The fee is still a share of the REDUCTION and never of the bill -- see
 docs/FEES.md and TestTheFeeIsOnTheReductionOnly, which checks the
@@ -252,7 +253,7 @@ class TestTheFeeIsOnTheReductionOnly:
 # --- when we cannot price it ----------------------------------------------
 
 
-class TestAnUnpricedBillIsFreeAndFlagged:
+class TestAnUnpricedBillIsNeverChargedAndIsFlagged:
     @pytest.mark.parametrize(
         "pdf_text",
         [
@@ -262,7 +263,7 @@ class TestAnUnpricedBillIsFreeAndFlagged:
             "Statement. Balance due 2500.00 for account REISSUE-1.",      # higher
         ],
     )
-    def test_nothing_is_charged_and_nothing_is_locked(self, pdf_text):
+    def test_nothing_is_charged(self, pdf_text):
         neg = _negotiation()
 
         after = _deliver(neg, "Statement attached.", pdf_text)
@@ -279,18 +280,18 @@ class TestAnUnpricedBillIsFreeAndFlagged:
             "Statement. Balance due 2000.00 for account REISSUE-1.",
         ],
     )
-    def test_the_file_stays_on_the_reply_where_it_is_free_to_open(self, pdf_text):
-        # The Itemised Bill row. Withholding a document we cannot even
-        # price would be charging for a promise over again.
+    def test_the_file_is_kept_on_the_reply(self, pdf_text):
+        # Kept either way. Whether it can be opened is a separate question,
+        # answered in test_a_photographed_bill_is_read_and_withheld.py.
         neg = _negotiation()
         _deliver(neg, "Statement attached.", pdf_text)
 
         messages = _inbound(neg["id"])
         assert [len(m["attachments"]) for m in messages] == [1]
 
-    def test_the_customer_can_actually_fetch_it(self):
+    def test_a_bill_that_saves_nothing_can_be_opened_for_nothing(self):
         neg = _negotiation()
-        _deliver(neg, "Statement attached.", "Statement for your records, account REISSUE-1.")
+        _deliver(neg, "Statement attached.", "Statement. Balance due 2000.00 for account REISSUE-1.")
         message = _inbound(neg["id"])[0]
 
         r = client.get(

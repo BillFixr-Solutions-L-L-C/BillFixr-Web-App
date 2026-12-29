@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { getDomainAccess, hasDomainAccess } from "@/lib/domainAccess";
-import { fetchReplyAttachment } from "@/lib/automation-engine";
+import { fetchReplyAttachmentForStaff } from "@/lib/automation-engine";
 import { isBackendConfigured } from "@/lib/aiStack";
 import { servedBillFile } from "@/lib/revisedBillFile";
 
@@ -14,10 +14,9 @@ import { servedBillFile } from "@/lib/revisedBillFile";
 // auditing it" is a claim nobody could verify while the only way to the
 // file was the customer's own route.
 //
-// Nothing here is withheld by the completion fee and nothing here needs
-// to be: a message the engine recognised as the CORRECTED bill stores no
-// attachment at all, so the document that fee buys is not reachable
-// through this path for staff or customers. See @/lib/negotiationDocuments.
+// Uses the engine's staff URL, which has no fee gate. A bill nobody has
+// priced is withheld from the customer, and the team has to be able to
+// open it in order to price it.
 export async function GET(
   request: Request,
   { params }: { params: Promise<{ id: string; messageId: string; index: string }> },
@@ -61,7 +60,7 @@ export async function GET(
 
   let upstream: Response;
   try {
-    upstream = await fetchReplyAttachment(caseRow.negotiation_id, messageId, position);
+    upstream = await fetchReplyAttachmentForStaff(caseRow.negotiation_id, messageId, position);
   } catch (err) {
     console.error("Could not reach the engine for an attachment on case", id, err);
     return NextResponse.json({ error: "The negotiation service is unavailable." }, { status: 502 });

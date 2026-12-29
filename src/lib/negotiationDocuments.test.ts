@@ -321,4 +321,11 @@ describe("providerBills", () => {
     expect(bill.mediaType).toBeNull();
     expect(bill.size).toBeNull();
   });
+
+  it("marks a bill the engine is withholding, however it was classified", () => {
+    const [bill] = providerBills(
+      neg([billReply({ attachments_locked: true, analysis: { category: "GENERAL_INQUIRY" } })]),
+    );
+    expect(bill!.locked).toBe(true);
+  });
 });

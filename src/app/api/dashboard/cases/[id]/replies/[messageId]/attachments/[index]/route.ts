@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { fetchReplyAttachment } from "@/lib/automation-engine";
 import { isBackendConfigured } from "@/lib/aiStack";
+import { repairCompletionUnlock } from "@/lib/completionUnlock";
 import { servedBillFile } from "@/lib/revisedBillFile";
 
 // Streams a file the provider attached to one of their replies.
@@ -13,10 +14,10 @@ import { servedBillFile } from "@/lib/revisedBillFile";
 // one document a dispute letter asks for by name -- was announced and
 // never kept.
 //
-// This is NOT the corrected bill. That document is what the completion
-// fee buys; a message that is the revised bill stores no attachment at
-// all, so there is nothing reachable here that the fee withholds. The
-// customer is already shown the text of every one of these replies.
+// A priced corrected bill is never here: the engine moves it off the
+// message. A bill nobody has priced yet is here and withheld, and the
+// engine answers 402 for it (2026-12-29). That gate is the engine's; this
+// route only passes it on, as the revised-bill route does.
 //
 // The engine trusts whoever holds the API key, so the ownership check
 // here is the only thing standing between one customer and another's
@@ -67,11 +68,18 @@ export async function GET(
   let upstream: Response;
   try {
     upstream = await fetchReplyAttachment(caseRow.negotiation_id, messageId, position);
+    // Paid here, locked there -- see @/lib/completionUnlock.
+    if (upstream.status === 402 && (await repairCompletionUnlock(id, caseRow.negotiation_id))) {
+      upstream = await fetchReplyAttachment(caseRow.negotiation_id, messageId, position);
+    }
   } catch (err) {
     console.error("Could not reach the engine for an attachment on case", id, err);
     return NextResponse.json({ error: "The negotiation service is unavailable." }, { status: 502 });
   }
 
+  if (upstream.status === 402) {
+    return NextResponse.json({ error: "This bill unlocks once the fee is paid." }, { status: 402 });
+  }
   if (!upstream.ok) {
     if (upstream.status !== 404) {
       console.error("Engine returned", upstream.status, "for an attachment on case", id);

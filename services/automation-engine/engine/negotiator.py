@@ -25,7 +25,9 @@ from engine.revised_bill import (
     NO_REDUCTION,
     UNREADABLE,
     check_revised_bill,
+    combine_documents,
     read_attachment,
+    read_attachments,
     read_unagreed_balance,
     save_pdf,
 )
@@ -1587,17 +1589,95 @@ _UNPRICED_REASONS = {
 }
 
 
+# Replies that carry paperwork which is not a bill, whatever else the
+# sentence around it mentions.
+_NOT_A_BILL_CATEGORIES = {"HIPAA_AUTH_REQUESTED", "CHARITY_CARE_DOCS_REQUESTED", "DISPUTE_REJECTED"}
+
+
+def withholds_unpriced_bill(text: str, category: str, reading: Optional[Dict[str, Any]]) -> bool:
+    """Should a bill we could not price be held back until it is?
+
+    Changed 2026-12-29. These were left free, on the reasoning that the
+    fee buys a reduction and none had been established. In practice "not
+    established" meant "we failed to read it": three customers could open
+    their corrected bill, unpaid, because it had been photographed.
+
+    So a bill that MAY carry a reduction is held until a person says. One
+    we read clearly as saving nothing is not: there is no fee that would
+    ever release it.
+    """
+    if category in _NOT_A_BILL_CATEGORIES or not looks_like_revised_bill(text, category):
+        return False
+    return (reading or {}).get("reason") not in (NO_REDUCTION, HIGHER)
+
+
+async def price_held_bill(neg: Dict[str, Any], balance: Optional[float] = None) -> Dict[str, Any]:
+    """Settles what a withheld bill is worth: priced, released, or still held.
+
+    With a `balance`, a person has read the bill and that figure governs.
+    Without one the bill is read again, and only a confident reading
+    counts -- the same rule as when it first arrived.
+    """
+    if neg.get("completion_paid") or neg.get("revised_bill_available"):
+        raise ValueError("This case already has its corrected bill.")
+    if str(neg.get("status") or "").startswith("CLOSED"):
+        raise ValueError("This negotiation is closed.")
+    held = NegotiationRepository.get_held_bill(neg["id"])
+    if not held:
+        raise ValueError("There is no bill waiting for an amount on this case.")
+
+    baseline = neg.get("original_balance_due") or neg.get("total_billed")
+    text = ""
+    if balance is None:
+        text = await read_attachments(held["documents"])
+        reading = read_unagreed_balance(f"{held['body']}\n{text}", baseline)
+    else:
+        reading = read_unagreed_balance(f"Balance due: ${float(balance):.2f}", baseline)
+
+    if reading["reason"] in (NO_REDUCTION, HIGHER):
+        NegotiationRepository.release_held_bills(neg["id"])
+        NegotiationRepository.update_fields(neg["id"], escalated_at=None, escalated_reason=None)
+        add_client_notice(
+            neg["id"],
+            "Your provider's bill is ready to view",
+            "We checked the bill your provider sent. It does not lower what you owe, so there is no fee "
+            "for it and you can open it now.",
+        )
+        return {"outcome": "released", "reading": reading}
+    if not reading["confident"]:
+        return {"outcome": "held", "reading": reading}
+
+    document = combine_documents(held["documents"])
+    if not document:
+        raise ValueError("The bill has no file stored with it.")
+    NegotiationRepository.update_fields(
+        neg["id"],
+        settled_amount=reading["balance"],
+        current_offer=reading["balance"],
+        escalated_at=None,
+        escalated_reason=None,
+    )
+    receive_revised_bill(
+        NegotiationRepository.get_negotiation(neg["id"]),
+        "\n\n".join(p.strip() for p in (held["body"], text) if p and p.strip()),
+        pdf_bytes=document["content"],
+        media_type=document.get("media_type"),
+    )
+    # Last, so a failure above leaves the bill where it was, still held.
+    NegotiationRepository.move_bill_off_message(held["message_id"], REVISED_BILL_PLACEHOLDER)
+    return {"outcome": "priced", "reading": reading}
+
+
 def _hold_unpriced_bill(
-    neg: Dict[str, Any], reading: Optional[Dict[str, Any]], tracking_code: str
+    neg: Dict[str, Any], reading: Optional[Dict[str, Any]], tracking_code: str, withheld: bool = False
 ) -> None:
     """A provider sent a bill whose reduction we cannot price. Ask a person.
 
-    Deliberately not a charge and not a lock. The file stays on the reply
-    where the customer can already open it for nothing, because the fee
-    buys a REDUCTION and we have not established that there is one. The
-    two ways of getting this wrong are charging for a document that saved
-    nothing, and sitting on a document in silence -- the first was case
-    ca38e385 and the second was the whole of the 2026-12-23 report.
+    Never a charge. Whether the file is withheld meanwhile is decided by
+    withholds_unpriced_bill, and the notice has to say which. The ways of
+    getting this wrong are charging for a document that saved nothing
+    (case ca38e385), sitting on one in silence (2026-12-23), and giving
+    away the one the fee buys (2026-12-29).
 
     `NO_REDUCTION` is a complete answer rather than a problem: the
     provider reissued the same balance, there is nothing to take a share
@@ -1620,7 +1700,10 @@ def _hold_unpriced_bill(
     add_client_notice(
         neg["id"],
         "Your provider sent a bill",
-        "We've received a bill from your provider and it's on your case now, free to view. "
+        "We've received the new bill from your provider. A member of our team is confirming how much it "
+        "saves you, and we'll let you know as soon as it's ready. There is nothing to pay yet."
+        if withheld
+        else "We've received a bill from your provider and it's on your case now, free to view. "
         "A member of our team is checking what it changes before anything else happens.",
     )
     print(f"[UNPRICED-BILL] {tracking_code}: held for review -- {detail}", flush=True)
@@ -1863,18 +1946,16 @@ Analyze this hospital response according to the JSON schema.
         }
         new_status = status_map.get(cat, "IN_REVIEW")
         # After settlement, an itemized or revised bill is the hospital's revised bill.
-        # The first readable document on the message. `kind` is set by
+        # Every readable document on the message, because a photographed
+        # bill is one file per page. `kind` is set by
         # collect_readable_attachments; a caller that predates it (the
         # reply-upload route, and every existing test) passes filenames
         # only, so fall back to the extension.
-        document = next(
-            (
-                a
-                for a in (attachments or [])
-                if a.get("kind") in ("pdf", "image") or a["filename"].lower().endswith(".pdf")
-            ),
-            None,
-        )
+        documents = [
+            a
+            for a in (attachments or [])
+            if a.get("kind") in ("pdf", "image") or a["filename"].lower().endswith(".pdf")
+        ]
         # The bill has to be HERE, not promised -- see
         # revised_bill_has_arrived(). This used to accept a sentence
         # mentioning a revised bill, so "we will send it shortly" moved
@@ -1883,7 +1964,7 @@ Analyze this hospital response according to the JSON schema.
         bill_is_here = revised_bill_has_arrived(
             hospital_message_text,
             cat,
-            has_document=document is not None,
+            has_document=bool(documents),
             settled_amount=float(neg.get("settled_amount") or neg.get("current_offer") or 0.0),
             expected_account=neg.get("account_number"),
         )
@@ -1901,17 +1982,20 @@ Analyze this hospital response according to the JSON schema.
         # question can be answered -- and read here rather than twice,
         # because for a photographed bill each read is a vision call.
         document_text = ""
-        if bill_is_here and document is not None:
+        if bill_is_here and documents:
             try:
-                document_text = await read_attachment(
-                    document["content"], document["filename"], document.get("media_type")
-                )
+                if len(documents) == 1:
+                    document_text = await read_attachment(
+                        documents[0]["content"], documents[0]["filename"], documents[0].get("media_type")
+                    )
+                else:
+                    document_text = await read_attachments(documents)
             except Exception as exc:
                 # An unreadable attachment is a case for a person, not a
                 # failed ingestion: the reply itself still has to be
                 # recorded and answered.
                 print(
-                    f"[REVISED-BILL] {tracking_code}: could not read {document.get('filename')} ({exc})",
+                    f"[REVISED-BILL] {tracking_code}: could not read {len(documents)} attached file(s) ({exc})",
                     flush=True,
                 )
 
@@ -1942,14 +2026,16 @@ Analyze this hospital response according to the JSON schema.
                 settlement_agreed = True
 
         is_revised_bill = bill_is_here and settlement_agreed
+        withhold = False
         if bill_is_here and not is_revised_bill:
-            # The provider sent a bill we cannot price. It is NOT locked
-            # and NOT charged for: its file stays on the reply, free, on
-            # the Itemised Bill row, and a person decides what the
-            # reduction was. Silence here is what the whole 2026-12-23
-            # report was about, so the case says plainly that it is
-            # waiting on us.
-            _hold_unpriced_bill(neg, unagreed, tracking_code)
+            # The provider sent a bill we cannot price. Nothing is
+            # charged and a person decides what the reduction was; until
+            # then the file is kept on the reply but withheld, unless we
+            # read it clearly as saving nothing. Silence here is what the
+            # whole 2026-12-23 report was about, so the case says plainly
+            # that it is waiting on us.
+            withhold = bool(documents) and withholds_unpriced_bill(hospital_message_text, cat, unagreed)
+            _hold_unpriced_bill(neg, unagreed, tracking_code, withheld=withhold)
             analysis_data["unpriced_bill_held"] = True
         if is_revised_bill:
             new_status = "AWAITING_COMPLETION_FEE"
@@ -1968,6 +2054,11 @@ Analyze this hospital response according to the JSON schema.
             # it (case ca38e385, 2026-12-23). That route no longer trusts
             # the label, but the label should also stop lying.
             new_status = neg["status"]
+        elif withhold and new_status == "IN_REVIEW":
+            # "The new bill is attached" is often classified as a general
+            # inquiry. Left at IN_REVIEW, the provider is thanked for a
+            # promise and chased for a bill they have already sent.
+            new_status = "ITEMIZED_BILL_RECEIVED"
         analysis_data["new_status"] = new_status
 
         # If hospital revised the balance
@@ -2008,9 +2099,11 @@ Analyze this hospital response according to the JSON schema.
             # has no fee check, which is the paywall gone -- so the two
             # are deliberately exclusive.
             attachments=None if is_revised_bill else attachments,
+            attachments_locked=withhold,
         )
 
         if is_revised_bill:
+            document = combine_documents(documents)
             updated = await process_revised_bill(
                 neg,
                 hospital_message_text,

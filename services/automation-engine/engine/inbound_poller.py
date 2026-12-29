@@ -194,7 +194,12 @@ class InboundEmailPoller:
             )
             return
         try:
-            filled = NegotiationRepository.backfill_message_attachments(recorded["id"], attachments)
+            # Not analysed here, so not priced either: a bill filled in
+            # this way is withheld until someone has said what it saves.
+            category = (recorded.get("analysis") or {}).get("category")
+            filled = NegotiationRepository.backfill_message_attachments(
+                recorded["id"], attachments, locked=category == "ITEMIZED_BILL_PROVIDED"
+            )
         except Exception as exc:
             # A backfill is a repair, never a reason to fail a poll that
             # has other mail to get through.

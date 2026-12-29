@@ -26,7 +26,7 @@ from engine.negotiator import (
     PROMISE_CHASE_STATUSES, last_thread_activity, max_promise_chases, promise_chase_exhausted,
     promised_reply_days, promised_revised_bill_days,
     promise_kind, promise_window_days, send_promise_chase,
-    process_revised_bill, receive_revised_bill, review_blockers, settle_and_request_revised_bill,
+    price_held_bill, process_revised_bill, receive_revised_bill, review_blockers, settle_and_request_revised_bill,
 )
 from engine.config import ADVOCATE_EMAIL
 from engine.payments import COMMITMENT_FEE, COMPLETION_FEE_RATE, completion_fee
@@ -1663,6 +1663,10 @@ async def pay_completion_fee(negotiation_id: str, payload: Optional[PaymentConfi
     # CHARGED: the charge happened in Stripe before we are called at all.
     # A negotiation with no revised bill and no fee is still refused.
     fee_is_owed = float(neg.get("completion_fee") or 0) > 0 and bool(neg.get("revised_bill_available"))
+    # A bill withheld before anyone priced it is also one the client may
+    # have paid for: case f627d2dc settled its fee against a copy staff
+    # uploaded, while the engine still held the provider's own.
+    fee_is_owed = fee_is_owed or any(m.get("attachments_locked") for m in neg["messages"])
     if neg.get("status") != "AWAITING_COMPLETION_FEE" and not fee_is_owed:
         raise HTTPException(status_code=400, detail="No completion fee is due right now.")
     NegotiationRepository.update_fields(
@@ -1676,12 +1680,10 @@ async def pay_completion_fee(negotiation_id: str, payload: Optional[PaymentConfi
 async def get_message_attachment(negotiation_id: str, message_id: str, index: int):
     """A file the provider attached to one of their replies.
 
-    Not gated on the completion fee, and that is deliberate rather than an
-    oversight. The fee buys the CORRECTED BILL, which is stored on the
-    negotiation and served by the revised-bill routes above. A message
-    that is the revised bill has no attachments stored against it at all
-    -- see the add_message call in analyze_hospital_response -- so there
-    is nothing reachable here that the fee was ever meant to withhold.
+    Answers 402 for a bill that is withheld: one that may carry a
+    reduction nobody has priced yet. A corrected bill that HAS been
+    priced is stored on the negotiation instead and served by the
+    revised-bill routes, so its message has no attachment here at all.
 
     What is here is the rest of what a billing office sends: the itemised
     statement the dispute asked for, a financial-assistance form, a
@@ -1695,11 +1697,50 @@ async def get_message_attachment(negotiation_id: str, message_id: str, index: in
     found = NegotiationRepository.get_message_attachment(negotiation_id, message_id, index)
     if not found:
         raise HTTPException(status_code=404, detail="No such attachment.")
+    if found["withheld"]:
+        raise HTTPException(status_code=402, detail="This bill is released once the completion fee is paid.")
+    return _attachment_response(found)
+
+
+@app.get("/api/negotiations/{negotiation_id}/messages/{message_id}/attachments/{index}/staff")
+async def get_message_attachment_staff(negotiation_id: str, message_id: str, index: int):
+    """The same file without the fee gate, for the people who have to price it.
+
+    A URL of its own, like revised-bill/staff-pdf, so there is no flag a
+    customer's request could flip. The web app admin-gates it.
+    """
+    found = NegotiationRepository.get_message_attachment(negotiation_id, message_id, index)
+    if not found:
+        raise HTTPException(status_code=404, detail="No such attachment.")
+    return _attachment_response(found)
+
+
+def _attachment_response(found: Dict[str, Any]) -> Response:
     return Response(
         content=found["content"],
         media_type=found["media_type"],
         headers={"Content-Disposition": f'inline; filename="{_safe_filename(found["filename"])}"'},
     )
+
+
+class PriceHeldBillRequest(BaseModel):
+    # What the bill says is owed now. Omitted, the bill is read again.
+    balance: Optional[float] = None
+
+
+@app.post("/api/negotiations/{negotiation_id}/held-bill/price")
+async def price_held_bill_route(negotiation_id: str, payload: PriceHeldBillRequest):
+    """Prices a withheld bill, or releases it when it saves nothing."""
+    neg = NegotiationRepository.get_negotiation(negotiation_id)
+    if not neg:
+        raise HTTPException(status_code=404, detail="Negotiation session not found.")
+    if payload.balance is not None and not (0 <= payload.balance < 1e9):
+        raise HTTPException(status_code=400, detail="The balance must be zero or more.")
+    try:
+        result = await price_held_bill(neg, payload.balance)
+    except ValueError as err:
+        raise HTTPException(status_code=409, detail=str(err)) from err
+    return {**result, "negotiation": NegotiationRepository.get_negotiation(neg["id"])}
 
 
 @app.get("/api/negotiations/{negotiation_id}/revised-bill")

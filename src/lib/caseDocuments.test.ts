@@ -894,4 +894,30 @@ describe("the itemised bill the provider sent", () => {
     const none = await rowsWith({ providerBills: undefined });
     expect(none.some((r) => r.label === "Itemised Bill")).toBe(false);
   });
+
+  // Reported 2026-12-29: a photographed corrected bill opened from this
+  // row, unpaid, while "New Bill" said it had not arrived.
+  it("shows a withheld bill as one locked New Bill, with nothing to open", async () => {
+    const rows = await rowsWith({
+      providerBills: [
+        { ...BILL, locked: true },
+        { ...BILL, index: 1, locked: true },
+      ],
+    });
+    expect(rows.some((r) => r.label === "Itemised Bill")).toBe(false);
+    const newBills = rows.filter((r) => r.label === "New Bill");
+    expect(newBills).toHaveLength(1);
+    expect(newBills[0]).toMatchObject({
+      available: true,
+      locked: true,
+      awaitingPrice: true,
+      previewUrl: null,
+      downloadUrl: null,
+    });
+  });
+
+  it("gives its pages to the team and to a customer who has paid", async () => {
+    const rows = await rowsWith({ completionFeePaid: true, providerBills: [{ ...BILL, locked: true }] });
+    expect(rows.find((r) => r.label === "Itemised Bill")!.previewUrl).not.toBeNull();
+  });
 });

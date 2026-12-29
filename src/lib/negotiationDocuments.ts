@@ -165,6 +165,9 @@ export type ProviderBill = {
   mediaType: string | null;
   size: number | null;
   receivedAt: string;
+  /** Withheld by the engine until someone has priced it and the fee is
+   *  paid. Absent means free. */
+  locked?: boolean;
 };
 
 /**
@@ -199,6 +202,11 @@ export type ProviderBill = {
  * a fifth of it. The bill is shown on its own row, for nothing, and the
  * New Bill row keeps meaning the corrected bill.
  *
+ * One exception, since 2026-12-29: a bill the engine could not price may
+ * well BE the corrected bill, so the engine withholds it and it comes
+ * back here `locked`. It is not free until a person has said it saves
+ * nothing.
+ *
  * Judged by the engine's classification, not by the file: an attachment
  * on a HIPAA authorisation request or a charity-care pack is a document
  * the customer can already open from the reply itself, and it is not a
@@ -212,7 +220,8 @@ export function providerBills(
   for (const message of negotiation.messages) {
     if (message.direction !== "INBOUND") continue;
     const analysis = message.analysis as { category?: unknown } | null | undefined;
-    if (analysis?.category !== ITEMISED_BILL_CATEGORY) continue;
+    const locked = message.attachments_locked === true;
+    if (!locked && analysis?.category !== ITEMISED_BILL_CATEGORY) continue;
     for (const attachment of message.attachments ?? []) {
       bills.push({
         messageId: message.id,
@@ -221,6 +230,7 @@ export function providerBills(
         mediaType: attachment.media_type ?? null,
         size: attachment.size ?? null,
         receivedAt: message.created_at,
+        ...(locked ? { locked } : {}),
       });
     }
   }
