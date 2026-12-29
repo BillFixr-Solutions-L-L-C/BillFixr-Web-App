@@ -1815,7 +1815,8 @@ def receive_revised_bill(
         add_client_notice(
             neg["id"],
             "Negotiation complete: completion fee due",
-            f"The hospital has sent your revised bill. You saved ${savings:,.2f}. Pay the completion fee of ${fee:,.2f} to access your new bill.",
+            f"The hospital has sent your revised bill. You saved ${savings:,.2f}. Pay the completion fee of ${fee:,.2f} to access your new bill. "
+            "Any commitment fee you already paid is taken off at checkout.",
         )
         _acknowledge_revised_bill_quietly(neg, settled)
     return NegotiationRepository.get_negotiation(neg["id"])

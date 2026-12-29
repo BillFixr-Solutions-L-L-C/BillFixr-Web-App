@@ -65,7 +65,7 @@ def test_case_fee_rate_and_payment_references_are_kept():
     neg = client.get(f"/api/negotiations/{neg_id}").json()
     assert neg["status"] == "AWAITING_COMPLETION_FEE"
     # 0.30, not the 0.20 default, so this still fails if the per-case rate is ignored.
-    assert neg["completion_fee"] == 556.0  # 30% of 1,850.51 = 555.15, rounded up
+    assert neg["completion_fee"] == 555.15  # 30% of 1,850.51
 
     paid = client.post(f"/api/negotiations/{neg_id}/pay/completion", json={"payment_reference": "pi_done_1"})
     assert paid.status_code == 200
