@@ -74,17 +74,12 @@ async function handleCommitmentFee(supabase: SupabaseClient, userId: string, bil
 
   const admin = createAdminClient();
 
-  // Idempotency layer 1 (DB): reuse an existing non-failed record for this
-  // bill instead of writing a second payment_records row — a double-click
-  // or a user returning to an unfinished payment shouldn't produce two
-  // rows pointing at what should be the same charge.
-  const { data: existing } = await admin
-    .from("payment_records")
-    .select("id, processor_ref, status")
-    .eq("bill_id", billId)
-    .eq("type", "commitment_fee")
-    .neq("status", "failed")
-    .maybeSingle();
+  // Idempotency layer 1 (DB): reuse an existing record for this bill
+  // instead of writing a second payment_records row — a user returning to
+  // an unfinished payment shouldn't produce two rows pointing at what
+  // should be the same charge.
+  const { existing, failed } = await findPaymentRecord(admin, "commitment_fee", "bill_id", billId);
+  if (failed) return tryAgainShortly();
 
   return createOrReuseIntent({
     admin,
@@ -198,20 +193,8 @@ async function handleSuccessFee(supabase: SupabaseClient, userId: string, caseId
   const alreadyPaidCents = Math.round(Number(commitmentPaid?.amount ?? 0) * 100);
   const netCents = grossCents - alreadyPaidCents;
 
-  // Failed ones included. A declined card leaves the same PaymentIntent
-  // open for another try, so skipping its row meant writing a second row
-  // for it, and the webhook can only match an intent to one.
-  const { data: records, error: recordsError } = await admin
-    .from("payment_records")
-    .select("id, processor_ref, status")
-    .eq("case_id", caseId)
-    .eq("type", "success_fee")
-    .order("created_at", { ascending: false });
-  if (recordsError) {
-    console.error("Could not read the success fee records for case", caseId, recordsError);
-    return tryAgainShortly();
-  }
-  const existing = records?.find((r) => r.status === "paid") ?? records?.[0] ?? null;
+  const { existing, failed } = await findPaymentRecord(admin, "success_fee", "case_id", caseId);
+  if (failed) return tryAgainShortly();
 
   // Net amount doesn't clear Stripe's own minimum charge — the commitment
   // fee already covers it. Mark it paid directly; nothing to actually
@@ -253,6 +236,40 @@ async function handleSuccessFee(supabase: SupabaseClient, userId: string, caseId
   });
 }
 
+type PaymentRecord = { id: string; processor_ref: string | null; status: string };
+
+/**
+ * The record of this fee so far: the paid one if there is one, otherwise
+ * the latest.
+ *
+ * Failed ones included. A declined card leaves the same PaymentIntent open
+ * for another try, so skipping its row meant writing a second row for it,
+ * and the webhook can only match an intent to one.
+ *
+ * `failed` is not "none found". Treating it as that is how one bill
+ * collected six rows: two rows made the read fail, and every failed read
+ * added another.
+ */
+async function findPaymentRecord(
+  admin: ReturnType<typeof createAdminClient>,
+  type: "commitment_fee" | "success_fee",
+  column: "bill_id" | "case_id",
+  id: string,
+): Promise<{ existing: PaymentRecord | null; failed: boolean }> {
+  const { data, error } = await admin
+    .from("payment_records")
+    .select("id, processor_ref, status")
+    .eq(column, id)
+    .eq("type", type)
+    .order("created_at", { ascending: false });
+  if (error) {
+    console.error(`Could not read the ${type} records for`, column, id, error);
+    return { existing: null, failed: true };
+  }
+  const records = (data ?? []) as PaymentRecord[];
+  return { existing: records.find((r) => r.status === "paid") ?? records[0] ?? null, failed: false };
+}
+
 function tryAgainShortly() {
   return NextResponse.json(
     { error: "We can't take your payment right now. Please try again shortly." },
@@ -292,7 +309,7 @@ async function createOrReuseIntent({
   idempotencyKey,
 }: {
   admin: ReturnType<typeof createAdminClient>;
-  existing: { id: string; processor_ref: string | null; status: string } | null;
+  existing: PaymentRecord | null;
   amountCents: number;
   insertRow: { user_id: string; bill_id: string | null; case_id: string | null; type: string };
   metadata: Record<string, string>;
@@ -341,7 +358,9 @@ async function createOrReuseIntent({
   const { error } = existing
     ? await admin.from("payment_records").update(payment).eq("id", existing.id)
     : await admin.from("payment_records").insert({ ...insertRow, ...payment });
-  if (error) {
+  // 23505: a request made at the same moment has already recorded this same
+  // payment, so there is nothing left to write and it can go ahead.
+  if (error && error.code !== "23505") {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 

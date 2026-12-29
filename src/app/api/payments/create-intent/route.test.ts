@@ -138,7 +138,7 @@ describe("POST /api/payments/create-intent", () => {
     it("reuses an existing pending intent instead of creating a new one", async () => {
       serverMock.queueResult("bills", { data: READY_BILL, error: null });
       serverMock.queueResult("profiles", { data: READY_PROFILE, error: null });
-      adminMock.queueResult("payment_records", { data: { processor_ref: "pi_existing", status: "pending" }, error: null });
+      adminMock.queueResult("payment_records", { data: [{ id: "rec-1", processor_ref: "pi_existing", status: "pending" }], error: null });
       paymentIntentsRetrieve.mockResolvedValue({ id: "pi_existing", status: "requires_payment_method", client_secret: "secret_existing", amount: 500 });
 
       const res = await POST(makeRequest({ type: "commitment_fee", billId: "bill-1" }));
@@ -149,10 +149,60 @@ describe("POST /api/payments/create-intent", () => {
       expect(paymentIntentsCreate).not.toHaveBeenCalled();
     });
 
+    describe("one record per payment", () => {
+      function ready(records: unknown, intent?: Record<string, unknown>) {
+        adminMock.reset();
+        serverMock.reset();
+        serverMock.queueResult("bills", { data: READY_BILL, error: null });
+        serverMock.queueResult("profiles", { data: READY_PROFILE, error: null });
+        adminMock.queueResult("payment_records", records as { data: unknown; error: null });
+        if (intent) paymentIntentsRetrieve.mockResolvedValue({ id: "pi_1", client_secret: "secret_1", amount: 500, ...intent });
+        paymentIntentsCreate.mockResolvedValue({ id: "pi_1", client_secret: "secret_1" });
+      }
+      const pay = () => POST(makeRequest({ type: "commitment_fee", billId: "bill-1" }));
+      const PAYABLE = { clientSecret: "secret_1", intentId: "pi_1", amount: 5 };
+      const inserts = () =>
+        adminMock.from.mock.results.flatMap((r) => (r.value.insert as ReturnType<typeof vi.fn>).mock.calls);
+
+      it("reopens a declined payment instead of recording it twice", async () => {
+        ready(
+          { data: [{ id: "rec-1", processor_ref: "pi_1", status: "failed" }], error: null },
+          { status: "requires_payment_method" },
+        );
+
+        expect(await (await pay()).json()).toEqual(PAYABLE);
+        expect(inserts()).toHaveLength(0);
+      });
+
+      it("adds nothing when the records could not be read", async () => {
+        ready({ data: null, error: { message: "timeout" } });
+
+        expect((await pay()).status).toBe(503);
+        expect(paymentIntentsCreate).not.toHaveBeenCalled();
+        expect(inserts()).toHaveLength(0);
+      });
+
+      it("goes ahead when a simultaneous request recorded the payment first", async () => {
+        ready({ data: [], error: null });
+        adminMock.queueResult("payment_records", { data: null, error: { message: "duplicate key", code: "23505" } });
+
+        const res = await pay();
+        expect(res.status).toBe(200);
+        expect(await res.json()).toEqual(PAYABLE);
+      });
+
+      it("still reports any other failure to record it", async () => {
+        ready({ data: [], error: null });
+        adminMock.queueResult("payment_records", { data: null, error: { message: "disk full", code: "53100" } });
+
+        expect((await pay()).status).toBe(500);
+      });
+    });
+
     it("returns alreadyPaid without touching Stripe when the record is already paid", async () => {
       serverMock.queueResult("bills", { data: READY_BILL, error: null });
       serverMock.queueResult("profiles", { data: READY_PROFILE, error: null });
-      adminMock.queueResult("payment_records", { data: { processor_ref: "pi_paid", status: "paid" }, error: null });
+      adminMock.queueResult("payment_records", { data: [{ id: "rec-1", processor_ref: "pi_paid", status: "paid" }], error: null });
 
       const res = await POST(makeRequest({ type: "commitment_fee", billId: "bill-1" }));
 
