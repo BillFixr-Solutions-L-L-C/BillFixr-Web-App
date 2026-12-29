@@ -38,9 +38,10 @@ function request(form: FormData) {
   return { formData: async () => form } as unknown as Request;
 }
 
-function withFile(bytes = 10, type = "application/pdf", name = "letter.pdf") {
+function withFile(bytes = 10, type = "application/pdf", name = "letter.pdf", kind: string | null = "letter") {
   const form = new FormData();
   form.append("file", new File([new Uint8Array(bytes)], name, { type }));
+  if (kind) form.append("fileKind", kind);
   return form;
 }
 
@@ -79,6 +80,36 @@ describe("POST /api/admin/cases/[id]/negotiation/reply", () => {
     const [negotiationId, payload] = uploadHospitalReply.mock.calls[0];
     expect(negotiationId).toBe("neg-1");
     expect(payload.file.filename).toBe("letter.pdf");
+    expect(payload.file.kind).toBe("letter");
+  });
+
+  it("tells the engine when the file is a bill", async () => {
+    adminCaller();
+
+    await POST(request(withFile(10, "application/pdf", "bill.pdf", "bill")), { params });
+
+    expect(uploadHospitalReply.mock.calls[0][1].file.kind).toBe("bill");
+  });
+
+  it.each([null, "other"])("refuses a file described as %s", async (kind) => {
+    adminCaller();
+
+    const res = await POST(request(withFile(10, "application/pdf", "x.pdf", kind)), { params });
+
+    expect(res.status).toBe(400);
+    expect(uploadHospitalReply).not.toHaveBeenCalled();
+  });
+
+  it("says why a second bill was refused, in the engine's own words", async () => {
+    adminCaller();
+    uploadHospitalReply.mockRejectedValue(
+      new AutomationEngineError("wrapped", 409, '{"detail":"This case already has its corrected bill."}'),
+    );
+
+    const res = await POST(request(withFile()), { params });
+
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toBe("This case already has its corrected bill.");
   });
 
   it("accepts typed words with no file, for a reply given over the phone", async () => {
