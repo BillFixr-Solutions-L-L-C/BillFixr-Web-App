@@ -1,6 +1,6 @@
 import ManageAdmins, { type AdminRow, type RoleOption } from "@/components/admin/ManageAdmins";
 import { createClient } from "@/lib/supabase/server";
-import { getDomainAccess, hasDomainAccess, hasFullDomainAccess } from "@/lib/domainAccess";
+import { getDomainAccess, hasDomainAccess } from "@/lib/domainAccess";
 import AccessRestricted from "@/components/admin/AccessRestricted";
 
 type AdminProfile = {
@@ -18,17 +18,17 @@ export default async function AdminSettingsPage() {
   if (!hasDomainAccess(systemAccess)) {
     return <AccessRestricted />;
   }
-  const canWrite = hasFullDomainAccess(systemAccess);
 
   const {
     data: { user },
   } = await supabase.auth.getUser();
 
-  const [{ data: adminProfiles }, { data: roles }, { data: domainAccess }, { data: canDelete }] = await Promise.all([
+  const [{ data: adminProfiles }, { data: roles }, { data: domainAccess }, { data: canDelete }, { data: canManageRoles }] = await Promise.all([
     supabase.from("profiles").select("id, name, email, role_id, roles(name)").eq("role", "admin").order("name"),
     supabase.from("roles").select("id, name").order("name"),
     supabase.from("role_domain_access").select("role_id, access_level"),
     supabase.rpc("can_delete_accounts"),
+    supabase.rpc("can_manage_roles"),
   ]);
 
   const domainCounts = new Map<string, number>();
@@ -57,7 +57,7 @@ export default async function AdminSettingsPage() {
         roles={roleOptions}
         canDelete={Boolean(canDelete)}
         currentUserId={user?.id ?? ""}
-        canWrite={canWrite}
+        canWrite={canManageRoles === true}
       />
     </div>
   );

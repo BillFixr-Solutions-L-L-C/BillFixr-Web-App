@@ -31,12 +31,16 @@ export default function UserManagementTable({
   canDelete,
   currentUserId,
   canWrite,
+  canManageRoles,
 }: {
   accounts: AccountRow[];
   roles: RoleOption[];
   canDelete: boolean;
   currentUserId: string;
+  /** Reactivate an account, resend an invite. */
   canWrite: boolean;
+  /** Invite someone into a role. */
+  canManageRoles: boolean;
 }) {
   const router = useRouter();
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -131,7 +135,7 @@ export default function UserManagementTable({
     <div className="min-w-0 rounded-2xl bg-white p-6 shadow-sm">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-lg font-semibold text-gray-900">User Account &amp; Access Control</h2>
-        {canWrite && (
+        {canManageRoles && (
           <button
             type="button"
             onClick={() => setShowAdd(true)}

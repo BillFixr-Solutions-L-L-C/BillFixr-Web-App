@@ -213,6 +213,14 @@ try {
 
   // --- pay ----------------------------------------------------------------
   await page.getByRole("button", { name: "Scan now" }).click();
+  // The HIPAA authorisation the patient signs before paying (2026-12-23).
+  const dob = page.locator("#hipaa-dob");
+  await dob.waitFor({ state: "visible", timeout: 60_000 });
+  await dob.fill("1985-04-12");
+  await page.locator('input[type="checkbox"]').last().check();
+  await shot("05b-authorization");
+  await page.getByRole("button", { name: "I authorize" }).click();
+  step("signed the authorisation");
   await page.getByRole("button", { name: "Proceed to Payment" }).click();
   step("opening the payment form");
 

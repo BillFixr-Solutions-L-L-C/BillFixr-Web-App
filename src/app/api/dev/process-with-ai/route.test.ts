@@ -714,6 +714,22 @@ describe("POST /api/dev/process-with-ai - reading the bill with the engine", () 
 // own. That gate now has a way through for an admin, and only for an
 // admin.
 describe("an admin restarting a stalled case", () => {
+  it("reaches a case the database does not show them, when they run the pipeline", async () => {
+    // A System Admin runs the pipeline and has no access to customers.
+    serverMock.getUser.mockResolvedValue({ data: { user: { id: "admin-1" } } });
+    getDomainAccess.mockResolvedValue("full");
+    serverMock.queueResult("cases", { data: null, error: null });
+    serverMock.queueResult("profiles", { data: { role: "admin" }, error: null });
+    adminMock.queueResult("cases", {
+      data: { id: "case-1", user_id: USER.id, bill_id: "bill-1", bills: { ...BILL, analysis_result: { a: 1 } } },
+      error: null,
+    });
+
+    const res = await POST(makeRequest({ caseId: "case-1" }));
+
+    expect(await res.json()).toEqual({ ok: true, alreadyProcessed: true });
+  });
+
   function someoneElsesCase() {
     serverMock.getUser.mockResolvedValue({ data: { user: { id: "admin-1" } } });
     serverMock.queueResult("cases", {

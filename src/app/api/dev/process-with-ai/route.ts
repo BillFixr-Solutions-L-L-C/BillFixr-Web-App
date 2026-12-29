@@ -43,6 +43,9 @@ function cleanExtractedText(value: unknown): string | null {
 // a setting nobody here can read.
 export const maxDuration = 300;
 
+const CASE_COLUMNS =
+  "id, user_id, bill_id, negotiation_id, rescanned_at, rescan_count, bills(id, filename, storage_url, analysis_result, provider_name, provider_email, provider_phone, provider_address, service_date, statement_date)";
+
 export async function POST(request: Request) {
   // `force` backs the Re-scan button: read the bill again and replace the
   // analysis, rather than returning the one already stored.
@@ -66,13 +69,12 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
 
-  const { data: caseRow } = await supabase
-    .from("cases")
-    .select(
-      "id, user_id, bill_id, negotiation_id, rescanned_at, rescan_count, bills(id, filename, storage_url, analysis_result, provider_name, provider_email, provider_phone, provider_address, service_date, statement_date)",
-    )
-    .eq("id", caseId)
-    .single();
+  let { data: caseRow } = await supabase.from("cases").select(CASE_COLUMNS).eq("id", caseId).single();
+  // Whoever runs the pipeline may restart a stalled case without being able
+  // to read customers. Nothing about the case is returned to them.
+  if (!caseRow && hasFullDomainAccess(await getDomainAccess(supabase, "ai_pipeline"))) {
+    ({ data: caseRow } = await createAdminClient().from("cases").select(CASE_COLUMNS).eq("id", caseId).single());
+  }
   const bill = Array.isArray(caseRow?.bills) ? caseRow.bills[0] : caseRow?.bills;
   if (!caseRow || !bill) {
     return NextResponse.json({ error: "not found" }, { status: 404 });

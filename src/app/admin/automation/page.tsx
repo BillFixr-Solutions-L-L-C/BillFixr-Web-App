@@ -3,6 +3,7 @@ import RevenueChart from "@/components/admin/RevenueChart";
 import DonutChart from "@/components/admin/DonutChart";
 import RetryStalledCases from "@/components/admin/RetryStalledCases";
 import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { getDomainAccess, hasDomainAccess, hasFullDomainAccess } from "@/lib/domainAccess";
 import AccessRestricted from "@/components/admin/AccessRestricted";
 import { COMPLETED_STATUSES } from "@/lib/caseStatus";
@@ -53,6 +54,12 @@ export default async function AutomationMonitoringPage() {
     );
   }
 
+  // Case ids, statuses and dates only -- nothing about a person. Read with
+  // the service role because running the pipeline does not come with access
+  // to customers: a System Admin's own read returns no cases, and this
+  // screen would report a healthy, empty pipeline.
+  const pipeline = createAdminClient();
+
   const windowStart = new Date();
   windowStart.setMonth(windowStart.getMonth() - (THROUGHPUT_MONTHS - 1), 1);
 
@@ -60,11 +67,11 @@ export default async function AutomationMonitoringPage() {
     await Promise.all([
       // Anything still in the pipeline, with the timestamp needed to tell
       // "running" from "stuck".
-      supabase.from("cases").select("id, status, created_at").in("status", ["uploaded", "scanning"]),
-      supabase.from("cases").select("id", { count: "exact", head: true }).in("status", COMPLETED_STATUSES),
-      supabase.from("cases").select("id", { count: "exact", head: true }).eq("status", "analyzed"),
-      supabase.from("cases").select("created_at").gte("created_at", windowStart.toISOString()),
-      supabase.from("cases").select("id, status, created_at").order("created_at", { ascending: false }).limit(LOG_LIMIT),
+      pipeline.from("cases").select("id, status, created_at").in("status", ["uploaded", "scanning"]),
+      pipeline.from("cases").select("id", { count: "exact", head: true }).in("status", COMPLETED_STATUSES),
+      pipeline.from("cases").select("id", { count: "exact", head: true }).eq("status", "analyzed"),
+      pipeline.from("cases").select("created_at").gte("created_at", windowStart.toISOString()),
+      pipeline.from("cases").select("id, status, created_at").order("created_at", { ascending: false }).limit(LOG_LIMIT),
     ]);
 
   const open = (openRows ?? []) as CaseRow[];

@@ -116,6 +116,7 @@ export default async function UserManagementPage() {
   for (const a of accounts) counts[a.status] += 1;
 
   const { data: canDelete } = await supabase.rpc("can_delete_accounts");
+  const { data: canManageRoles } = await supabase.rpc("can_manage_roles");
 
   return (
     <div>
@@ -129,6 +130,7 @@ export default async function UserManagementPage() {
             canDelete={Boolean(canDelete)}
             currentUserId={user?.id ?? ""}
             canWrite={canWrite}
+            canManageRoles={canManageRoles === true}
           />
         </div>
 

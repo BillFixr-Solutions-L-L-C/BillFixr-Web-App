@@ -1,7 +1,6 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { getDomainAccess, hasFullDomainAccess } from "@/lib/domainAccess";
 
 // Admin accounts are never created via public signup (see
 // auto_create_profile.sql) — this is the one path that creates them.
@@ -26,7 +25,11 @@ export async function POST(request: Request) {
   if (caller?.role !== "admin") {
     return NextResponse.json({ error: "forbidden" }, { status: 403 });
   }
-  if (!hasFullDomainAccess(await getDomainAccess(supabase, "system"))) {
+  // Granting a role is granting everything that role can do, so it needs
+  // its own permission: full "system" access used to be enough, which let a
+  // System Admin make a Super Admin.
+  const { data: canManageRoles } = await supabase.rpc("can_manage_roles");
+  if (canManageRoles !== true) {
     return NextResponse.json({ error: "forbidden" }, { status: 403 });
   }
 

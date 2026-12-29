@@ -27,7 +27,7 @@ const VALID_BODY = { userId: "customer-1", roleId: "role-1" };
 
 beforeEach(() => {
   vi.clearAllMocks();
-  serverMock.rpc.mockResolvedValue({ data: "full", error: null });
+  serverMock.rpc.mockResolvedValue({ data: true, error: null });
 });
 
 describe("POST /api/admin/promote-to-admin", () => {
@@ -50,10 +50,10 @@ describe("POST /api/admin/promote-to-admin", () => {
     expect(sendEmail).not.toHaveBeenCalled();
   });
 
-  it("returns 403 when the caller lacks full system domain access", async () => {
+  it("returns 403 when the caller may not manage roles", async () => {
     serverMock.getUser.mockResolvedValue({ data: { user: CALLER } });
     serverMock.queueResult("profiles", { data: { role: "admin" }, error: null });
-    serverMock.rpc.mockResolvedValue({ data: "none", error: null });
+    serverMock.rpc.mockResolvedValue({ data: false, error: null });
     const res = await POST(makeRequest(VALID_BODY));
     expect(res.status).toBe(403);
     expect(sendEmail).not.toHaveBeenCalled();

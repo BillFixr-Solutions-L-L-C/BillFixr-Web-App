@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 import Link from "next/link";
 import AccountActions from "@/components/admin/AccountActions";
 import PromoteToAdmin from "@/components/admin/PromoteToAdmin";
+import AssignedStaff from "@/components/admin/AssignedStaff";
 import { createClient } from "@/lib/supabase/server";
 import { getDomainAccess, hasDomainAccess, hasFullDomainAccess } from "@/lib/domainAccess";
 import AccessRestricted from "@/components/admin/AccessRestricted";
@@ -29,7 +30,7 @@ export default async function AdminUserDetailPage({ params }: { params: Promise<
     return <AccessRestricted />;
   }
   const canEditStatus = hasFullDomainAccess(clientDataAccess);
-  const canPromote = hasFullDomainAccess(await getDomainAccess(supabase, "system"));
+  const { data: canManageRoles } = await supabase.rpc("can_manage_roles");
 
   const { data: profile } = await supabase
     .from("profiles")
@@ -57,6 +58,29 @@ export default async function AdminUserDetailPage({ params }: { params: Promise<
 
   const { data: canDelete } = await supabase.rpc("can_delete_accounts");
   const { data: roles } = await supabase.from("roles").select("id, name").order("name");
+
+  // Roles that only reach assigned customers (Contractor today), the people
+  // in them, and which of them have this customer.
+  let assignable: { id: string; name: string }[] = [];
+  let assignedIds: string[] = [];
+  if (canManageRoles === true) {
+    const { data: limitedRoles } = await supabase
+      .from("role_domain_access")
+      .select("role_id")
+      .eq("domain", "client_data")
+      .eq("access_level", "assigned_only");
+    const [{ data: staff }, { data: assignments }] = await Promise.all([
+      supabase
+        .from("profiles")
+        .select("id, name")
+        .eq("role", "admin")
+        .in("role_id", (limitedRoles ?? []).map((r) => r.role_id))
+        .order("name"),
+      supabase.from("staff_assignments").select("staff_id").eq("customer_id", id),
+    ]);
+    assignable = staff ?? [];
+    assignedIds = (assignments ?? []).map((a) => a.staff_id);
+  }
 
   // Figma shows a single Address line. The profile stores it in four
   // columns, so they are joined here rather than shown as four fields the
@@ -121,8 +145,12 @@ export default async function AdminUserDetailPage({ params }: { params: Promise<
           canDelete={Boolean(canDelete)}
           canWrite={canEditStatus}
         />
-        {canPromote && <PromoteToAdmin userId={profile.id} roles={roles ?? []} />}
+        {canManageRoles === true && <PromoteToAdmin userId={profile.id} roles={roles ?? []} />}
       </div>
+
+      {assignable.length > 0 && (
+        <AssignedStaff customerId={profile.id} staff={assignable} initialAssignedIds={assignedIds} />
+      )}
     </div>
   );
 }
