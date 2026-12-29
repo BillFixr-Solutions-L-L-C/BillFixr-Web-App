@@ -98,6 +98,7 @@ export default function DocumentAnalysisClient({
   canRescan = true,
   rescanHint,
   atDecisionPoint = false,
+  backTo = null,
 }: {
   analysis: BillAnalysis;
   headerInfo: HeaderField[];
@@ -125,6 +126,8 @@ export default function DocumentAnalysisClient({
    * a case under negotiation because a caller forgot a prop.
    */
   atDecisionPoint?: boolean;
+  /** Where "back" goes when it is not the customer's own screens. */
+  backTo?: { href: string; label: string } | null;
 }) {
   const t = useT();
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -201,10 +204,10 @@ export default function DocumentAnalysisClient({
       {/* My Documents lists the customer's own uploads now, so a bill
           with a case is reached from the case and goes back to it. */}
       <Link
-        href={caseId ? "/dashboard/case" : "/dashboard/documents"}
+        href={backTo?.href ?? (caseId ? "/dashboard/case" : "/dashboard/documents")}
         className="mb-4 inline-block text-sm font-medium text-primary-600 hover:text-primary-700"
       >
-        {caseId ? "← Back to your case" : "← Back to My Documents"}
+        {backTo?.label ?? (caseId ? "← Back to your case" : "← Back to My Documents")}
       </Link>
       <h1 className="font-serif text-4xl font-bold text-gray-900">{t("analysis.completeErrors")}</h1>
       <p className="mt-2 text-gray-500">{t("analysis.completeBody")}</p>

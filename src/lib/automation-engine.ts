@@ -370,8 +370,12 @@ export async function acceptOffer(negotiationId: string, acceptedAmount?: number
 // Returns the engine's own summary. Call it before deciding whether to send
 // another follow-up: chasing a provider that has already answered is the
 // worst thing this machinery can do.
+//
+// A mailbox the engine could not read comes back as a 200 with
+// `status: "error"`, not as a thrown error. Check it.
 export async function syncEngineInbox(): Promise<{
   status: string;
+  error?: string;
   new_messages_processed: number;
 }> {
   return readJson(
