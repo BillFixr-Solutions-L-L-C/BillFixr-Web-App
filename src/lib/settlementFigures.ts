@@ -1,6 +1,7 @@
 import { agreedSavings, patientBalance } from "@/lib/negotiationStatus";
 import type { AutomationNegotiation } from "@/types/automation-engine";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { isFullyRefunded } from "@/lib/refundedPayment";
 
 // Writes the agreed settlement back onto the case.
 //
@@ -60,14 +61,13 @@ export async function syncSettlementFigures(
   // settlement is later revised, the customer's invoice must still match
   // the figure it was calculated from -- the fix for that is a refund, in
   // the open, not a column quietly changing underneath a receipt.
-  const { data: chargedFee } = await admin
+  const { data: chargedFees } = await admin
     .from("payment_records")
-    .select("id")
+    .select("id, amount, refunded_amount")
     .eq("case_id", caseRow.id)
     .eq("type", "success_fee")
-    .eq("status", "paid")
-    .maybeSingle();
-  if (chargedFee) {
+    .eq("status", "paid");
+  if (chargedFees?.some((fee) => !isFullyRefunded(fee))) {
     return { written: false, reason: "fee_already_charged" };
   }
 

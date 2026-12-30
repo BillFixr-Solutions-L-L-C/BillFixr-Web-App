@@ -16,7 +16,7 @@ function clientReturning(result: { data: unknown; error: unknown }) {
       eq(col, val);
       return builder;
     },
-    limit: vi.fn(async () => result),
+    then: (resolve: (value: unknown) => unknown) => Promise.resolve(result).then(resolve),
   };
   const from = vi.fn(() => builder);
   return { client: { from } as unknown as SupabaseClient, filters, from };
@@ -28,6 +28,17 @@ describe("isSuccessFeePaid", () => {
     await expect(isSuccessFeePaid(client, "case-1")).resolves.toBe(true);
     expect(from).toHaveBeenCalledWith("payment_records");
     expect(filters).toEqual({ case_id: "case-1", type: "success_fee", status: "paid" });
+  });
+
+  it.each([
+    [46.42, 46.42, false],
+    [46.42, 20, true],
+    [46.42, 0, true],
+    // Nothing was due after the commitment fee, so nothing was refunded.
+    [0, 0, true],
+  ])("a $%d fee with $%d refunded counts as paid: %s", async (amount, refunded_amount, paid) => {
+    const { client } = clientReturning({ data: [{ id: "pay-1", amount, refunded_amount }], error: null });
+    await expect(isSuccessFeePaid(client, "case-1")).resolves.toBe(paid);
   });
 
   it("is false when there is no such payment", async () => {

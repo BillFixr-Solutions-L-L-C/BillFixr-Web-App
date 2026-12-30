@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import type Stripe from "stripe";
 import { stripe } from "@/lib/stripe";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { isFullyRefunded } from "@/lib/refundedPayment";
 import { confirmCompletionPayment } from "@/lib/automation-engine";
 import { isBackendConfigured } from "@/lib/aiStack";
 import { notifyCustomer } from "@/lib/customerNotifications";
@@ -73,7 +74,7 @@ export async function POST(request: Request) {
 async function handleSucceeded(admin: ReturnType<typeof createAdminClient>, intent: Stripe.PaymentIntent) {
   const { data: record } = await admin
     .from("payment_records")
-    .select("id, type, bill_id, case_id, status")
+    .select("id, type, bill_id, case_id, status, amount, refunded_amount")
     .eq("processor_ref", intent.id)
     .maybeSingle();
 
@@ -175,7 +176,9 @@ async function handleSucceeded(admin: ReturnType<typeof createAdminClient>, inte
     if (payError) throw new Error(`Failed to mark payment paid: ${payError.message}`);
   }
 
-  if (record.type === "success_fee" && record.case_id) {
+  // Stripe can redeliver this for days, by when the fee may have been given
+  // back. Completing the case then would undo the refund's point.
+  if (record.type === "success_fee" && record.case_id && !isFullyRefunded(record)) {
     // Paying the success fee is what actually completes a case in the
     // resolved -> payment_pending -> paid -> closed state machine.
     const { data: completedCase, error: caseError } = await admin

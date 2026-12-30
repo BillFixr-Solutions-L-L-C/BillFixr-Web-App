@@ -1,5 +1,6 @@
 import { createAdminClient } from "@/lib/supabase/admin";
 import { confirmCompletionPayment } from "@/lib/automation-engine";
+import { isFullyRefunded } from "@/lib/refundedPayment";
 
 // Telling the engine a completion fee was paid, after the fact.
 //
@@ -23,7 +24,7 @@ import { confirmCompletionPayment } from "@/lib/automation-engine";
 
 /**
  * Tells the engine the completion fee is paid, but only where we hold a
- * settled success-fee payment for the case.
+ * settled success-fee payment for the case that has not been refunded.
  *
  * Returns true when the engine was told, meaning the caller should retry
  * whatever the gate refused. False means we have no proof of payment and
@@ -31,18 +32,17 @@ import { confirmCompletionPayment } from "@/lib/automation-engine";
  */
 export async function repairCompletionUnlock(caseId: string, negotiationId: string): Promise<boolean> {
   const admin = createAdminClient();
-  const { data: payment } = await admin
+  const { data: payments } = await admin
     .from("payment_records")
-    .select("processor_ref, status, type")
+    .select("processor_ref, amount, refunded_amount")
     .eq("case_id", caseId)
     .eq("type", "success_fee")
     .eq("status", "paid")
     // Oldest first: the one that actually unlocked the case is the first
     // that settled, and a later duplicate should not overwrite its
     // reference on the engine's record.
-    .order("created_at", { ascending: true })
-    .limit(1)
-    .maybeSingle();
+    .order("created_at", { ascending: true });
+  const payment = (payments ?? []).find((p) => !isFullyRefunded(p));
 
   if (!payment?.processor_ref) return false;
 
