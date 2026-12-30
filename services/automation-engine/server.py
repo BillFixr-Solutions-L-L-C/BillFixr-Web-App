@@ -952,6 +952,25 @@ async def upload_hospital_reply(
         "negotiation": NegotiationRepository.get_negotiation(negotiation_id),
     }
 
+def _paused_while_inbox_unread() -> Optional[Dict[str, Any]]:
+    """The answer to give instead of chasing, while replies cannot be read.
+
+    A chase says the provider has not answered. If the mailbox cannot be
+    read we do not know that, so nothing is sent. The clock keeps its
+    place: the chase goes out on the first tick after the inbox is read
+    and still holds no reply.
+    """
+    reason = inbound_poller.unread_reason()
+    if not reason:
+        return None
+    # The reason stays in the log. It carries the mail host's own words.
+    print(f"[CADENCE] Paused, the inbox cannot be read: {reason}", flush=True)
+    return {
+        "status": "inbox_unread",
+        "message": "Follow-ups are paused until the mailbox can be read.",
+    }
+
+
 @app.post("/api/negotiations/{negotiation_id}/cadence/tick")
 async def cadence_tick(negotiation_id: str):
     neg = NegotiationRepository.get_negotiation(negotiation_id)
@@ -971,6 +990,9 @@ async def cadence_tick(negotiation_id: str):
     # where every caller passes through it.
     if neg.get("status") in PROVIDER_RESPONDED_STATUSES:
         return {"status": "responded", "message": "The provider has replied, so no follow-up is due."}
+    paused = _paused_while_inbox_unread()
+    if paused:
+        return paused
     # Autopilot never sends while any finding still needs a person to review it.
     #
     # Recorded, not merely returned. This used to be a bare return, and the
@@ -1170,6 +1192,12 @@ async def promise_chase_tick(negotiation_id: str):
             "status": "not_applicable",
             "message": "Nothing is outstanding from the provider at this status.",
         }
+
+    # Before the chases are counted as spent, too: "never followed through"
+    # is as unknowable as "never replied" while their mail is unread.
+    paused = _paused_while_inbox_unread()
+    if paused:
+        return paused
 
     sent = neg.get("promise_chase_step") or 0
     total = max_promise_chases()
