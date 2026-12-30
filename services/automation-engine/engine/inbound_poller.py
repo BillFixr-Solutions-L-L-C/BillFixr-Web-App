@@ -136,6 +136,12 @@ class InboundEmailPoller:
         # What went wrong on the last sync, or None. See the handler at
         # the end of _sync_inbound_emails_locked.
         self.last_sync_error: Optional[str] = None
+        # Whether the mailbox has been read since this process started. A
+        # restart clears last_sync_error too, so without this a service that
+        # has not looked yet reads the same as one that looked and is fine.
+        self.has_read_inbox = False
+        # Set by the fetch when mail was waiting and none of it could be read.
+        self._fetch_failure: Optional[str] = None
         # Only one sync may run at a time. The background loop and the manual sync button can overlap,
         # and an AI analysis takes seconds, so both would otherwise ingest the same message.
         self._sync_lock = asyncio.Lock()
@@ -149,6 +155,23 @@ class InboundEmailPoller:
         """
         refused = re.search(r"authentication|login", self.last_sync_error or "", re.IGNORECASE)
         return 600.0 if refused else 30.0
+
+    def unread_reason(self) -> Optional[str]:
+        """Why we cannot say whether a provider has replied, or None if we can.
+
+        Asked before anything that rests on a provider's silence. From
+        2026-12-26 the mail host refused every login, and the clock went on
+        counting towards "we have not heard from you" letters to hospitals
+        that had written back. With no mailbox set up there is nothing to
+        wait for, so that is not a reason.
+        """
+        if not self.is_configured():
+            return None
+        if self.last_sync_error:
+            return self.last_sync_error
+        if not self.has_read_inbox:
+            return "The mailbox has not been read since the service started."
+        return None
 
     def _load_config(self):
         load_service_env(override=True)
@@ -313,6 +336,7 @@ class InboundEmailPoller:
         """
         mail = None
         raw_messages: List[bytes] = []
+        self._fetch_failure = None
         timeout = _env_seconds("IMAP_TIMEOUT_SECONDS", 60.0)
         deadline = time.monotonic() + _env_seconds("IMAP_FETCH_BUDGET_SECONDS", 90.0)
         try:
@@ -344,6 +368,8 @@ class InboundEmailPoller:
                         f"{type(exc).__name__}: {exc}",
                         flush=True,
                     )
+                    if not raw_messages:
+                        self._fetch_failure = f"{type(exc).__name__}: {exc}"
                     break
                 if res == "OK" and msg_data and msg_data[0] and isinstance(msg_data[0], tuple):
                     raw_messages.append(msg_data[0][1])
@@ -545,7 +571,10 @@ class InboundEmailPoller:
             # of those an hour said nothing was wrong.
             self.last_sync_error = f"{type(e).__name__}: {e}"
         else:
-            self.last_sync_error = None
+            # Mail was waiting and none of it could be read. Not an empty inbox.
+            self.last_sync_error = self._fetch_failure
+            if not self.last_sync_error:
+                self.has_read_inbox = True
 
         return processed
 
