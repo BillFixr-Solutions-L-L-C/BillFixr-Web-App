@@ -952,6 +952,25 @@ async def upload_hospital_reply(
         "negotiation": NegotiationRepository.get_negotiation(negotiation_id),
     }
 
+def _paused_while_inbox_unread() -> Optional[Dict[str, Any]]:
+    """The answer to give instead of chasing, while replies cannot be read.
+
+    A chase says the provider has not answered. If the mailbox cannot be
+    read we do not know that, so nothing is sent. The clock keeps its
+    place: the chase goes out on the first tick after the inbox is read
+    and still holds no reply.
+    """
+    reason = inbound_poller.unread_reason()
+    if not reason:
+        return None
+    # The reason stays in the log. It carries the mail host's own words.
+    print(f"[CADENCE] Paused, the inbox cannot be read: {reason}", flush=True)
+    return {
+        "status": "inbox_unread",
+        "message": "Follow-ups are paused until the mailbox can be read.",
+    }
+
+
 @app.post("/api/negotiations/{negotiation_id}/cadence/tick")
 async def cadence_tick(negotiation_id: str):
     neg = NegotiationRepository.get_negotiation(negotiation_id)
@@ -971,6 +990,9 @@ async def cadence_tick(negotiation_id: str):
     # where every caller passes through it.
     if neg.get("status") in PROVIDER_RESPONDED_STATUSES:
         return {"status": "responded", "message": "The provider has replied, so no follow-up is due."}
+    paused = _paused_while_inbox_unread()
+    if paused:
+        return paused
     # Autopilot never sends while any finding still needs a person to review it.
     #
     # Recorded, not merely returned. This used to be a bare return, and the
@@ -1170,6 +1192,12 @@ async def promise_chase_tick(negotiation_id: str):
             "status": "not_applicable",
             "message": "Nothing is outstanding from the provider at this status.",
         }
+
+    # Before the chases are counted as spent, too: "never followed through"
+    # is as unknowable as "never replied" while their mail is unread.
+    paused = _paused_while_inbox_unread()
+    if paused:
+        return paused
 
     sent = neg.get("promise_chase_step") or 0
     total = max_promise_chases()
@@ -1836,20 +1864,19 @@ _BILL_EXTENSIONS = {
 }
 
 
-def _revised_bill_pdf_response(negotiation_id: str) -> Response:
+def _revised_bill_pdf_response(found: Dict[str, Any]) -> Response:
     """The stored bill file, or 404. Says nothing about who may see it -- callers decide that.
 
     Served under the type it actually is. A billing office that scans a
     statement sends a PNG or a JPEG as often as a PDF, and this used to
     hard-code application/pdf for all of them.
     """
-    pdf_bytes = NegotiationRepository.get_revised_bill_pdf_bytes(negotiation_id)
-    if not pdf_bytes:
+    if not found["content"]:
         raise HTTPException(status_code=404, detail="No file was received for this bill.")
-    media_type = NegotiationRepository.get_revised_bill_media_type(negotiation_id)
+    media_type = found["media_type"]
     extension = _BILL_EXTENSIONS.get(media_type, "pdf")
     return Response(
-        content=pdf_bytes,
+        content=found["content"],
         media_type=media_type,
         headers={"Content-Disposition": f'inline; filename="revised-bill.{extension}"'},
     )
@@ -1878,20 +1905,22 @@ async def get_revised_bill_staff(negotiation_id: str):
 
 
 @app.get("/api/negotiations/{negotiation_id}/revised-bill/pdf")
-async def get_revised_bill_pdf(negotiation_id: str):
-    neg = NegotiationRepository.get_negotiation(negotiation_id)
-    if not neg:
+def get_revised_bill_pdf(negotiation_id: str):
+    # Not async: the read blocks, and a plain function runs on a worker
+    # thread, so opening a bill neither waits for nor holds up the rest.
+    found = NegotiationRepository.get_revised_bill_file(negotiation_id, only_if_paid=True)
+    if not found:
         raise HTTPException(status_code=404, detail="Negotiation session not found.")
-    if not neg.get("completion_paid"):
+    if not found["completion_paid"]:
         raise HTTPException(
             status_code=402,
-            detail={"message": "Pay the completion fee to access your new bill.", "completion_fee": neg.get("completion_fee")},
+            detail={"message": "Pay the completion fee to access your new bill.", "completion_fee": found["completion_fee"]},
         )
-    return _revised_bill_pdf_response(negotiation_id)
+    return _revised_bill_pdf_response(found)
 
 
 @app.get("/api/negotiations/{negotiation_id}/revised-bill/staff-pdf")
-async def get_revised_bill_staff_pdf(negotiation_id: str):
+def get_revised_bill_staff_pdf(negotiation_id: str):
     """The same file, without the completion-fee gate.
 
     The fee withholds the corrected bill from the CUSTOMER until they pay
@@ -1905,10 +1934,10 @@ async def get_revised_bill_staff_pdf(negotiation_id: str):
     above is a different URL and never reaches this one, so there is no
     flag a customer request could flip to get here.
     """
-    neg = NegotiationRepository.get_negotiation(negotiation_id)
-    if not neg:
+    found = NegotiationRepository.get_revised_bill_file(negotiation_id)
+    if not found:
         raise HTTPException(status_code=404, detail="Negotiation session not found.")
-    return _revised_bill_pdf_response(negotiation_id)
+    return _revised_bill_pdf_response(found)
 
 # The demo UI is for demos only. Set ENABLE_DEMO_UI=0 in production.
 ENABLE_DEMO_UI = os.getenv("ENABLE_DEMO_UI", "1") == "1"

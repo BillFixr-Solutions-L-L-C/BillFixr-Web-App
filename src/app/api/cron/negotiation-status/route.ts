@@ -91,7 +91,8 @@ async function reportUnreadableInbox(admin: ReturnType<typeof createAdminClient>
     domain: "client_data",
     message:
       "Provider replies are not coming in: the advocate mailbox could not be read. " +
-      `Nothing providers send will appear on any case until this is fixed. Reason: ${reason ?? "unknown"}`,
+      `Nothing providers send will appear on any case until this is fixed, and automatic ` +
+      `follow-ups and closing for no reply are paused. Reason: ${reason ?? "unknown"}`,
   });
 }
 
@@ -123,8 +124,9 @@ export async function GET(request: Request) {
   // again. Getting this backwards means sending a follow-up to a hospital
   // that already answered.
   //
-  // Best-effort. A mailbox we cannot read is not a reason to skip the
-  // status sweep, which is this route's original job.
+  // A mailbox we cannot read is not a reason to skip the status sweep,
+  // which is this route's original job. It is a reason not to chase or
+  // close anything: both say the provider went quiet, and we cannot know.
   let inboxMessages: number | null = null;
   let inboxError = false;
   try {
@@ -161,6 +163,8 @@ export async function GET(request: Request) {
   let heldForReview = 0;
   let completed = 0;
   let deferred = 0;
+  // Owed a chase or a closing, and held back because replies are unread.
+  let pausedForInbox = 0;
   // Cases where the provider replied, never followed through, and the
   // automatic chases are now spent. Counted separately from `completed`
   // because nothing was closed: a person still has to decide.
@@ -213,11 +217,17 @@ export async function GET(request: Request) {
       if (!decision.due && decision.reason === "provider_responded") {
         const promise = promiseChaseDecision(negotiation);
         if (!promise.due) continue;
+        if (inboxError) {
+          pausedForInbox += 1;
+          continue;
+        }
         const chased = await withEngineRetry(
           () => tickPromiseChase(caseRow.negotiation_id as string),
           { deadline },
         );
-        if (chased?.status === "success" || chased?.action) {
+        if (chased?.status === "inbox_unread") {
+          pausedForInbox += 1;
+        } else if (chased?.status === "success" || chased?.action) {
           followedUp += 1;
         } else if (chased?.status === "needs_review") {
           heldForReview += 1;
@@ -265,6 +275,10 @@ export async function GET(request: Request) {
       if (!decision.due && decision.reason === "follow_ups_exhausted") {
         const check = canCloseForNoResponse(negotiation, caseRow.status, isCaseCompleted);
         if (check.closable && quietLongEnough(negotiation)) {
+          if (inboxError) {
+            pausedForInbox += 1;
+            continue;
+          }
           const outcome = await closeCaseForNoResponse(
             admin,
             {
@@ -281,6 +295,10 @@ export async function GET(request: Request) {
       }
 
       if (decision.due) {
+        if (inboxError) {
+          pausedForInbox += 1;
+          continue;
+        }
         const ticked = await withEngineRetry(
           () => tickFollowUpCadence(caseRow.negotiation_id as string),
           { deadline },
@@ -288,7 +306,9 @@ export async function GET(request: Request) {
         // The engine answers `needs_review` when a finding below `high`
         // confidence is holding the case, and sends nothing. That is a
         // correct outcome, not a follow-up, so it is not counted as one.
-        if (ticked?.status === "success" || ticked?.action) {
+        if (ticked?.status === "inbox_unread") {
+          pausedForInbox += 1;
+        } else if (ticked?.status === "success" || ticked?.action) {
           followedUp += 1;
         } else if (ticked?.status === "needs_review") {
           // Counted and, the first time, reported. A hold is a decision
@@ -329,5 +349,6 @@ export async function GET(request: Request) {
     inboxError,
     failed: failures.length,
     deferred,
+    pausedForInbox,
   });
 }

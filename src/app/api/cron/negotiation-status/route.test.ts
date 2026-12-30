@@ -385,7 +385,65 @@ describe("GET /api/cron/negotiation-status", () => {
     expect(body.inboxError).toBe(true);
     expect(body.inboxMessages).toBeNull();
     expect(body.checked).toBe(1);
-    expect(tickFollowUpCadence).toHaveBeenCalledTimes(1);
+    expect(syncCaseFromNegotiation).toHaveBeenCalledTimes(1);
+  });
+
+  describe("says nothing about a provider's silence while replies are unread", () => {
+    beforeEach(() => {
+      syncEngineInbox.mockResolvedValue({ status: "error", error: "LOGIN failed", new_messages_processed: 0 });
+      adminMock.queueResult("notifications", { data: [{ id: "n-1" }], error: null });
+    });
+
+    it("does not send a follow-up that is due", async () => {
+      getNegotiation.mockResolvedValue(overdue());
+      oneRunningCase();
+
+      const body = await (await GET(request())).json();
+
+      expect(tickFollowUpCadence).not.toHaveBeenCalled();
+      expect(body).toMatchObject({ followedUp: 0, failed: 0, pausedForInbox: 1 });
+    });
+
+    it("does not chase a promise that is due", async () => {
+      getNegotiation.mockResolvedValue(
+        overdue({
+          status: "IN_REVIEW",
+          messages: [{ direction: "INBOUND", created_at: hoursAgo(24 * 20) }],
+        }),
+      );
+      oneRunningCase();
+
+      const body = await (await GET(request())).json();
+
+      expect(tickPromiseChase).not.toHaveBeenCalled();
+      expect(body.pausedForInbox).toBe(1);
+    });
+
+    it("does not close a case for no reply", async () => {
+      getNegotiation.mockResolvedValue(
+        overdue({
+          status: "DISPATCHED",
+          cadence_step: 2,
+          messages: [{ direction: "OUTBOUND", created_at: hoursAgo(100) }],
+        }),
+      );
+      oneRunningCase();
+
+      const body = await (await GET(request())).json();
+
+      expect(closeCaseForNoResponse).not.toHaveBeenCalled();
+      expect(body).toMatchObject({ completed: 0, pausedForInbox: 1 });
+    });
+  });
+
+  it("counts a chase the engine itself held back as paused, not sent", async () => {
+    tickFollowUpCadence.mockResolvedValue({ status: "inbox_unread" });
+    getNegotiation.mockResolvedValue(overdue());
+    oneRunningCase();
+
+    const body = await (await GET(request())).json();
+
+    expect(body).toMatchObject({ followedUp: 0, pausedForInbox: 1 });
   });
 
   describe("when the engine answers that the mailbox refused it", () => {
