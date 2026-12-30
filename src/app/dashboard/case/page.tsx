@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import PageHeading from "@/components/dashboard/PageHeading";
 import PaymentForm from "@/components/dashboard/PaymentForm";
+import DocumentViewer from "@/components/dashboard/DocumentViewer";
 import BillPreview from "@/components/dashboard/BillPreview";
 import WatermarkOverlay from "@/components/dashboard/WatermarkOverlay";
 import { createClient } from "@/lib/supabase/client";
@@ -93,6 +94,11 @@ export default function ActiveCasePage() {
   const [chargeAmount, setChargeAmount] = useState<number | null>(null);
   const [paymentError, setPaymentError] = useState<string | null>(null);
   const [confirmingPayment, setConfirmingPayment] = useState(false);
+  // Opens by itself once the fee is paid; closing it leaves a button.
+  const [showNewBill, setShowNewBill] = useState(false);
+  // Kept from the moment of paying. The document list reloads then, and a
+  // reload that fails must not take away the bill they have just bought.
+  const [paidBillUrl, setPaidBillUrl] = useState<string | null>(null);
   const [currentFeePercentage, setCurrentFeePercentage] = useState<number | null>(null);
   // The language we WRITE to this customer in, from their profile. Not
   // the display language: someone who flips the site to English to read
@@ -502,6 +508,14 @@ export default function ActiveCasePage() {
   // a download.
   const correctedBillReady = Boolean(negotiation?.revised_bill_available);
   const correctedBillPaid = Boolean(negotiation?.completion_paid);
+  // Where the bill the fee buys is opened from: the engine's copy, or the
+  // one staff uploaded.
+  const newBillUrl =
+    correctedBillReady && selectedCaseId
+      ? `/api/dashboard/cases/${selectedCaseId}/revised-bill/pdf`
+      : adjustedBillDoc
+        ? `/api/dashboard/case-documents/${adjustedBillDoc.id}`
+        : null;
   // The same question the document list asks before it links a bill.
   const casePaid = correctedBillPaid || (selectedCase ? nothingIsOwed(selectedCase.status) : false);
 
@@ -518,8 +532,19 @@ export default function ActiveCasePage() {
     setIntentId(null);
     setChargeAmount(null);
     setPaymentError(null);
+    setPaidBillUrl(null);
+    setShowNewBill(false);
   }
 
+  // Stable, because the viewer takes focus whenever this changes.
+  const closeNewBill = useCallback(() => setShowNewBill(false), []);
+
+  function showPaid() {
+    setCases((prev) => prev.map((c) => (c.id === selectedCaseId ? { ...c, status: "paid" } : c)));
+    setPaidBillUrl(newBillUrl);
+    setShowNewBill(true);
+    setView("paid");
+  }
 
   // Real success-fee flow — only actually chargeable once the case has
   // real errors_detected/savings_found (Phase 2/AI territory, always null
@@ -548,8 +573,7 @@ export default function ActiveCasePage() {
       return "stopped";
     }
     if (body.noFeeOwed || body.alreadyPaid) {
-      setCases((prev) => prev.map((c) => (c.id === selectedCaseId ? { ...c, status: "paid" } : c)));
-      setView("paid");
+      showPaid();
       return "stopped";
     }
     if (body.intentId === intentId && body.amount === chargeAmount) return "unchanged";
@@ -600,8 +624,7 @@ export default function ActiveCasePage() {
       return;
     }
 
-    setCases((prev) => prev.map((c) => (c.id === selectedCaseId ? { ...c, status: "paid" } : c)));
-    setView("paid");
+    showPaid();
   }
 
   if (loading) {
@@ -874,13 +897,36 @@ export default function ActiveCasePage() {
           <p className="mt-2 text-sm text-gray-500">
             {t("case.closedUnlocked")}
           </p>
-          <Link
-            href="/testimonial"
-            className="mt-6 inline-flex rounded-full bg-primary-600 px-6 py-2.5 text-sm font-semibold text-white hover:bg-primary-700"
-          >
-            {t("case.rateUs")}
-          </Link>
+          <div className="mt-6 flex flex-wrap justify-center gap-3">
+            {paidBillUrl && (
+              <button
+                type="button"
+                onClick={() => setShowNewBill(true)}
+                className="rounded-full bg-primary-600 px-6 py-2.5 text-sm font-semibold text-white hover:bg-primary-700"
+              >
+                {t("case.openNewBill")}
+              </button>
+            )}
+            <Link
+              href="/testimonial"
+              className={`inline-flex rounded-full px-6 py-2.5 text-sm font-semibold ${
+                paidBillUrl
+                  ? "border border-primary-600 text-primary-700 hover:bg-primary-50"
+                  : "bg-primary-600 text-white hover:bg-primary-700"
+              }`}
+            >
+              {t("case.rateUs")}
+            </Link>
+          </div>
         </div>
+        {showNewBill && paidBillUrl && (
+          <DocumentViewer
+            title={t("case.newBill")}
+            url={paidBillUrl}
+            downloadUrl={`${paidBillUrl}?download=1`}
+            onClose={closeNewBill}
+          />
+        )}
       </div>
     );
   }
@@ -1155,6 +1201,16 @@ export default function ActiveCasePage() {
                     </a>
                   )}
                 </div>
+              ) : doc.locked && !doc.awaitingPrice ? (
+                // The bill is what the fee buys, so the row leads to paying
+                // for it. It showed a dash, and nothing happened on a click.
+                <button
+                  type="button"
+                  onClick={() => setView("savings")}
+                  className="shrink-0 text-sm font-medium text-primary-600 hover:text-primary-700"
+                >
+                  {t("case.payToOpen")}
+                </button>
               ) : (
                 <span className="text-sm text-gray-400">
                   {doc.available
