@@ -87,6 +87,17 @@ describe("POST /api/admin/delete-account", () => {
     });
   });
 
+  it("returns 404 and logs nothing for an account that does not exist", async () => {
+    serverMock.getUser.mockResolvedValue({ data: { user: CALLER } });
+    serverMock.rpc.mockResolvedValue({ data: true, error: null });
+    adminMock.deleteUser.mockResolvedValue({ error: { status: 404, message: "User not found" } });
+
+    const res = await POST(makeRequest({ userId: "target-1" }));
+
+    expect(res.status).toBe(404);
+    expect(serverMock.from).not.toHaveBeenCalledWith("admin_activity_log");
+  });
+
   it("returns 500 and does not hide an Admin API failure", async () => {
     serverMock.getUser.mockResolvedValue({ data: { user: CALLER } });
     serverMock.rpc.mockResolvedValue({ data: true, error: null });

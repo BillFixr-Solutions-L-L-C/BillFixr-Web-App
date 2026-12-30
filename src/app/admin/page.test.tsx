@@ -42,5 +42,7 @@ describe("the admin home page", () => {
 
     expect(screen.getByTestId("cases")).toBeInTheDocument();
     expect(screen.getByText("Total Revenue")).toBeInTheDocument();
+    // Placeholder figures that were never measured.
+    expect(screen.queryByText(/98%|High-Priority|No automation pipeline/)).not.toBeInTheDocument();
   });
 });

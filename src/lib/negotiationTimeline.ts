@@ -36,11 +36,14 @@ export function buildNegotiationTimeline({
   letterSentAt,
   letterEvents,
   documents,
+  repliedAt = null,
 }: {
   caseCreatedAt: string | null;
   letterSentAt: string | null;
   letterEvents: LetterEvent[];
   documents: { type: string; created_at: string; received_on?: string | null }[];
+  /** When the provider first replied, for a reply that is not a document here. */
+  repliedAt?: string | null;
 }): TimelineEntry[] {
   const entries: TimelineEntry[] = [];
 
@@ -81,6 +84,10 @@ export function buildNegotiationTimeline({
     const event = DOCUMENT_EVENT[doc.type as CaseDocumentType];
     if (!event) continue;
     entries.push({ title: event.title, date: doc.received_on ?? doc.created_at, tone: event.tone });
+  }
+
+  if (repliedAt && !documents.some((d) => d.type === "provider_response")) {
+    entries.push({ ...DOCUMENT_EVENT.provider_response, date: repliedAt });
   }
 
   return entries.sort((a, b) => a.date.localeCompare(b.date));
