@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import type Stripe from "stripe";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { isFullyRefunded } from "@/lib/refundedPayment";
 import { stripe, COMMITMENT_FEE_CENTS, MIN_CHARGE_CENTS } from "@/lib/stripe";
 import { describeMissing, missingRequiredInformation } from "@/lib/requiredInformation";
 import { successFeeAmount, successFeePercentage, successFeeSaving } from "@/lib/successFee";
@@ -183,17 +184,19 @@ async function handleSuccessFee(supabase: SupabaseClient, userId: string, caseId
 
   const { data: commitmentPaid } = await admin
     .from("payment_records")
-    .select("amount")
+    .select("amount, refunded_amount")
     .eq("case_id", caseId)
     .eq("type", "commitment_fee")
     .eq("status", "paid")
     .maybeSingle();
 
   const grossCents = Math.round(successFeeAmount(basis.saving, percentage) * 100);
-  const alreadyPaidCents = Math.round(Number(commitmentPaid?.amount ?? 0) * 100);
+  const alreadyPaidCents = Math.round(
+    (Number(commitmentPaid?.amount ?? 0) - Number(commitmentPaid?.refunded_amount ?? 0)) * 100,
+  );
   const netCents = grossCents - alreadyPaidCents;
 
-  const { existing, failed } = await findPaymentRecord(admin, "success_fee", "case_id", caseId);
+  const { existing, refunded, failed } = await findPaymentRecord(admin, "success_fee", "case_id", caseId);
   if (failed) return tryAgainShortly();
 
   // Net amount doesn't clear Stripe's own minimum charge — the commitment
@@ -232,11 +235,18 @@ async function handleSuccessFee(supabase: SupabaseClient, userId: string, caseId
     amountCents: netCents,
     insertRow: { user_id: userId, bill_id: null, case_id: caseId, type: "success_fee" },
     metadata: { userId, type: "success_fee", caseId },
-    idempotencyKey: `success_fee:${caseId}`,
+    // Under the plain key Stripe could answer with the refunded payment.
+    idempotencyKey: refunded ? `success_fee:${caseId}:refunded:${refunded}` : `success_fee:${caseId}`,
   });
 }
 
-type PaymentRecord = { id: string; processor_ref: string | null; status: string };
+type PaymentRecord = {
+  id: string;
+  processor_ref: string | null;
+  status: string;
+  amount?: number | null;
+  refunded_amount?: number | null;
+};
 
 /**
  * The record of this fee so far: the paid one if there is one, otherwise
@@ -245,6 +255,10 @@ type PaymentRecord = { id: string; processor_ref: string | null; status: string 
  * Failed ones included. A declined card leaves the same PaymentIntent open
  * for another try, so skipping its row meant writing a second row for it,
  * and the webhook can only match an intent to one.
+ *
+ * A success fee refunded in full is not that fee paid. Its row stays as the
+ * record of what happened, and the next charge gets a row of its own;
+ * `refunded` names the payment it follows.
  *
  * `failed` is not "none found". Treating it as that is how one bill
  * collected six rows: two rows made the read fail, and every failed read
@@ -255,19 +269,25 @@ async function findPaymentRecord(
   type: "commitment_fee" | "success_fee",
   column: "bill_id" | "case_id",
   id: string,
-): Promise<{ existing: PaymentRecord | null; failed: boolean }> {
+): Promise<{ existing: PaymentRecord | null; refunded: string | null; failed: boolean }> {
   const { data, error } = await admin
     .from("payment_records")
-    .select("id, processor_ref, status")
+    .select("id, processor_ref, status, amount, refunded_amount")
     .eq(column, id)
     .eq("type", type)
     .order("created_at", { ascending: false });
   if (error) {
     console.error(`Could not read the ${type} records for`, column, id, error);
-    return { existing: null, failed: true };
+    return { existing: null, refunded: null, failed: true };
   }
-  const records = (data ?? []) as PaymentRecord[];
-  return { existing: records.find((r) => r.status === "paid") ?? records[0] ?? null, failed: false };
+  const all = (data ?? []) as PaymentRecord[];
+  const refunded = type === "success_fee" ? all.filter(isFullyRefunded) : [];
+  const records = all.filter((r) => !refunded.includes(r));
+  return {
+    existing: records.find((r) => r.status === "paid") ?? records[0] ?? null,
+    refunded: refunded[0]?.processor_ref ?? null,
+    failed: false,
+  };
 }
 
 function tryAgainShortly() {

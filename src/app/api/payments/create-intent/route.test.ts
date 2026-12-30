@@ -57,6 +57,8 @@ const READY_PROFILE = { name: "Jane", address: "1 Main St", client_hospital_numb
 
 beforeEach(() => {
   vi.clearAllMocks();
+  adminMock.reset();
+  serverMock.reset();
   serverMock.getUser.mockResolvedValue({ data: { user: USER } });
   isBackendConfigured.mockReturnValue(true);
 });
@@ -308,12 +310,14 @@ describe("POST /api/payments/create-intent — success_fee on a negotiated case"
   function ready(
     caseRow: Record<string, unknown> = CASE,
     negotiation: unknown = NEGOTIATION,
+    fees: unknown = null,
+    commitment: unknown = { amount: 5 },
   ) {
     serverMock.queueResult("cases", { data: caseRow, error: null });
     getNegotiation.mockResolvedValue(negotiation);
     adminMock.queueResult("app_settings", { data: { success_fee_percentage: 20 }, error: null });
-    adminMock.queueResult("payment_records", { data: { amount: 5 }, error: null }); // commitment paid
-    adminMock.queueResult("payment_records", { data: null, error: null }); // no existing success_fee
+    adminMock.queueResult("payment_records", { data: commitment, error: null }); // commitment paid
+    adminMock.queueResult("payment_records", { data: fees, error: null }); // success_fee so far
     paymentIntentsCreate.mockResolvedValue({ id: "pi_1", client_secret: "secret_1" });
     adminMock.queueResult("payment_records", { data: null, error: null }); // insert
   }
@@ -333,6 +337,43 @@ describe("POST /api/payments/create-intent — success_fee on a negotiated case"
       expect.objectContaining({ amount: 2071 }),
       { idempotencyKey: "success_fee:case-1" },
     );
+  });
+
+  it("charges a new saving as a payment of its own after a refund", async () => {
+    ready(CASE, NEGOTIATION, [
+      { id: "rec-1", processor_ref: "pi_old", status: "paid", amount: 46.42, refunded_amount: 46.42 },
+    ]);
+
+    const res = await POST(makeRequest({ type: "success_fee", caseId: "case-1" }));
+
+    expect(await res.json()).toMatchObject({ clientSecret: "secret_1", amount: 20.71 });
+    // Not the old key: Stripe would answer with the refunded payment.
+    expect(paymentIntentsCreate).toHaveBeenCalledWith(expect.anything(), {
+      idempotencyKey: "success_fee:case-1:refunded:pi_old",
+    });
+    // Inserted beside the refunded record, not written over it.
+    const last = adminMock.from.mock.results.at(-1)!.value;
+    expect(last.insert).toHaveBeenCalledWith(expect.objectContaining({ processor_ref: "pi_1", status: "pending" }));
+    expect(last.update).not.toHaveBeenCalled();
+  });
+
+  it("does not charge again after only a part refund", async () => {
+    ready(CASE, NEGOTIATION, [
+      { id: "rec-1", processor_ref: "pi_old", status: "paid", amount: 20.71, refunded_amount: 5 },
+    ]);
+
+    const res = await POST(makeRequest({ type: "success_fee", caseId: "case-1" }));
+
+    expect(await res.json()).toEqual({ alreadyPaid: true });
+    expect(paymentIntentsCreate).not.toHaveBeenCalled();
+  });
+
+  it("does not take off a commitment fee that was given back", async () => {
+    ready(CASE, NEGOTIATION, null, { amount: 5, refunded_amount: 5 });
+
+    const res = await POST(makeRequest({ type: "success_fee", caseId: "case-1" }));
+
+    expect((await res.json()).amount).toBe(25.71);
   });
 
   it("charges the percentage the case started with after the setting has changed", async () => {

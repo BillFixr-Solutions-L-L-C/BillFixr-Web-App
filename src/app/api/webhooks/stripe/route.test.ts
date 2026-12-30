@@ -243,6 +243,21 @@ describe("POST /api/webhooks/stripe", () => {
     expect(confirmCompletionPayment).toHaveBeenCalledWith("neg-1", "pi_2");
   });
 
+  it("leaves the case alone when the fee has since been refunded", async () => {
+    queueDedupeOk();
+    constructEvent.mockReturnValue(makeEvent("payment_intent.succeeded", { id: "pi_2" }));
+    adminMock.queueResult("payment_records", {
+      data: { id: "rec-2", type: "success_fee", case_id: "case-1", status: "paid", amount: 46.42, refunded_amount: 46.42 },
+      error: null,
+    });
+
+    const res = await POST(makeRequest("{}"));
+
+    expect(await res.json()).toEqual({ ok: true });
+    expect(adminMock.from.mock.calls.map(([table]) => table)).not.toContain("cases");
+    expect(confirmCompletionPayment).not.toHaveBeenCalled();
+  });
+
   it("does not call the engine for a case that has no negotiation", async () => {
     // Most cases predate the engine, and it may not even be deployed.
     queueDedupeOk();

@@ -1,7 +1,9 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { isFullyRefunded } from "@/lib/refundedPayment";
 
 /**
- * Whether the success fee on a case has actually been paid.
+ * Whether the success fee on a case has actually been paid, and kept.
+ * One refunded in full does not count.
  *
  * One rule, in one place, because three screens and a file-serving route
  * all need the same answer and had been inferring it three different ways.
@@ -26,11 +28,10 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 export async function isSuccessFeePaid(supabase: SupabaseClient, caseId: string): Promise<boolean> {
   const { data, error } = await supabase
     .from("payment_records")
-    .select("id")
+    .select("id, amount, refunded_amount")
     .eq("case_id", caseId)
     .eq("type", "success_fee")
-    .eq("status", "paid")
-    .limit(1);
+    .eq("status", "paid");
   // A failed read is not a paid fee. The alternative -- treating an error
   // as "probably fine" -- hands over the one document the business is
   // paid for whenever the database hiccups.
@@ -38,5 +39,5 @@ export async function isSuccessFeePaid(supabase: SupabaseClient, caseId: string)
     console.error("Could not establish whether the success fee is paid for case", caseId, error);
     return false;
   }
-  return (data?.length ?? 0) > 0;
+  return (data ?? []).some((record) => !isFullyRefunded(record));
 }

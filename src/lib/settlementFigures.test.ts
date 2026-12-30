@@ -7,7 +7,7 @@ import { syncSettlementFigures } from "@/lib/settlementFigures";
 // insurance, hospital agreed $112.49.
 const SETTLED = { total_billed: 1818.13, original_balance_due: 428.53, settled_amount: 112.49 };
 
-function admin({ feePaid = false }: { feePaid?: boolean } = {}) {
+function admin({ feePaid = false, refunded = 0 }: { feePaid?: boolean; refunded?: number } = {}) {
   const update = vi.fn();
   const client = {
     from(table: string) {
@@ -23,7 +23,8 @@ function admin({ feePaid = false }: { feePaid?: boolean } = {}) {
       const chain = {
         select: () => chain,
         eq: () => chain,
-        maybeSingle: async () => ({ data: feePaid ? { id: "pay-1" } : null }),
+        then: (resolve: (value: unknown) => unknown) =>
+          Promise.resolve({ data: feePaid ? [{ id: "pay-1", amount: 40, refunded_amount: refunded }] : [] }).then(resolve),
       };
       return chain;
     },
@@ -70,6 +71,11 @@ describe("syncSettlementFigures", () => {
 
     expect(result).toEqual({ written: false, reason: "no_reduction" });
     expect(update).not.toHaveBeenCalled();
+  });
+
+  it("follows a new settlement once the old fee has been refunded", async () => {
+    const { client } = admin({ feePaid: true, refunded: 40 });
+    expect((await syncSettlementFigures(client, CASE, SETTLED)).written).toBe(true);
   });
 
   it("never moves the basis of a fee that has already been charged", async () => {
