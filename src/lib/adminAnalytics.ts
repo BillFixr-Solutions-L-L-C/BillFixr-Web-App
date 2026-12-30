@@ -1,8 +1,11 @@
 import type { RevenueMonth } from "@/components/admin/RevenueChart";
 import type { DonutSegment } from "@/components/admin/DonutChart";
+import { amountKept } from "@/lib/refundedPayment";
 
+// A refund comes off the month the payment was made in. When it was given
+// back is not recorded.
 export function bucketRevenueByMonth(
-  payments: { amount: number | string; created_at: string }[],
+  payments: { amount: number | string; refunded_amount?: number | string | null; created_at: string }[],
   monthCount: number,
   now: Date = new Date(),
 ): RevenueMonth[] {
@@ -20,7 +23,7 @@ export function bucketRevenueByMonth(
   for (const payment of payments) {
     const d = new Date(payment.created_at);
     const bucket = buckets.find((b) => b.year === d.getFullYear() && b.monthIndex === d.getMonth());
-    if (bucket) bucket.total += Number(payment.amount);
+    if (bucket) bucket.total += amountKept(payment);
   }
 
   return buckets.map(({ label, total }) => ({ label, total }));

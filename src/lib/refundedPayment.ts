@@ -1,3 +1,13 @@
+type Payment = {
+  amount?: number | string | null;
+  refunded_amount?: number | string | null;
+};
+
+/** What we still hold of a payment, after anything given back. */
+export function amountKept(record: Payment): number {
+  return Math.max(0, Number(record.amount ?? 0) - Number(record.refunded_amount ?? 0));
+}
+
 /**
  * Whether a payment was made and then given back in full.
  *
@@ -9,10 +19,7 @@
  * A part refund still counts as paid: the customer bought the bill for
  * less. A zero fee, covered by the commitment fee, was never refunded.
  */
-export function isFullyRefunded(record: {
-  amount?: number | string | null;
-  refunded_amount?: number | string | null;
-}): boolean {
+export function isFullyRefunded(record: Payment): boolean {
   const amount = Math.round(Number(record.amount ?? 0) * 100);
   const refunded = Math.round(Number(record.refunded_amount ?? 0) * 100);
   return refunded > 0 && refunded >= amount;

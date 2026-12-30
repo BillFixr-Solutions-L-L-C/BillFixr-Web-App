@@ -7,6 +7,7 @@ import { createClient } from "@/lib/supabase/server";
 import { COMPLETED_STATUSES, PENDING_REVIEW_STATUSES } from "@/lib/caseStatus";
 import { getDomainAccess, hasDomainAccess } from "@/lib/domainAccess";
 import { bucketRevenueByMonth, caseStatusSegments } from "@/lib/adminAnalytics";
+import { amountKept } from "@/lib/refundedPayment";
 
 const REVENUE_MONTHS = 7;
 
@@ -49,7 +50,7 @@ export default async function AdminDashboardPage() {
     supabase.from("cases").select("id", { count: "exact", head: true }).in("status", PENDING_REVIEW_STATUSES),
     supabase.from("bills").select("id", { count: "exact", head: true }),
     supabase.from("support_tickets").select("id", { count: "exact", head: true }),
-    supabase.from("payment_records").select("amount").eq("status", "paid"),
+    supabase.from("payment_records").select("amount, refunded_amount").eq("status", "paid"),
     supabase
       .from("profiles")
       .select("id", { count: "exact", head: true })
@@ -58,12 +59,12 @@ export default async function AdminDashboardPage() {
     supabase.from("payment_records").select("id", { count: "exact", head: true }).eq("status", "pending"),
     supabase
       .from("payment_records")
-      .select("amount, created_at")
+      .select("amount, refunded_amount, created_at")
       .eq("status", "paid")
       .gte("created_at", revenueWindowStart.toISOString()),
   ]);
 
-  const totalRevenue = (paidPayments ?? []).reduce((sum, p) => sum + Number(p.amount), 0);
+  const totalRevenue = (paidPayments ?? []).reduce((sum, p) => sum + amountKept(p), 0);
   const openCases = (totalCases ?? 0) - (completedCases ?? 0);
   const revenueMonths = bucketRevenueByMonth(revenueHistory ?? [], REVENUE_MONTHS);
   const statusSegments = caseStatusSegments({

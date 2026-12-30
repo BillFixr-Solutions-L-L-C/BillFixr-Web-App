@@ -30,6 +30,22 @@ describe("bucketRevenueByMonth", () => {
     ]);
   });
 
+  it("takes off what was refunded, in full or in part", () => {
+    const months = bucketRevenueByMonth(
+      [
+        { amount: 46.42, refunded_amount: 46.42, created_at: "2026-08-23T00:00:00Z" },
+        { amount: "20.00", refunded_amount: "5.00", created_at: "2026-09-03T00:00:00Z" },
+        { amount: 5, refunded_amount: 0, created_at: "2026-09-04T00:00:00Z" },
+      ],
+      2,
+      now,
+    );
+    expect(months).toEqual([
+      { label: "Aug", total: 0 },
+      { label: "Sep", total: 20 },
+    ]);
+  });
+
   it("ignores payments outside the requested window", () => {
     const months = bucketRevenueByMonth([{ amount: 100, created_at: "2025-01-01T00:00:00Z" }], 3, now);
     expect(months.reduce((sum, m) => sum + m.total, 0)).toBe(0);
