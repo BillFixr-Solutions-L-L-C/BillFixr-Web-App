@@ -257,3 +257,39 @@ class TestABillWithNoAttachment:
 
     def test_the_staff_text_route_does_not_invent_a_negotiation(self) -> None:
         assert client.get("/api/negotiations/nope/revised-bill/staff").status_code == 404
+
+
+# --- and quickly ----------------------------------------------------------
+
+
+class TestOpeningTheBillIsOneRead:
+    """Each database connection costs most of a second in production, and
+    opening a bill made three of them (measured 2026-12-30)."""
+
+    @staticmethod
+    def _counted(monkeypatch):
+        import database
+
+        opened = []
+        real = database.get_connection
+        monkeypatch.setattr(database, "get_connection", lambda: opened.append(1) or real())
+        return opened
+
+    def test_a_paid_bill_takes_one_connection(self, monkeypatch) -> None:
+        neg = _with_bill()
+        NegotiationRepository.update_fields(neg["id"], completion_paid=1)
+        opened = self._counted(monkeypatch)
+        r = client.get(f"/api/negotiations/{neg['id']}/revised-bill/pdf")
+        assert (r.status_code, r.content) == (200, PDF_BYTES)
+        assert len(opened) == 1
+
+    def test_an_unpaid_bill_is_refused_without_reading_the_file(self) -> None:
+        neg = _with_bill()
+        found = NegotiationRepository.get_revised_bill_file(neg["id"], only_if_paid=True)
+        assert found["completion_paid"] is False
+        assert found["content"] is None
+        assert client.get(f"/api/negotiations/{neg['id']}/revised-bill/pdf").status_code == 402
+
+    def test_an_unknown_negotiation_is_a_404(self) -> None:
+        assert client.get("/api/negotiations/nope/revised-bill/pdf").status_code == 404
+        assert client.get("/api/negotiations/nope/revised-bill/staff-pdf").status_code == 404

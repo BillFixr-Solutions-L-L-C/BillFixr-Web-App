@@ -1830,20 +1830,19 @@ _BILL_EXTENSIONS = {
 }
 
 
-def _revised_bill_pdf_response(negotiation_id: str) -> Response:
+def _revised_bill_pdf_response(found: Dict[str, Any]) -> Response:
     """The stored bill file, or 404. Says nothing about who may see it -- callers decide that.
 
     Served under the type it actually is. A billing office that scans a
     statement sends a PNG or a JPEG as often as a PDF, and this used to
     hard-code application/pdf for all of them.
     """
-    pdf_bytes = NegotiationRepository.get_revised_bill_pdf_bytes(negotiation_id)
-    if not pdf_bytes:
+    if not found["content"]:
         raise HTTPException(status_code=404, detail="No file was received for this bill.")
-    media_type = NegotiationRepository.get_revised_bill_media_type(negotiation_id)
+    media_type = found["media_type"]
     extension = _BILL_EXTENSIONS.get(media_type, "pdf")
     return Response(
-        content=pdf_bytes,
+        content=found["content"],
         media_type=media_type,
         headers={"Content-Disposition": f'inline; filename="revised-bill.{extension}"'},
     )
@@ -1872,20 +1871,22 @@ async def get_revised_bill_staff(negotiation_id: str):
 
 
 @app.get("/api/negotiations/{negotiation_id}/revised-bill/pdf")
-async def get_revised_bill_pdf(negotiation_id: str):
-    neg = NegotiationRepository.get_negotiation(negotiation_id)
-    if not neg:
+def get_revised_bill_pdf(negotiation_id: str):
+    # Not async: the read blocks, and a plain function runs on a worker
+    # thread, so opening a bill neither waits for nor holds up the rest.
+    found = NegotiationRepository.get_revised_bill_file(negotiation_id, only_if_paid=True)
+    if not found:
         raise HTTPException(status_code=404, detail="Negotiation session not found.")
-    if not neg.get("completion_paid"):
+    if not found["completion_paid"]:
         raise HTTPException(
             status_code=402,
-            detail={"message": "Pay the completion fee to access your new bill.", "completion_fee": neg.get("completion_fee")},
+            detail={"message": "Pay the completion fee to access your new bill.", "completion_fee": found["completion_fee"]},
         )
-    return _revised_bill_pdf_response(negotiation_id)
+    return _revised_bill_pdf_response(found)
 
 
 @app.get("/api/negotiations/{negotiation_id}/revised-bill/staff-pdf")
-async def get_revised_bill_staff_pdf(negotiation_id: str):
+def get_revised_bill_staff_pdf(negotiation_id: str):
     """The same file, without the completion-fee gate.
 
     The fee withholds the corrected bill from the CUSTOMER until they pay
@@ -1899,10 +1900,10 @@ async def get_revised_bill_staff_pdf(negotiation_id: str):
     above is a different URL and never reaches this one, so there is no
     flag a customer request could flip to get here.
     """
-    neg = NegotiationRepository.get_negotiation(negotiation_id)
-    if not neg:
+    found = NegotiationRepository.get_revised_bill_file(negotiation_id)
+    if not found:
         raise HTTPException(status_code=404, detail="Negotiation session not found.")
-    return _revised_bill_pdf_response(negotiation_id)
+    return _revised_bill_pdf_response(found)
 
 # The demo UI is for demos only. Set ENABLE_DEMO_UI=0 in production.
 ENABLE_DEMO_UI = os.getenv("ENABLE_DEMO_UI", "1") == "1"

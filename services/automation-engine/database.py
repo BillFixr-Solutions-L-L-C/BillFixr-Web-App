@@ -514,25 +514,55 @@ class NegotiationRepository:
         before the bytes were stored in the row, and for those the file may
         well be gone -- which is the whole reason the column exists.
         """
+        found = NegotiationRepository.get_revised_bill_file(negotiation_id)
+        return found["content"] if found else None
+
+    @staticmethod
+    def get_revised_bill_file(negotiation_id: str, only_if_paid: bool = False) -> Optional[Dict[str, Any]]:
+        """The bill's file, its type and whether it is paid for, in one read.
+
+        One query on purpose. Every connection to the database takes most of
+        a second, and opening a bill used to make three, the first of which
+        loaded the whole negotiation to look at a single flag.
+
+        None when there is no such negotiation. `content` is None when no
+        usable file is held, and always when `only_if_paid` is set and the
+        completion fee is not paid.
+        """
         conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT revised_bill_pdf_b64 FROM negotiations WHERE id = ? OR tracking_code = ?",
-            (negotiation_id, negotiation_id),
-        )
-        row = cursor.fetchone()
-        conn.close()
-        encoded = row["revised_bill_pdf_b64"] if row else None
-        if encoded:
+        try:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT completion_paid, completion_fee, revised_bill_media_type, revised_bill_pdf_path, "
+                "CASE WHEN ? = 0 OR COALESCE(completion_paid, 0) <> 0 THEN revised_bill_pdf_b64 END AS encoded "
+                "FROM negotiations WHERE id = ? OR UPPER(tracking_code) = UPPER(?)",
+                (1 if only_if_paid else 0, negotiation_id, negotiation_id),
+            )
+            row = cursor.fetchone()
+        finally:
+            conn.close()
+        if not row:
+            return None
+
+        found = {
+            "completion_paid": bool(row["completion_paid"]),
+            "completion_fee": row["completion_fee"],
+            "media_type": row["revised_bill_media_type"] or "application/pdf",
+            "content": None,
+        }
+        if only_if_paid and not found["completion_paid"]:
+            return found
+        if row["encoded"]:
             try:
-                return base64.b64decode(encoded)
+                found["content"] = base64.b64decode(row["encoded"])
+                return found
             except Exception as exc:
                 print(f"[REVISED-BILL] {negotiation_id}: stored PDF will not decode ({exc})", flush=True)
-        path = NegotiationRepository.get_revised_bill_pdf_path(negotiation_id)
+        path = row["revised_bill_pdf_path"]
         if path and os.path.exists(path):
             with open(path, "rb") as f:
-                return f.read()
-        return None
+                found["content"] = f.read()
+        return found
 
     @staticmethod
     def attachments_withheld(locked: Any, completion_paid: Any, status: Optional[str]) -> bool:
