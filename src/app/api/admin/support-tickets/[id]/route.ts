@@ -53,6 +53,10 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     .eq("id", id)
     .select("subject, profiles(name, email, communication_language)")
     .single();
+  // No row with that id, or an id that is not one.
+  if (error?.code === "PGRST116" || error?.code === "22P02") {
+    return NextResponse.json({ error: "not found" }, { status: 404 });
+  }
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }

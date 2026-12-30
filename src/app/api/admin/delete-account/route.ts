@@ -40,6 +40,9 @@ export async function POST(request: Request) {
   const { data: caller } = await supabase.from("profiles").select("name").eq("id", user.id).single();
 
   const { error, profileName } = await deleteAccountCascade(admin, userId);
+  if (error?.status === 404) {
+    return NextResponse.json({ error: "This account no longer exists." }, { status: 404 });
+  }
   if (error) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }

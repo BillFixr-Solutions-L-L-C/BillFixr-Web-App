@@ -55,6 +55,17 @@ describe("PATCH /api/admin/support-tickets/[id]", () => {
     expect(sendEmail).not.toHaveBeenCalled();
   });
 
+  it.each(["PGRST116", "22P02"])("returns 404 when there is no such ticket (%s)", async (code) => {
+    serverMock.getUser.mockResolvedValue({ data: { user: { id: "admin-1" } } });
+    serverMock.queueResult("profiles", { data: { role: "admin" }, error: null });
+    serverMock.queueResult("support_tickets", { data: null, error: { code, message: "no rows" } });
+
+    const res = await PATCH(makeRequest({ status: "resolved" }), { params });
+
+    expect(res.status).toBe(404);
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
   it("returns 500 on a database error", async () => {
     serverMock.getUser.mockResolvedValue({ data: { user: { id: "admin-1" } } });
     serverMock.queueResult("profiles", { data: { role: "admin" }, error: null });

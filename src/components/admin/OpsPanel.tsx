@@ -38,20 +38,11 @@ export default function OpsPanel({
 }) {
   return (
     <div className="flex min-w-0 flex-col gap-4">
-      <Card title="Case Detail Overview">
-        <Row label="Latest OCR" value="98% Accuracy" />
-        <Row label="AI Analysis" value="2 High-Priority Risk" highlight />
-      </Card>
-
       <Card title="User Management Snapshots">
         {activeAccounts !== null && <Row label="Active Accounts" value={activeAccounts.toLocaleString()} />}
         {pendingPayments !== null && (
           <Row label="Pending Payments" value={pendingPayments.toLocaleString()} highlight={pendingPayments > 0} />
         )}
-      </Card>
-
-      <Card title="Automation Alerts">
-        <p className="text-sm text-gray-400">No automation pipeline connected yet.</p>
       </Card>
     </div>
   );

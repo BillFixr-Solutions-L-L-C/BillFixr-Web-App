@@ -23,6 +23,7 @@ describe("recording a settlement", () => {
     global.fetch = vi.fn(async () => new Response("{}", { status: 200 })) as typeof fetch;
     render(panel());
 
+    await user.type(screen.getByLabelText(/Amount/), "112.49");
     await user.click(screen.getByRole("button", { name: /Accept on the client/ }));
 
     const [url, init] = (global.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls[0];
@@ -34,9 +35,20 @@ describe("recording a settlement", () => {
   it("shows what the client saves before anything is sent", async () => {
     // The consequence of the number in the box, while it is still being
     // typed: 428.53 - 112.49.
+    const user = userEvent.setup();
     render(panel());
+    await user.type(screen.getByLabelText(/Amount/), "112.49");
 
     expect(screen.getByText(/\$316\.04/)).toBeInTheDocument();
+  });
+
+  it("shows our own offer without filling it in as the provider's", () => {
+    // After a refusal, one click recorded a settlement nobody agreed to.
+    render(panel());
+
+    expect(screen.getByLabelText(/Amount/)).toHaveValue(null);
+    expect(screen.getByText(/Our last offer was \$112\.49/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Accept on the client/ })).toBeDisabled();
   });
 
   it("refuses a figure that is not a reduction", async () => {
@@ -67,6 +79,7 @@ describe("recording a settlement", () => {
     ) as typeof fetch;
     render(panel());
 
+    await user.type(screen.getByLabelText(/Amount/), "112.49");
     await user.click(screen.getByRole("button", { name: /Accept on the client/ }));
 
     expect(await screen.findByText("This case has already been settled.")).toBeInTheDocument();

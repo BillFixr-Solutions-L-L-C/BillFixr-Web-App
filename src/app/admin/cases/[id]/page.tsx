@@ -53,7 +53,7 @@ export default async function CaseDetailPage({ params }: { params: Promise<{ id:
   const { data: caseRow } = await supabase
     .from("cases")
     .select(
-      "id, status, created_at, letter_sent_at, appeal_letter_text, admin_analysis, manual_notes, override_reason, approval_chain, manual_review_status, negotiation_id, profiles!cases_user_id_fkey(name), bills(id, filename, storage_url, status, uploaded_at, analysis_result, provider_address)",
+      "id, status, created_at, letter_sent_at, appeal_letter_text, admin_analysis, manual_notes, override_reason, approval_chain, manual_review_status, negotiation_id, last_provider_reply_at, profiles!cases_user_id_fkey(name), bills(id, filename, storage_url, status, uploaded_at, analysis_result, provider_address)",
     )
     .eq("id", id)
     .single();
@@ -161,6 +161,15 @@ export default async function CaseDetailPage({ params }: { params: Promise<{ id:
 
   const events = (letterEvents ?? []) as LetterEvent[];
 
+  // A reply reaches a case as a stored document or through the engine, and
+  // most come through the engine. Looking only at the documents left this
+  // screen saying "no reply yet" beside the reply itself. The case's own
+  // record covers the engine being unreachable.
+  const firstResponse = (caseDocuments ?? []).find((d) => d.type === "provider_response");
+  const repliedAt: string | null = firstResponse
+    ? (firstResponse.received_on ?? firstResponse.created_at)
+    : (replies.at(-1)?.receivedAt ?? caseRow.last_provider_reply_at ?? null);
+
   // The one panel that can be told truthfully today: these are events
   // that actually happened, not analysis waiting on the AI service.
   const timeline = buildNegotiationTimeline({
@@ -168,6 +177,7 @@ export default async function CaseDetailPage({ params }: { params: Promise<{ id:
     letterSentAt: caseRow.letter_sent_at,
     letterEvents: events,
     documents: caseDocuments ?? [],
+    repliedAt,
   });
   const nextStep = describeNextStep({ letterSentAt: caseRow.letter_sent_at, entries: timeline });
 
@@ -231,11 +241,7 @@ export default async function CaseDetailPage({ params }: { params: Promise<{ id:
   });
 
   const tracking = summarizeLetterEvents(events, caseRow.letter_sent_at);
-  const firstResponse = (caseDocuments ?? []).find((d) => d.type === "provider_response");
-  const engagement = describeProviderEngagement({
-    tracking,
-    repliedAt: firstResponse ? (firstResponse.received_on ?? firstResponse.created_at) : null,
-  });
+  const engagement = describeProviderEngagement({ tracking, repliedAt });
 
   return (
     <div>
@@ -397,7 +403,7 @@ export default async function CaseDetailPage({ params }: { params: Promise<{ id:
             engagement={engagement}
             tracking={tracking}
             sentAt={caseRow.letter_sent_at}
-            repliedAt={firstResponse ? (firstResponse.received_on ?? firstResponse.created_at) : null}
+            repliedAt={repliedAt}
             hasEvents={events.length > 0}
           />
 

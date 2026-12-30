@@ -15,7 +15,7 @@ import { nothingIsOwed } from "@/lib/caseStatus";
 import { summarizeLetterEvents, describeLetterDelivery, type LetterEvent } from "@/lib/letterTracking";
 import { stripQuotedTail } from "@/lib/quotedEmail";
 import { COMPLETED_STATUSES } from "@/lib/caseStatus";
-import { agreedSavings, clientNotices, describeNegotiationStatus, providerHasResponded } from "@/lib/negotiationStatus";
+import { agreedSavings, clientNotices, describeNegotiationStatus, patientBalance, providerHasResponded } from "@/lib/negotiationStatus";
 import {
   engineLetters,
   providerBills as engineProviderBills,
@@ -969,7 +969,7 @@ export default function ActiveCasePage() {
             <p className="mt-3 text-sm text-gray-600">
               {t("case.agreed")}{" "}
               <span className="font-semibold text-gray-900">${negotiation.settled_amount.toLocaleString()}</span>{" "}
-              down from ${negotiation.total_billed.toLocaleString()} —{" "}
+              down from ${patientBalance(negotiation).toLocaleString()} —{" "}
               <span className="font-semibold text-primary-600">${negotiationSavings.toLocaleString()} saved</span>
             </p>
           )}
