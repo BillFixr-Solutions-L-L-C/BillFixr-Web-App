@@ -58,6 +58,11 @@ type CaseRow = {
 // missed.
 const NOT_YET_KNOWN = "—";
 
+// How often an open case asks whether anything has changed, and the least
+// time between two of those questions when someone is switching windows.
+const REFRESH_MS = 60_000;
+const REFRESH_GAP_MS = 10_000;
+
 function BackToCasesButton({ onClick }: { onClick: () => void }) {
   return (
     <button
@@ -218,6 +223,9 @@ export default function ActiveCasePage() {
   // describe one case differently.
   const [docRows, setDocRows] = useState<CaseDocumentRow[]>([]);
   const [letterEvents, setLetterEvents] = useState<LetterEvent[]>([]);
+  // Bumped by the refresh further down, for a document staff have added.
+  const [docsVersion, setDocsVersion] = useState(0);
+  const docsShownForRef = useRef<string | null>(null);
   // Declared before the effect that reads it; the engine fetch that fills
   // it lives further down with the rest of the negotiation state.
   const [negotiation, setNegotiation] = useState<AutomationNegotiation | null>(null);
@@ -273,16 +281,20 @@ export default function ActiveCasePage() {
         if (!cancelled) setDocRows([]);
         return;
       }
-      const { data: events } = await supabase
+      const { data: events, error: eventsError } = await supabase
         .from("letter_events")
         .select("type, occurred_at")
         .eq("case_id", selectedCase.id);
-      if (!cancelled) setLetterEvents((events ?? []) as LetterEvent[]);
+      // A re-read that fails keeps the list already on screen.
+      const alreadyShown = docsShownForRef.current === selectedCase.id;
+      if (cancelled || (eventsError && alreadyShown)) return;
+      setLetterEvents((events ?? []) as LetterEvent[]);
 
-      const { data: stored } = await supabase
+      const { data: stored, error: storedError } = await supabase
         .from("case_documents")
         .select("id, type, filename, storage_url, size_bytes, received_on, created_at")
         .eq("case_id", selectedCase.id);
+      if (storedError && alreadyShown) return;
       const rows = await buildCaseDocumentRows(supabase, {
         bill: selectedCase.bills
           ? {
@@ -353,7 +365,9 @@ export default function ActiveCasePage() {
         engineLetterUrl: (messageId) =>
           `/api/dashboard/cases/${selectedCase.id}/engine-letter/${messageId}`,
       });
-      if (!cancelled) setDocRows(rows);
+      if (cancelled) return;
+      setDocRows(rows);
+      docsShownForRef.current = selectedCase.id;
     })();
     return () => {
       cancelled = true;
@@ -361,7 +375,7 @@ export default function ActiveCasePage() {
     // `negotiation` as well as `selectedCase`: the engine letters arrive
     // on a second round trip, so without it the list would be built once
     // from nothing and never rebuilt when they landed.
-  }, [selectedCase, negotiation]);
+  }, [selectedCase, negotiation, docsVersion]);
 
   // Whether the provider actually opened the appeal letter (Figma
   // 815:3326) — derived from Resend's webhook events.
@@ -472,6 +486,68 @@ export default function ActiveCasePage() {
       cancelled = true;
     };
   }, [selectedCase, engineAttempt]);
+
+  // Keeps an open case up to date. Everything above loads once, so a page
+  // left open went on saying "We're confirming what this bill saves you"
+  // hours after the bill was unlocked (reported 2026-12-30).
+  //
+  // Only on the two case views. The payment steps are left alone: nothing
+  // should move under someone who is entering a card.
+  const openCaseId = view === "pending" || view === "received" ? (selectedCase?.id ?? null) : null;
+  const openNegotiationId = selectedCase?.negotiation_id ?? null;
+  useEffect(() => {
+    if (!openCaseId) return;
+    let cancelled = false;
+    let running = false;
+    let lastRun = Date.now();
+
+    async function refresh() {
+      if (running || document.visibilityState !== "visible" || Date.now() - lastRun < REFRESH_GAP_MS) return;
+      running = true;
+      lastRun = Date.now();
+      try {
+        // Before the case row, because this request also brings the row's
+        // status up to date.
+        if (openNegotiationId) {
+          const res = await fetch(`/api/dashboard/cases/${openCaseId}/negotiation`);
+          const fetched = res.ok ? ((await res.json()) as AutomationNegotiation) : null;
+          if (cancelled) return;
+          // Nobody asked for this check, so a failed one changes nothing.
+          if (fetched) {
+            setNegotiation((prev) => (JSON.stringify(prev) === JSON.stringify(fetched) ? prev : fetched));
+            setEngineReach("ok");
+          }
+        }
+        const fresh = (await fetchCases())?.rows.find((c) => c.id === openCaseId);
+        if (cancelled) return;
+        // A case that has just been completed is no longer in that list.
+        // It stays on screen as it was rather than vanishing mid-read.
+        if (fresh) {
+          setCases((prev) =>
+            prev.some((c) => c.id === fresh.id && JSON.stringify(c) !== JSON.stringify(fresh))
+              ? prev.map((c) => (c.id === fresh.id ? fresh : c))
+              : prev,
+          );
+          if (viewForStatus(fresh.status) === "received") setView("received");
+        }
+        setDocsVersion((n) => n + 1);
+      } catch {
+        // Offline, most likely. The next one tries again.
+      } finally {
+        running = false;
+      }
+    }
+
+    const interval = setInterval(refresh, REFRESH_MS);
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("focus", refresh);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [openCaseId, openNegotiationId, fetchCases]);
 
   const engineUnreachable = engineReach === "unreachable";
 

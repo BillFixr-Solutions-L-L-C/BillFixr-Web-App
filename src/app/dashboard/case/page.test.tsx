@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSupabaseMock } from "@/test/supabaseMock";
@@ -751,5 +751,153 @@ describe("from the new bill, to paying, to the bill itself", () => {
     await user.click(await screen.findByText("bill.pdf"));
     expect((await screen.findAllByText(/confirming what this bill saves you/)).length).toBeGreaterThan(0);
     expect(screen.queryByRole("button", { name: "Pay to open" })).not.toBeInTheDocument();
+  });
+});
+
+// Reported 2026-12-30: a page left open still said "We're confirming what
+// this bill saves you" hours after the bill had been unlocked.
+describe("a case page that is left open", () => {
+  const realFetch = global.fetch;
+  let clock = 0;
+  let visibility: DocumentVisibilityState = "visible";
+  let locked = true;
+  let engineUp = true;
+  let asked = 0;
+
+  const ROW = { ...CASE_ROW, negotiation_id: "neg-1" };
+
+  beforeEach(() => {
+    mock.reset();
+    mock.queueResult("cases", { data: [ROW], error: null });
+    mock.queueResult("app_settings", { data: { success_fee_percentage: 20 }, error: null });
+    clock = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => clock);
+    visibility = "visible";
+    vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+    locked = true;
+    engineUp = true;
+    asked = 0;
+    global.fetch = vi.fn(async (url: RequestInfo | URL) => {
+      if (String(url).includes("create-intent")) {
+        return new Response(JSON.stringify({ clientSecret: "s", intentId: "pi", amount: 295 }), { status: 200 });
+      }
+      if (!String(url).includes("/negotiation")) return new Response("{}", { status: 404 });
+      asked += 1;
+      if (!engineUp) return new Response("", { status: 502 });
+      return new Response(
+        JSON.stringify({
+          id: "neg-1",
+          status: "ITEMIZED_BILL_RECEIVED",
+          total_billed: 428.53,
+          original_balance_due: 428.53,
+          updated_at: "2026-12-24T09:17:03Z",
+          revised_bill_available: false,
+          messages: [
+            {
+              id: "m1",
+              direction: "INBOUND",
+              sender: "Billing",
+              subject: "Re",
+              content_markdown: "A revised bill attached below",
+              status: "RECEIVED",
+              created_at: "2026-12-24T09:17:03Z",
+              analysis: { category: "ITEMIZED_BILL_PROVIDED" },
+              attachments_locked: locked,
+              attachments: [{ index: 0, filename: "p1.jpg", size: 1 }],
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    }) as typeof fetch;
+  });
+
+  afterEach(() => {
+    global.fetch = realFetch;
+    vi.restoreAllMocks();
+  });
+
+  async function openCase() {
+    const user = userEvent.setup();
+    render(<ActiveCasePage />);
+    await user.click(await screen.findByText("bill.pdf"));
+    await screen.findAllByText(/confirming what this bill saves you/);
+    return user;
+  }
+
+  async function comeBackAfter(ms: number) {
+    clock += ms;
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await new Promise((r) => setTimeout(r, 20));
+    });
+  }
+
+  it("opens the bill once it is unlocked, with no reload", async () => {
+    await openCase();
+    locked = false;
+    await comeBackAfter(60_000);
+
+    await vi.waitFor(() => expect(screen.queryByText(/confirming what this bill saves you/)).not.toBeInTheDocument());
+    expect(document.querySelector('a[href="/api/dashboard/cases/case-1/replies/m1/attachments/0"]')).toBeInTheDocument();
+  });
+
+  it("asks again by itself every minute", async () => {
+    const every = vi.spyOn(global, "setInterval");
+    await openCase();
+    const tick = every.mock.calls.filter(([, ms]) => ms === 60_000).at(-1)![0] as () => void;
+    locked = false;
+    clock += 60_000;
+    await act(async () => tick());
+
+    await vi.waitFor(() => expect(screen.queryByText(/confirming what this bill saves you/)).not.toBeInTheDocument());
+  });
+
+  it("shows a bill staff have uploaded since", async () => {
+    await openCase();
+    mock.queueResult("cases", { data: [ROW], error: null });
+    mock.queueResult("letter_events", { data: [], error: null });
+    mock.queueResult("case_documents", {
+      data: [{ id: "doc-1", type: "new_bill", filename: "adjusted.pdf", storage_url: "u/adjusted.pdf", size_bytes: 1, received_on: null, created_at: "2026-12-30T00:00:00Z" }],
+      error: null,
+    });
+    await comeBackAfter(60_000);
+
+    expect(await screen.findByRole("button", { name: "Check and Proceed" })).toBeInTheDocument();
+  });
+
+  it("keeps what is on screen when the check fails", async () => {
+    await openCase();
+    engineUp = false;
+    mock.queueResult("cases", { data: null, error: { message: "offline" } });
+    mock.queueResult("letter_events", { data: null, error: { message: "offline" } });
+    await comeBackAfter(60_000);
+
+    expect(asked).toBeGreaterThan(1);
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.getByText("A revised bill attached below")).toBeInTheDocument();
+    expect(screen.getByText("Bill Analyzed")).toBeInTheDocument();
+  });
+
+  it("does not ask while hidden, or again within seconds", async () => {
+    await openCase();
+    const before = asked;
+    visibility = "hidden";
+    await comeBackAfter(60_000);
+    expect(asked).toBe(before);
+
+    visibility = "visible";
+    await comeBackAfter(0);
+    expect(asked).toBe(before + 1);
+    await comeBackAfter(2_000);
+    expect(asked).toBe(before + 1);
+  });
+
+  it("leaves the case list alone after going back", async () => {
+    const user = await openCase();
+    await user.click(screen.getByRole("button", { name: "← Back to cases" }));
+    const before = asked;
+    await comeBackAfter(60_000);
+    expect(asked).toBe(before);
   });
 });
