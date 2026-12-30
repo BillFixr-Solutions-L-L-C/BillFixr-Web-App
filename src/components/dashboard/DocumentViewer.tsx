@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useT } from "@/lib/i18n/client";
 
 // Opens a document over the page it was opened from.
@@ -34,6 +34,9 @@ export default function DocumentViewer({
 }) {
   const t = useT();
   const closeRef = useRef<HTMLButtonElement>(null);
+  // A bill comes from the engine and can take many seconds. A blank window
+  // right after paying looks like a broken one.
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     // Escape closes, and the page behind does not scroll while this is open.
@@ -105,22 +108,42 @@ export default function DocumentViewer({
           </div>
         </div>
 
-        <div className="min-h-0 flex-1 bg-gray-50">
+        <div className="relative min-h-0 flex-1 bg-gray-50">
+          {/* Behind the document, which is see-through until it arrives. A
+              browser that never reports the load still shows the file. */}
+          {loading && (
+            <div role="status" className="absolute inset-0 flex flex-col items-center justify-center gap-3">
+              <span
+                aria-hidden="true"
+                className="h-8 w-8 animate-spin rounded-full border-4 border-gray-200 border-t-primary-600"
+              />
+              <p className="text-sm text-gray-500">{t("viewer.loading")}</p>
+            </div>
+          )}
           {isImage ? (
             // The URL is a signed, short-lived link to private storage,
             // which the image optimizer cannot fetch and should not cache.
             // eslint-disable-next-line @next/next/no-img-element
-            <img src={url} alt={title} className="mx-auto h-full w-full object-contain" />
+            <img
+              src={url}
+              alt={title}
+              className="relative mx-auto h-full w-full object-contain"
+              onLoad={() => setLoading(false)}
+              onError={() => setLoading(false)}
+            />
           ) : (
             <iframe
               src={url}
               title={title}
-              className="h-full w-full border-0"
+              className="relative h-full w-full border-0"
               // Takes focus back from the embedded document so Escape has
               // somewhere to land. It is a race against Chrome's PDF
               // viewer, which grabs focus as it initialises, and it does
               // not always win — see the note on the key listener above.
-              onLoad={() => closeRef.current?.focus()}
+              onLoad={() => {
+                setLoading(false);
+                closeRef.current?.focus();
+              }}
             />
           )}
         </div>

@@ -76,7 +76,7 @@ try {
     const bytes = readFileSync(BILL), words = "We have completed our review and corrected the account. The new bill is attached.";
     let r;
     if (ROUTE !== "paper") r = await eng("/api/webhooks/inbound-email", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ from: SINK, subject: `RE: Dispute [${neg.tracking_code}]`, text: words, message_id: `<qa-${Date.now()}@resend.dev>`, attachments: [{ filename: "corrected-bill.pdf", content_type: "application/pdf", content: bytes.toString("base64") }] }) });
-    else { const f = new FormData(); f.append("reply_text", words); f.append("file", new Blob([bytes], { type: "application/pdf" }), "corrected-bill.pdf"); r = await eng(`/api/negotiations/${neg.id}/reply/upload`, { method: "POST", body: f }); }
+    else { const f = new FormData(); f.append("reply_text", words); f.append("file_kind", "bill"); f.append("file", new Blob([bytes], { type: "application/pdf" }), "corrected-bill.pdf"); r = await eng(`/api/negotiations/${neg.id}/reply/upload`, { method: "POST", body: f }); }
     say("REPLY", `${r.status} ${JSON.stringify({ ...r.body, negotiation: undefined }).slice(0, 400)}`);
     check("reply accepted", r.status === 200);
   }
@@ -104,7 +104,10 @@ try {
   let f = await status(pdf); check("bill can't be opened before paying", f.s >= 400, JSON.stringify(f));
   for (const m of neg.messages.filter((m) => m.direction === "INBOUND")) { const a = await status(`/api/dashboard/cases/${kase.id}/replies/${m.id}/attachments/0`); check("nor through the reply", a.s >= 400, JSON.stringify(a)); }
 
-  await page.getByRole("button", { name: "Check and Proceed" }).first().click({ timeout: 20000 });
+  // The New Bill row itself has to lead to paying for it (2026-12-30).
+  const open = page.getByRole("button", { name: "Pay to open" });
+  check("New Bill row can be clicked", (await open.count()) === 1, await open.count());
+  await open.first().click({ timeout: 20000 });
   await page.waitForTimeout(2500); await shot("4-checkout"); t = await text();
   say("checkout text", (t.match(/OVER ?BILLED.{0,220}/i) ?? [t.slice(-300)])[0]);
   await page.getByRole("button", { name: "Pay with Card" }).click();
@@ -115,7 +118,19 @@ try {
   const zip = card.locator('[name="postalCode"]'); if (await zip.isVisible().catch(() => false)) await zip.fill("05401");
   await shot("5-card");
   await page.getByRole("button", { name: /Confirm Payment/i }).click();
-  await page.getByText("Payment Successful").waitFor({ timeout: 90000 }); await shot("6-paid"); check("payment successful screen", true);
+  await page.getByText("Payment Successful").waitFor({ timeout: 90000 }); check("payment successful screen", true);
+  const viewer = page.getByRole("dialog", { name: "New Bill" });
+  const opened = await viewer.waitFor({ timeout: 10000 }).then(() => true, () => false);
+  check("the bill opens by itself", opened);
+  if (opened) {
+    const src = await viewer.locator("iframe").getAttribute("src"), shownBill = await status(src);
+    check("and it is the bill that was paid for", src === pdf && shownBill.s === 200 && shownBill.n === readFileSync(BILL).length, `${src} ${JSON.stringify(shownBill)}`);
+    await page.waitForTimeout(3000); await shot("6-paid");
+    await viewer.getByRole("button", { name: "Close" }).click();
+    await shot("6b-closed");
+    await page.getByRole("button", { name: "Open your new bill" }).click();
+    check("it can be opened again", await viewer.waitFor({ timeout: 5000 }).then(() => true, () => false));
+  }
   const pays = await db(`payment_records?user_id=eq.${acc.userId}&select=*&order=created_at`);
   for (const p of pays) say("payment", JSON.stringify({ type: p.type, amount: p.amount, status: p.status }));
   check("exactly one paid success fee", pays.filter((p) => p.case_id === kase.id && /success/.test(p.type) && p.status === "paid").length === 1);
