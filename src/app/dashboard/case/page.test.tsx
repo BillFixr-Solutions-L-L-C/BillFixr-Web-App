@@ -12,12 +12,14 @@ vi.mock("@/lib/supabase/client", () => ({
 // and, like the real one, asks beforeConfirm before charging.
 const charged = vi.fn();
 vi.mock("@/components/dashboard/PaymentForm", () => ({
-  default: ({ total, beforeConfirm }: { total: string; beforeConfirm?: () => Promise<boolean> }) => (
-    <button onClick={async () => { if (!beforeConfirm || (await beforeConfirm())) charged(total); }}>
+  default: ({ total, beforeConfirm, onSuccess }: { total: string; beforeConfirm?: () => Promise<boolean>; onSuccess: () => void }) => (
+    <button onClick={async () => { if (!beforeConfirm || (await beforeConfirm())) { charged(total); onSuccess(); } }}>
       Charge {total}
     </button>
   ),
 }));
+const pollPaymentStatus = vi.fn(async () => ({ status: "pending" }));
+vi.mock("@/lib/pollPaymentStatus", () => ({ pollPaymentStatus: () => pollPaymentStatus() }));
 vi.mock("@/lib/billDocuments", () => ({
   getBillDocuments: async () => [null],
 }));
@@ -658,5 +660,96 @@ describe("when the engine cannot be reached", () => {
     const row = screen.getByText("Analysis Generated").closest("div")?.parentElement?.parentElement;
     expect(row!.textContent).toContain("Not yet available");
     expect(row!.textContent).not.toContain("We couldn't check this");
+  });
+});
+
+// Reported 2026-12-30: "I can't still be able to click on the new bill that
+// leads to the payment which after payment confirmed then the new bill
+// should open."
+describe("from the new bill, to paying, to the bill itself", () => {
+  const realFetch = global.fetch;
+  afterEach(() => {
+    global.fetch = realFetch;
+  });
+
+  function setup({ engine, stored }: { engine: Record<string, unknown> | null; stored: boolean }) {
+    mock.reset();
+    mock.getUser.mockResolvedValue({ data: { user: { id: "user-1" } } });
+    mock.queueResult("cases", {
+      data: [{ ...CASE_ROW, savings_found: 1500, adjusted_total: 500, negotiation_id: engine ? "neg-1" : null }],
+      error: null,
+    });
+    mock.queueResult("app_settings", { data: { success_fee_percentage: 20 }, error: null });
+    mock.queueResult("letter_events", { data: [], error: null });
+    mock.queueResult("case_documents", {
+      data: stored
+        ? [{ id: "doc-1", type: "new_bill", filename: "adjusted.pdf", storage_url: "u/adjusted.pdf", size_bytes: 1, received_on: null, created_at: "2026-02-01T00:00:00Z" }]
+        : [],
+      error: null,
+    });
+    global.fetch = vi.fn(async (url: RequestInfo | URL) =>
+      String(url).includes("create-intent")
+        ? new Response(JSON.stringify({ clientSecret: "s", intentId: "pi", amount: 295 }), { status: 200 })
+        : engine
+          ? new Response(JSON.stringify({ id: "neg-1", total_billed: 2000, original_balance_due: 2000, updated_at: "2026-11-13T20:46:47Z", messages: [], ...engine }), { status: 200 })
+          : new Response("{}", { status: 404 }),
+    ) as typeof fetch;
+  }
+
+  it.each([
+    ["the provider sent", { status: "AWAITING_COMPLETION_FEE", settled_amount: 500, revised_bill_available: true }, false, "/api/dashboard/cases/case-1/revised-bill/pdf"],
+    ["staff uploaded", null, true, "/api/dashboard/case-documents/doc-1"],
+  ])("opens the bill %s once the payment is confirmed", async (_who, engine, stored, url) => {
+    setup({ engine, stored });
+    pollPaymentStatus.mockResolvedValue({ status: "paid" });
+    const user = userEvent.setup();
+    render(<ActiveCasePage />);
+
+    await user.click(await screen.findByText("bill.pdf"));
+    await user.click(await screen.findByRole("button", { name: "Pay to open" }));
+    await user.click(await screen.findByRole("button", { name: /pay with card/i }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: "Charge $295.00" }));
+
+    const viewer = await screen.findByRole("dialog", { name: "New Bill" });
+    expect(viewer.querySelector("iframe")).toHaveAttribute("src", url);
+
+    // Closed, it can be opened again from the same screen.
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Open your new bill" }));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+
+  it("does not open the bill while the payment is unconfirmed", async () => {
+    setup({ engine: null, stored: true });
+    pollPaymentStatus.mockResolvedValue({ status: "pending" });
+    const user = userEvent.setup();
+    render(<ActiveCasePage />);
+
+    await user.click(await screen.findByText("bill.pdf"));
+    await user.click(await screen.findByRole("button", { name: "Pay to open" }));
+    await user.click(await screen.findByRole("button", { name: /pay with card/i }));
+    await user.click(await screen.findByRole("button", { name: "Charge $295.00" }));
+
+    expect(await screen.findByText(/Still confirming your payment/)).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("offers no payment for a bill nobody has priced", async () => {
+    setup({
+      stored: false,
+      engine: {
+        status: "ITEMIZED_BILL_RECEIVED",
+        revised_bill_available: false,
+        messages: [{ ...REPLY, attachments_locked: true, analysis: { category: "ITEMIZED_BILL_PROVIDED" }, attachments: [{ index: 0, filename: "p1.jpg", size: 1 }] }],
+      },
+    });
+    const user = userEvent.setup();
+    render(<ActiveCasePage />);
+
+    await user.click(await screen.findByText("bill.pdf"));
+    expect((await screen.findAllByText(/confirming what this bill saves you/)).length).toBeGreaterThan(0);
+    expect(screen.queryByRole("button", { name: "Pay to open" })).not.toBeInTheDocument();
   });
 });
