@@ -37,6 +37,20 @@ describe("the admin home page", () => {
     expect(screen.queryByText("Pending Payments")).not.toBeInTheDocument();
   });
 
+  it("does not count refunded money as revenue", async () => {
+    mock.queueResult("payment_records", {
+      data: [
+        { amount: 46.42, refunded_amount: 46.42 },
+        { amount: 395, refunded_amount: 95 },
+        { amount: 5, refunded_amount: 0 },
+      ],
+      error: null,
+    });
+    await openAs({ finance: "full" });
+
+    expect(screen.getByText("Total Revenue").parentElement).toHaveTextContent("$305.00");
+  });
+
   it("shows both to a role that has both", async () => {
     await openAs({ client_data: "full", finance: "full" });
 
