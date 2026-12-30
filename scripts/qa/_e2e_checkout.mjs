@@ -1,10 +1,13 @@
 // Picks up where _e2e.mjs stops: Proceed -> the provider replies with a
 // lower bill -> it is locked -> checkout -> it opens. Asserts at each step.
 //   node _e2e_checkout.mjs <corrected.pdf> [email|paper]
+// The bill may be a photo, or several separated by commas (email only), as
+// a billing office photographing its pages sends them.
 // "email" posts to the engine's inbound webhook (what the mailbox poller
 // feeds); "paper" uses the upload the admin panel calls.
 // Same rules as _e2e.mjs: QA account only, every provider address a sink.
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { basename, extname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 const spec = process.env.PLAYWRIGHT_MODULE ?? "playwright";
 const mod = await import(spec.includes("/") ? pathToFileURL(spec).href : spec);
@@ -12,6 +15,9 @@ const { chromium } = mod.default ?? mod;
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const SP = `${ROOT}/scripts/qa/.out`;
 const [, , BILL, ROUTE = "email"] = process.argv;
+const TYPES = { ".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg" };
+const FILES = BILL.split(",").map((p) => ({ name: basename(p), type: TYPES[extname(p).toLowerCase()], bytes: readFileSync(p) }));
+if (ROUTE === "paper" && FILES.length > 1) throw new Error("paper takes one file");
 const SHOTS = `${SP}/e2e-checkout-${ROUTE}`;
 mkdirSync(SHOTS, { recursive: true });
 const env = Object.fromEntries(readFileSync(`${ROOT}/.env.local`, "utf8").split(/\r?\n/).map((l) => l.match(/^([A-Z0-9_]+)=(.*)$/)).filter(Boolean).map((m) => [m[1], m[2].replace(/^["']|["']$/g, "")]));
@@ -72,11 +78,11 @@ try {
   await openCase(); await shot("2-waiting");
   const pdf = `/api/dashboard/cases/${kase.id}/revised-bill/pdf`;
 
-  if (!neg.messages.some((m) => m.direction === "INBOUND")) {
-    const bytes = readFileSync(BILL), words = "We have completed our review and corrected the account. The new bill is attached.";
+  if (!neg.revised_bill_has_pdf && !neg.messages.some((m) => m.direction === "INBOUND" && m.attachments?.length)) {
+    const words = "We have completed our review and corrected the account. The new bill is attached.";
     let r;
-    if (ROUTE !== "paper") r = await eng("/api/webhooks/inbound-email", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ from: SINK, subject: `RE: Dispute [${neg.tracking_code}]`, text: words, message_id: `<qa-${Date.now()}@resend.dev>`, attachments: [{ filename: "corrected-bill.pdf", content_type: "application/pdf", content: bytes.toString("base64") }] }) });
-    else { const f = new FormData(); f.append("reply_text", words); f.append("file_kind", "bill"); f.append("file", new Blob([bytes], { type: "application/pdf" }), "corrected-bill.pdf"); r = await eng(`/api/negotiations/${neg.id}/reply/upload`, { method: "POST", body: f }); }
+    if (ROUTE !== "paper") r = await eng("/api/webhooks/inbound-email", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ from: SINK, subject: `RE: Dispute [${neg.tracking_code}]`, text: words, message_id: `<qa-${Date.now()}@resend.dev>`, attachments: FILES.map((f) => ({ filename: f.name, content_type: f.type, content: f.bytes.toString("base64") })) }) });
+    else { const f = new FormData(); f.append("reply_text", words); f.append("file_kind", "bill"); f.append("file", new Blob([FILES[0].bytes], { type: FILES[0].type }), FILES[0].name); r = await eng(`/api/negotiations/${neg.id}/reply/upload`, { method: "POST", body: f }); }
     say("REPLY", `${r.status} ${JSON.stringify({ ...r.body, negotiation: undefined }).slice(0, 400)}`);
     check("reply accepted", r.status === 200);
   }
@@ -124,7 +130,7 @@ try {
   check("the bill opens by itself", opened);
   if (opened) {
     const src = await viewer.locator("iframe").getAttribute("src"), shownBill = await status(src);
-    check("and it is the bill that was paid for", src === pdf && shownBill.s === 200 && shownBill.n === readFileSync(BILL).length, `${src} ${JSON.stringify(shownBill)}`);
+    check("and it is the bill that was paid for", src === pdf && shownBill.s === 200 && (FILES.length > 1 ? shownBill.n > 1000 : shownBill.n === FILES[0].bytes.length), `${src} ${JSON.stringify(shownBill)}`);
     await page.waitForTimeout(3000); await shot("6-paid");
     await viewer.getByRole("button", { name: "Close" }).click();
     await shot("6b-closed");
@@ -134,7 +140,7 @@ try {
   const pays = await db(`payment_records?user_id=eq.${acc.userId}&select=*&order=created_at`);
   for (const p of pays) say("payment", JSON.stringify({ type: p.type, amount: p.amount, status: p.status }));
   check("exactly one paid success fee", pays.filter((p) => p.case_id === kase.id && /success/.test(p.type) && p.status === "paid").length === 1);
-  f = await status(pdf); check("bill opens after paying", f.s === 200 && /pdf/.test(f.t) && f.n > 1000, JSON.stringify(f));
+  f = await status(pdf); check("bill opens after paying", f.s === 200 && f.t.startsWith(FILES.length > 1 ? "application/pdf" : FILES[0].type) && f.n > 1000, JSON.stringify(f));
   kase = await getCase(); neg = (await eng(`/api/negotiations/${neg.id}`)).body;
   check("engine marks it paid", !!neg.completion_paid, neg.status);
   say("case", JSON.stringify({ status: kase.status, savings: kase.savings_found, adjusted: kase.adjusted_total }));

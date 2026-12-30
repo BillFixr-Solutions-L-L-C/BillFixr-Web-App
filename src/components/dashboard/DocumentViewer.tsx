@@ -16,6 +16,24 @@ import { useT } from "@/lib/i18n/client";
 
 const IMAGE = /\.(png|jpe?g|gif|webp|bmp|tiff?)$/i;
 
+// The corrected bill is served from one URL whether the provider sent a PDF
+// or a photo, so only the loaded frame knows which it was. Browsers shrink a
+// photo to fit a tab but not a frame, where a phone picture opened at full
+// size with its right-hand side, and the amounts on it, out of view.
+function fitPhoto(frame: HTMLIFrameElement) {
+  try {
+    const doc = frame.contentDocument;
+    if (!doc?.contentType.startsWith("image/")) return;
+    const photo = doc.querySelector("img");
+    if (!photo) return;
+    photo.style.width = "auto";
+    photo.style.height = "auto";
+    photo.style.maxWidth = "100%";
+  } catch {
+    // Another origin's document. It shows as the browser shows it.
+  }
+}
+
 export default function DocumentViewer({
   title,
   filename,
@@ -140,8 +158,9 @@ export default function DocumentViewer({
               // somewhere to land. It is a race against Chrome's PDF
               // viewer, which grabs focus as it initialises, and it does
               // not always win — see the note on the key listener above.
-              onLoad={() => {
+              onLoad={(e) => {
                 setLoading(false);
+                fitPhoto(e.currentTarget);
                 closeRef.current?.focus();
               }}
             />

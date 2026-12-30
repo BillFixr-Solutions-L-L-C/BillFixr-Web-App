@@ -11,6 +11,21 @@ describe("while a document is on its way", () => {
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 
+  it.each([
+    ["image/jpeg", "100%"],
+    ["application/pdf", ""],
+  ])("fits the page to the window only for a photo (%s)", (contentType, maxWidth) => {
+    render(<DocumentViewer title="New Bill" url="/bill" onClose={vi.fn()} />);
+    const frame = screen.getByTitle("New Bill");
+    const doc = document.implementation.createHTMLDocument();
+    const photo = doc.body.appendChild(doc.createElement("img"));
+    Object.defineProperty(doc, "contentType", { value: contentType });
+    Object.defineProperty(frame, "contentDocument", { value: doc });
+
+    fireEvent.load(frame);
+    expect(photo.style.maxWidth).toBe(maxWidth);
+  });
+
   it.each(["load", "error"] as const)("stops saying so for an image on %s", (event) => {
     render(<DocumentViewer title="Photo" filename="page.jpg" url="/page" onClose={vi.fn()} />);
     expect(screen.getByRole("status")).toBeInTheDocument();
