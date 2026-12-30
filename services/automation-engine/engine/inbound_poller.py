@@ -52,6 +52,20 @@ def _attachment_kind(filename: str, ctype: str) -> Optional[str]:
     return None
 
 
+def as_attachment(filename: str, ctype: str, kind: str, content: bytes) -> Dict[str, Any]:
+    """One readable file, in the shape the negotiator takes, however it arrived."""
+    return {
+        "filename": filename or ("attachment.pdf" if kind == "pdf" else "attachment.png"),
+        "content": content,
+        "kind": kind,
+        # Its own type where that is a real one, so a PDF sent as
+        # octet-stream is still stored as a PDF.
+        "media_type": ctype if _attachment_kind("", ctype) else (
+            "application/pdf" if kind == "pdf" else "image/png"
+        ),
+    }
+
+
 def _env_seconds(name: str, default: float) -> float:
     """A positive number of seconds from the environment, or the default.
 
@@ -113,19 +127,7 @@ def collect_readable_attachments(msg) -> tuple[List[Dict[str, Any]], List[str]]:
             # worst of the lot: it looks like it was read.
             skipped.append(f"{filename or 'attachment'} ({ctype}, empty)")
             continue
-        default_name = "attachment.pdf" if kind == "pdf" else "attachment.png"
-        attachments.append(
-            {
-                "filename": filename or default_name,
-                "content": payload,
-                "kind": kind,
-                # The part's own type where it is a real one, so a PDF
-                # sent as octet-stream is still stored as a PDF.
-                "media_type": ctype if _attachment_kind("", ctype) else (
-                    "application/pdf" if kind == "pdf" else "image/png"
-                ),
-            }
-        )
+        attachments.append(as_attachment(filename, ctype, kind, payload))
     return attachments, skipped
 
 

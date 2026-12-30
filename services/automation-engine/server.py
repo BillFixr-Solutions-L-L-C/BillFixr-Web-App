@@ -34,7 +34,7 @@ from engine.payments import COMMITMENT_FEE, COMPLETION_FEE_RATE, completion_fee
 from engine.email_dispatcher import email_dispatcher, case_tags
 from engine.letter_open_pixel import is_our_pixel
 from engine import readiness
-from engine.inbound_poller import _attachment_kind, inbound_poller
+from engine.inbound_poller import _attachment_kind, as_attachment, inbound_poller
 from engine.demo_data import DEMO_BILLS, get_demo_bill
 from database import NegotiationRepository
 from engine.contact_finder import ProviderContactFinder
@@ -1575,7 +1575,9 @@ async def inbound_email_webhook(request: Request):
 
         resolved_code = tracking_code or neg.get("tracking_code") or ""
 
-        # Decode base64 PDF attachments when present (Resend / Postmark / SendGrid JSON shape).
+        # Decode base64 attachments when present (Resend / Postmark / SendGrid JSON shape).
+        # The same files the mailbox reader accepts: this took PDFs alone, so a bill
+        # sent as photos arrived here as a reply with nothing attached.
         import base64 as _b64
 
         attachments = []
@@ -1585,17 +1587,21 @@ async def inbound_email_webhook(request: Request):
                 if not isinstance(att, dict):
                     continue
                 fname = str(att.get("filename") or att.get("name") or "")
-                ctype = str(att.get("content_type") or att.get("type") or "").lower()
+                ctype = str(att.get("content_type") or att.get("type") or "").split(";")[0].strip().lower()
                 raw_content = att.get("content")
                 if not raw_content:
                     continue
-                if ctype == "application/pdf" or fname.lower().endswith(".pdf"):
-                    try:
-                        pdf_bytes = raw_content if isinstance(raw_content, bytes) else _b64.b64decode(str(raw_content))
-                        if pdf_bytes:
-                            attachments.append({"filename": fname or "attachment.pdf", "content": pdf_bytes})
-                    except Exception:
-                        continue
+                kind = _attachment_kind(fname, ctype)
+                if kind is None:
+                    print(f"[INBOUND] Ignored an attachment that cannot be read: {fname} ({ctype})", flush=True)
+                    continue
+                try:
+                    content = raw_content if isinstance(raw_content, bytes) else _b64.b64decode(str(raw_content))
+                except Exception:
+                    print(f"[INBOUND] Ignored an attachment that does not decode: {fname} ({ctype})", flush=True)
+                    continue
+                if content:
+                    attachments.append(as_attachment(fname, ctype, kind, content))
 
         clean_text = inbound_poller._clean_body(text or "") or "Response received without plain text body."
         already_recorded = any(

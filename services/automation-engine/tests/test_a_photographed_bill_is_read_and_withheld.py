@@ -16,6 +16,7 @@ attached" and attached five JPEGs, one per page. Two faults met there:
 from __future__ import annotations
 
 import asyncio
+import base64
 import io
 
 import pypdf
@@ -140,6 +141,48 @@ class TestTheVisionReadingCanBePriced:
     def test_a_balance_its_own_totals_contradict_is_not_used(self):
         text = vision_reading_as_text({"total_billed": 1000, "insurance_paid": 400, "patient_due": 300})
         assert read_unagreed_balance(text, 2000.0)["confident"] is False
+
+
+class TestPhotosSentToTheWebhook:
+    """The other door into the engine. It took PDFs alone, so three photos of
+    a corrected bill became a reply with nothing attached (live, 2026-12-30)."""
+
+    def _post(self, neg: dict, files: list[dict]):
+        return client.post(
+            "/api/webhooks/inbound-email",
+            json={
+                "from": "billing@riverside-demo.test",
+                "subject": f"RE: Dispute [{neg['tracking_code']}]",
+                "text": "The new bill is attached below",
+                "attachments": files,
+            },
+        )
+
+    def test_they_price_the_bill_as_emailed_photos_do(self, vision):
+        vision.reading = {"total_billed": 300.0, "patient_due": 300.0}
+        neg = _negotiation()
+        sent = self._post(
+            neg,
+            [
+                {
+                    "filename": p,
+                    "content_type": f'image/jpeg; name="{p}"',
+                    "content": base64.b64encode(_photo(p)["content"]).decode(),
+                }
+                for p in PAGES
+            ],
+        )
+        assert sent.json()["status"] == "processed"
+        after = NegotiationRepository.get_negotiation(neg["id"])
+        assert [sorted(c) for c in vision.calls] == [sorted(PAGES)]
+        assert after["status"] == "AWAITING_COMPLETION_FEE"
+        assert after["settled_amount"] == 300.0
+
+    def test_a_file_nobody_can_read_is_left_out(self, vision):
+        neg = _negotiation()
+        self._post(neg, [{"filename": "reply.exe", "content_type": "application/octet-stream", "content": "AAAA"}])
+        assert vision.calls == []
+        assert _reply(neg)["attachments"] == []
 
 
 class TestEveryPageIsTheBill:
