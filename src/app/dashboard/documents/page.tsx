@@ -2,6 +2,7 @@ import PageHeading from "@/components/dashboard/PageHeading";
 import DocumentsTable, { type DocumentRow } from "@/components/dashboard/DocumentsTable";
 import { createClient } from "@/lib/supabase/server";
 import { getBillDocuments } from "@/lib/billDocuments";
+import { nothingIsOwed } from "@/lib/caseStatus";
 import { getT } from "@/lib/i18n/server";
 
 // My Documents is the customer's own uploads: the hospital bills they gave
@@ -27,11 +28,15 @@ export default async function MyDocumentsPage() {
   let rows: DocumentRow[] = [];
 
   if (user) {
-    const { data: bills } = await supabase
-      .from("bills")
-      .select("id, filename, provider_name, storage_url, status, uploaded_at")
-      .eq("user_id", user.id)
-      .order("uploaded_at", { ascending: false });
+    const [{ data: bills }, { data: cases }] = await Promise.all([
+      supabase
+        .from("bills")
+        .select("id, filename, provider_name, storage_url, status, uploaded_at")
+        .eq("user_id", user.id)
+        .order("uploaded_at", { ascending: false }),
+      supabase.from("cases").select("bill_id, status").eq("user_id", user.id),
+    ]);
+    const paidBills = new Set((cases ?? []).filter((c) => nothingIsOwed(c.status)).map((c) => c.bill_id));
 
     const signed = await getBillDocuments(supabase, bills ?? []);
     const byId = new Map(signed.map((d) => [d.id, d]));
@@ -50,6 +55,7 @@ export default async function MyDocumentsPage() {
       // Nothing to navigate to: this is a file, and it opens over the
       // page. The analysis of it is read from the case.
       href: null,
+      paid: paidBills.has(bill.id),
     }));
   }
 

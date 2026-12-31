@@ -8,6 +8,7 @@ import type { MessageKey } from "@/lib/i18n/messages";
 import type { BillDocument } from "@/lib/billDocuments";
 import AppealLetterCard, { type AppealLetterData } from "@/components/dashboard/AppealLetterCard";
 import HeaderInformationCard from "@/components/dashboard/HeaderInformationCard";
+import BillPreview from "@/components/dashboard/BillPreview";
 import WatermarkOverlay from "@/components/dashboard/WatermarkOverlay";
 import type { HeaderField } from "@/lib/headerInfo";
 import TableScroller from "@/components/TableScroller";
@@ -480,6 +481,13 @@ export default function DocumentAnalysisClient({
                 <img src={doc.previewUrl} alt={doc.filename} className="w-full rounded-lg" />
                 {watermark && <WatermarkOverlay />}
               </span>
+            ) : !backTo ? (
+              // Shown here rather than linked to. Only the team, who come
+              // with somewhere to go back to, get the file in its own tab.
+              <div className="relative overflow-hidden">
+                <BillPreview src={doc.previewUrl} isImage={false} fileName={doc.filename} />
+                {watermark && <WatermarkOverlay />}
+              </div>
             ) : (
               <a
                 href={doc.previewUrl}
