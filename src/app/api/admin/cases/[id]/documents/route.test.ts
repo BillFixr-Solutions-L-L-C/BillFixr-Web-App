@@ -7,11 +7,13 @@ const adminMock = createSupabaseMock();
 vi.mock("@/lib/supabase/server", () => ({ createClient: vi.fn(async () => serverMock.client) }));
 vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: vi.fn(() => adminMock.client) }));
 
-const getNegotiation = vi.fn();
+const addNewBillByStaff = vi.fn();
+const syncCaseFromNegotiation = vi.fn();
+vi.mock("@/lib/caseStatusSync", () => ({ syncCaseFromNegotiation: (...a: unknown[]) => syncCaseFromNegotiation(...a) }));
 vi.mock("@/lib/aiStack", () => ({ isBackendConfigured: () => true }));
 vi.mock("@/lib/automation-engine", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/automation-engine")>()),
-  getNegotiation: (...a: unknown[]) => getNegotiation(...a),
+  addNewBillByStaff: (...a: unknown[]) => addNewBillByStaff(...a),
 }));
 
 const { AutomationEngineError } = await import("@/lib/automation-engine");
@@ -115,44 +117,63 @@ describe("POST /api/admin/cases/[id]/documents", () => {
     expect(adminMock.storageRemove).toHaveBeenCalled();
   });
 
-  // Asked for 2026-12-31: "it must be a new bill before it is uploaded".
+  // Asked for 2026-12-31: a new bill added by hand must still be paid for
+  // before the client can open it. Only the engine can take that payment.
   describe("a new bill", () => {
-    async function upload(adjustedTotal?: string) {
+    const ROW = { id: "case-1", user_id: "cust-9", status: "response_received", negotiation_id: "neg-1" };
+
+    async function upload(adjustedTotal?: string, row: Record<string, unknown> = ROW) {
       allowAdmin();
-      serverMock.queueResult("cases", { data: { id: "case-1", user_id: "cust-9", negotiation_id: "neg-1" }, error: null });
-      adminMock.storageUpload.mockResolvedValue({ data: { path: "p" }, error: null });
-      adminMock.queueResult("cases", { data: null, error: null });
-      adminMock.queueResult("case_documents", { data: { id: "doc-1" }, error: null });
+      serverMock.queueResult("cases", { data: row, error: null });
       serverMock.queueResult("profiles", { data: { name: "Admin Jane" }, error: null });
       return POST(makeRequest({ type: "new_bill", file: pdf(), ...(adjustedTotal === undefined ? {} : { adjustedTotal }) }), { params });
     }
 
     beforeEach(() => {
       vi.spyOn(console, "error").mockImplementation(() => {});
-      getNegotiation.mockReset().mockResolvedValue({ total_billed: 1818.13, original_balance_due: 428.53 });
+      addNewBillByStaff.mockReset().mockResolvedValue({ id: "neg-1", settled_amount: 300 });
     });
 
     it.each([undefined, "", "abc", "-1"])("needs its balance (%s)", async (balance) => {
       expect((await upload(balance)).status).toBe(400);
-      expect(adminMock.storageUpload).not.toHaveBeenCalled();
+      expect(addNewBillByStaff).not.toHaveBeenCalled();
     });
 
-    it.each(["428.53", "500"])("is refused at %s, which is not a reduction", async (balance) => {
-      const res = await upload(balance);
-      expect(res.status).toBe(409);
-      expect((await res.json()).error).toContain("$428.53");
-      expect(adminMock.storageUpload).not.toHaveBeenCalled();
-    });
-
-    it("is added when its balance is lower", async () => {
+    it("goes to the engine, which charges for it, and not to the open documents", async () => {
       expect((await upload("300")).status).toBe(200);
-      expect(adminMock.storageUpload).toHaveBeenCalled();
+      expect(addNewBillByStaff).toHaveBeenCalledWith("neg-1", expect.objectContaining({ balance: 300 }));
+      expect(syncCaseFromNegotiation).toHaveBeenCalled();
+      expect(adminMock.storageUpload).not.toHaveBeenCalled();
+      expect(adminMock.from).not.toHaveBeenCalledWith("case_documents");
+      expect(adminMock.from).toHaveBeenCalledWith("admin_activity_log");
     });
 
-    it("waits when the old balance cannot be checked", async () => {
-      getNegotiation.mockRejectedValue(new AutomationEngineError("down", 503, ""));
+    it("passes on why the engine refused it", async () => {
+      addNewBillByStaff.mockRejectedValue(
+        new AutomationEngineError("failed", 409, JSON.stringify({ detail: "This is not a new bill" })),
+      );
+      const res = await upload("428.53");
+      expect(res.status).toBe(409);
+      expect((await res.json()).error).toBe("This is not a new bill");
+    });
+
+    it("is not filed anywhere else when the engine is down", async () => {
+      addNewBillByStaff.mockRejectedValue(new AutomationEngineError("down", 503, ""));
       expect((await upload("300")).status).toBe(502);
       expect(adminMock.storageUpload).not.toHaveBeenCalled();
+    });
+
+    it("needs a dispute to compare it with", async () => {
+      expect((await upload("300", { ...ROW, negotiation_id: null })).status).toBe(409);
+      expect(addNewBillByStaff).not.toHaveBeenCalled();
+    });
+
+    it("needs full access to negotiations, because it sets a fee", async () => {
+      allowAdmin();
+      serverMock.rpc.mockResolvedValueOnce({ data: "full", error: null }).mockResolvedValue({ data: "read_only", error: null });
+      const res = await POST(makeRequest({ type: "new_bill", file: pdf(), adjustedTotal: "300" }), { params });
+      expect(res.status).toBe(403);
+      expect(addNewBillByStaff).not.toHaveBeenCalled();
     });
   });
 });

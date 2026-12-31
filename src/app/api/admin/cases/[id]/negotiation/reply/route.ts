@@ -33,17 +33,6 @@ function isUploadedFile(value: unknown): value is UploadedFile & Blob {
   );
 }
 
-// The engine's own sentence, without the wrapper it travels in.
-function engineReason(err: AutomationEngineError): string {
-  try {
-    const { detail } = JSON.parse(err.detail);
-    if (typeof detail === "string" && detail) return detail;
-  } catch {
-    // Not JSON, so the wrapped message is all there is.
-  }
-  return err.message;
-}
-
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
 
@@ -130,7 +119,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         return NextResponse.json({ error: "The negotiation service has no record of this case." }, { status: 409 });
       }
       if (err.status === 400 || err.status === 409 || err.status === 502) {
-        return NextResponse.json({ error: engineReason(err) }, { status: err.status });
+        return NextResponse.json({ error: err.reason }, { status: err.status });
       }
     }
     console.error("Could not submit the hospital reply for case", id, err);

@@ -128,6 +128,17 @@ export class AutomationEngineError extends Error {
     super(message);
     this.name = "AutomationEngineError";
   }
+
+  /** The engine's own sentence, without the wrapper it travels in. */
+  get reason(): string {
+    try {
+      const { detail } = JSON.parse(this.detail);
+      if (typeof detail === "string" && detail) return detail;
+    } catch {
+      // Not JSON, so the wrapped message is all there is.
+    }
+    return this.message;
+  }
 }
 
 async function readJson<T>(response: Response, action: string): Promise<T> {
@@ -587,6 +598,24 @@ export async function uploadHospitalReply(
     body,
   });
   const data = await readJson<{ negotiation: AutomationNegotiation }>(response, "hospital reply upload");
+  return data.negotiation;
+}
+
+// A corrected bill staff were sent some other way, with the balance they read off it. Prices the case
+// and locks the bill until the fee is paid, exactly as for one the provider emails. Answers 409 when
+// it is not a reduction, or the case already has its corrected bill.
+export async function addNewBillByStaff(
+  negotiationId: string,
+  bill: { filename: string; bytes: Blob; balance: number },
+): Promise<AutomationNegotiation> {
+  const body = new FormData();
+  body.append("balance", bill.balance.toFixed(2));
+  body.append("file", bill.bytes, bill.filename);
+  const response = await automationEngineFetch(`/api/negotiations/${encodeURIComponent(negotiationId)}/new-bill/staff`, {
+    method: "POST",
+    body,
+  });
+  const data = await readJson<{ negotiation: AutomationNegotiation }>(response, "new bill upload");
   return data.negotiation;
 }
 
