@@ -27,6 +27,7 @@ from engine.negotiator import (
     PROMISE_CHASE_STATUSES, last_thread_activity, max_promise_chases, promise_chase_exhausted,
     promised_reply_days, promised_revised_bill_days,
     promise_kind, promise_window_days, send_promise_chase,
+    add_new_bill,
     price_held_bill, process_revised_bill, receive_revised_bill, review_blockers, settle_and_request_revised_bill,
 )
 from engine.config import ADVOCATE_EMAIL
@@ -1816,6 +1817,25 @@ async def price_held_bill_route(negotiation_id: str, payload: PriceHeldBillReque
     except ValueError as err:
         raise HTTPException(status_code=409, detail=str(err)) from err
     return {**result, "negotiation": NegotiationRepository.get_negotiation(neg["id"])}
+
+
+@app.post("/api/negotiations/{negotiation_id}/new-bill/staff")
+async def add_new_bill_route(negotiation_id: str, file: UploadFile = File(...), balance: float = Form(...)):
+    """A corrected bill added by hand. Locked until the completion fee is paid."""
+    neg = NegotiationRepository.get_negotiation(negotiation_id)
+    if not neg:
+        raise HTTPException(status_code=404, detail="Negotiation session not found.")
+    if not (0 <= balance < 1e9):
+        raise HTTPException(status_code=400, detail="The balance must be zero or more.")
+    content = await file.read()
+    if not content:
+        raise HTTPException(status_code=400, detail="The file is empty.")
+    document = {"content": content, "media_type": file.content_type or None}
+    try:
+        updated = await asyncio.to_thread(add_new_bill, neg, balance, document)
+    except ValueError as err:
+        raise HTTPException(status_code=409, detail=str(err)) from err
+    return {"status": "success", "negotiation": updated}
 
 
 @app.get("/api/negotiations/{negotiation_id}/revised-bill")

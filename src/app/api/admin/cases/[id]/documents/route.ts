@@ -3,9 +3,9 @@ import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getDomainAccess, hasFullDomainAccess } from "@/lib/domainAccess";
 import { isBackendConfigured } from "@/lib/aiStack";
-import { AutomationEngineError, getNegotiation } from "@/lib/automation-engine";
+import { addNewBillByStaff, AutomationEngineError } from "@/lib/automation-engine";
 import { isCaseDocumentType } from "@/lib/caseDocuments";
-import { patientBalance } from "@/lib/negotiationStatus";
+import { syncCaseFromNegotiation } from "@/lib/caseStatusSync";
 
 const MAX_BYTES = 10 * 1024 * 1024;
 const ALLOWED_TYPES = ["application/pdf", "image/png", "image/jpeg"];
@@ -74,36 +74,22 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     if (!Number.isFinite(newBalance) || newBalance < 0) {
       return NextResponse.json({ error: "Enter the balance shown on the new bill." }, { status: 400 });
     }
+    // It sets what the customer is charged, like pricing an emailed one.
+    if (!hasFullDomainAccess(await getDomainAccess(supabase, "negotiation"))) {
+      return NextResponse.json({ error: "forbidden" }, { status: 403 });
+    }
   }
 
-  const { data: caseRow } = await supabase.from("cases").select("id, user_id, negotiation_id").eq("id", id).single();
+  const { data: caseRow } = await supabase
+    .from("cases")
+    .select("id, user_id, status, negotiation_id, savings_found, adjusted_total, last_provider_reply_at")
+    .eq("id", id)
+    .single();
   if (!caseRow) {
     return NextResponse.json({ error: "not found" }, { status: 404 });
   }
 
-  if (newBalance !== null && caseRow.negotiation_id && isBackendConfigured("automation-engine")) {
-    let owed: number | null = null;
-    try {
-      owed = patientBalance(await getNegotiation(caseRow.negotiation_id));
-    } catch (err) {
-      // No record there is an answer; anything else means we could not ask.
-      if (!(err instanceof AutomationEngineError && err.status === 404)) {
-        console.error("Could not check the new bill against the old one for case", id, err);
-        return NextResponse.json(
-          { error: "We couldn't check this against the old bill just now. Please try again in a minute." },
-          { status: 502 },
-        );
-      }
-    }
-    if (owed !== null && newBalance >= owed) {
-      return NextResponse.json(
-        {
-          error: `This is not a new bill: the client already owes $${owed.toFixed(2)}. Only a bill with a lower balance can be added.`,
-        },
-        { status: 409 },
-      );
-    }
-  }
+  if (newBalance !== null) return addNewBill(supabase, caseRow, file, newBalance, user.id);
 
   const admin = createAdminClient();
   const safeName = file.name.replace(/[^\w.\-]+/g, "_").slice(-100);
@@ -114,17 +100,6 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     .upload(path, file, { contentType: file.type, upsert: false });
   if (uploadError) {
     return NextResponse.json({ error: uploadError.message }, { status: 500 });
-  }
-
-  // The corrected total arrives with the provider's new bill, so it is
-  // captured here rather than in a separate step — the Active Case
-  // comparison screen has nothing to show without it.
-  if (newBalance !== null) {
-    const { error: totalError } = await admin.from("cases").update({ adjusted_total: newBalance }).eq("id", id);
-    if (totalError) {
-      await admin.storage.from("bills").remove([path]);
-      return NextResponse.json({ error: totalError.message }, { status: 500 });
-    }
   }
 
   const { data: inserted, error: insertError } = await admin
@@ -147,14 +122,69 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     return NextResponse.json({ error: insertError.message }, { status: 500 });
   }
 
-  const { data: actor } = await supabase.from("profiles").select("name").eq("id", user.id).single();
-  await admin.from("admin_activity_log").insert({
-    actor_id: user.id,
-    actor_name: actor?.name ?? "Admin",
-    action: "uploaded_case_document",
-    target_id: id,
-    target_name: file.name,
-  });
+  await logUpload(supabase, user.id, id, file.name);
 
   return NextResponse.json({ ok: true, id: inserted.id });
+}
+
+type SupabaseClient = Awaited<ReturnType<typeof createClient>>;
+
+async function logUpload(supabase: SupabaseClient, actorId: string, caseId: string, filename: string) {
+  const { data: actor } = await supabase.from("profiles").select("name").eq("id", actorId).single();
+  await createAdminClient().from("admin_activity_log").insert({
+    actor_id: actorId,
+    actor_name: actor?.name ?? "Admin",
+    action: "uploaded_case_document",
+    target_id: caseId,
+    target_name: filename,
+  });
+}
+
+// A New Bill goes to the engine, not into case_documents. The engine holds
+// the fee and the lock, so a bill it has not been given cannot be paid for:
+// the customer was shown "Pay to open", told nothing was owed, and still
+// could not open it (found 2026-12-31).
+async function addNewBill(
+  supabase: SupabaseClient,
+  caseRow: Parameters<typeof syncCaseFromNegotiation>[1] & { negotiation_id: string | null },
+  file: File,
+  balance: number,
+  actorId: string,
+) {
+  const { id } = caseRow;
+  if (!caseRow.negotiation_id) {
+    return NextResponse.json(
+      { error: "No dispute has been started for this case, so there is no old balance to compare a new bill with." },
+      { status: 409 },
+    );
+  }
+  if (!isBackendConfigured("automation-engine")) {
+    return NextResponse.json({ error: "The negotiation service is unavailable." }, { status: 503 });
+  }
+
+  let negotiation;
+  try {
+    negotiation = await addNewBillByStaff(caseRow.negotiation_id, { filename: file.name, bytes: file, balance });
+  } catch (err) {
+    if (err instanceof AutomationEngineError) {
+      if (err.status === 404) {
+        return NextResponse.json({ error: "The negotiation service has no record of this case." }, { status: 409 });
+      }
+      if (err.status === 400 || err.status === 409) {
+        return NextResponse.json({ error: err.reason }, { status: err.status });
+      }
+    }
+    console.error("Could not add the new bill for case", id, err);
+    return NextResponse.json({ error: "We couldn't add the new bill. Please try again in a minute." }, { status: 502 });
+  }
+
+  await logUpload(supabase, actorId, id, file.name);
+  // Writes the saving and tells the customer. The engine holds both, so
+  // the next read of the case repeats this if it fails.
+  try {
+    await syncCaseFromNegotiation(createAdminClient(), caseRow, negotiation);
+  } catch (err) {
+    console.error("Added the new bill but could not sync case", id, err);
+  }
+  return NextResponse.json({ ok: true });
 }

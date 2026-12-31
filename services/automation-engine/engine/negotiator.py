@@ -1823,6 +1823,54 @@ async def price_held_bill(neg: Dict[str, Any], balance: Optional[float] = None) 
     return {"outcome": "priced", "reading": reading}
 
 
+def add_new_bill(neg: Dict[str, Any], balance: float, document: Dict[str, Any]) -> Dict[str, Any]:
+    """A corrected bill staff were sent some other way, with the balance they read off it.
+
+    It takes the same path as one the provider emails: the fee is a share
+    of this reduction, and the client opens the bill once that is paid.
+    Filed on the web side alone (until 2026-12-31) it said "Pay to open"
+    while the engine knew of no reduction, so no payment was ever taken.
+    """
+    if neg.get("completion_paid") or neg.get("revised_bill_available"):
+        raise ValueError("This case already has its corrected bill.")
+    if str(neg.get("status") or "").startswith("CLOSED"):
+        raise ValueError("This negotiation is closed.")
+    balance = round(float(balance), 2)
+    owed = float(neg.get("original_balance_due") or neg.get("total_billed") or 0)
+    if balance >= owed:
+        raise ValueError(
+            f"This is not a new bill: the client already owes ${owed:,.2f}. "
+            "Only a bill with a lower balance can be added."
+        )
+    agreed = neg.get("settled_amount")
+    if agreed is not None and balance > float(agreed):
+        raise ValueError(
+            f"The provider agreed to ${float(agreed):,.2f} and this bill asks for more. "
+            "Ask them to correct it before adding it."
+        )
+
+    NegotiationRepository.add_message(
+        negotiation_id=neg["id"],
+        direction="INBOUND",
+        sender=neg.get("hospital_email") or neg.get("provider_name") or "Provider",
+        recipient="BillFixr",
+        subject="New bill",
+        content_markdown=REVISED_BILL_PLACEHOLDER,
+        analysis={"event": "NEW_BILL_ADDED_BY_STAFF", "balance": balance},
+        proposed_action={"recommended_action": "Waiting for the completion fee."},
+        status="RECEIVED",
+    )
+    NegotiationRepository.update_fields(
+        neg["id"], settled_amount=balance, current_offer=balance, escalated_at=None, escalated_reason=None
+    )
+    return receive_revised_bill(
+        NegotiationRepository.get_negotiation(neg["id"]),
+        f"New bill added by the BillFixr team. Balance due: ${balance:,.2f}",
+        pdf_bytes=document["content"],
+        media_type=document.get("media_type"),
+    )
+
+
 def _hold_unpriced_bill(
     neg: Dict[str, Any], reading: Optional[Dict[str, Any]], tracking_code: str, withheld: bool = False
 ) -> None:

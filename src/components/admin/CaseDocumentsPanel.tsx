@@ -71,7 +71,7 @@ export default function CaseDocumentsPanel({
                 className="mt-1 w-full rounded-lg border border-gray-200 px-3 py-2 text-sm focus:border-primary-400 focus:outline-none"
               />
               <p className="mt-1 text-xs text-gray-400">
-                Must be lower than the balance in dispute. If the provider sent the old bill again, do not upload it.
+                Must be lower than the balance in dispute. The client pays the success fee before they can open it. If the provider sent the old bill again, do not upload it.
               </p>
             </div>
           )}
