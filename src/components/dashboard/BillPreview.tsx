@@ -44,14 +44,15 @@ export default function BillPreview({ src, isImage = true, fileName }: Props) {
 
   if (!isImage) {
     // A PDF. An <object> degrades to its children where inline PDFs are
-    // blocked, which is better than a blank box. No link to the file: this
-    // is shown on the payment screen, where a link to a bill reads as a way
-    // round paying (reported 2026-12-31).
+    // blocked, which is better than a blank box.
     return (
       <div className={frame}>
         <object data={src} type="application/pdf" className="h-full w-full">
           <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
             <p className="text-sm font-semibold text-gray-600">{t("preview.unsupported")}</p>
+            <a href={src} target="_blank" rel="noopener noreferrer" className="text-xs font-semibold text-[#0f7545] underline">
+              Open {fileName ?? "the bill"} in a new tab
+            </a>
           </div>
         </object>
       </div>

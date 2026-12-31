@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createSupabaseMock } from "@/test/supabaseMock";
 import MyDocumentsPage from "./page";
@@ -59,28 +59,13 @@ describe("My Documents", () => {
     // was invisible until one existed; this is the only screen that can
     // show it in the meantime.
     mock.queueResult("bills", { data: [{ ...BILL, provider_name: null }], error: null });
-    mock.queueResult("cases", { data: [], error: null });
 
     render(await MyDocumentsPage());
 
     expect(screen.getByText("Hospital Bill")).toBeInTheDocument();
     expect(mock.from).toHaveBeenCalledWith("bills");
+    expect(mock.from).not.toHaveBeenCalledWith("cases");
     expect(mock.from).not.toHaveBeenCalledWith("case_documents");
-  });
-
-  it.each([
-    ["response_received", 0],
-    // Agreed, with the fee still owed.
-    ["resolved", 0],
-    ["paid", 1],
-  ])("links to the file in a new tab only once nothing is owed (%s)", async (status, links) => {
-    mock.queueResult("bills", { data: [BILL], error: null });
-    mock.queueResult("cases", { data: [{ bill_id: BILL.id, status }], error: null });
-
-    render(await MyDocumentsPage());
-    fireEvent.click(screen.getByRole("button", { name: "View" }));
-
-    expect(screen.queryAllByRole("link", { name: "Open in new tab" })).toHaveLength(links);
   });
 
   it("says so when there is nothing uploaded", async () => {

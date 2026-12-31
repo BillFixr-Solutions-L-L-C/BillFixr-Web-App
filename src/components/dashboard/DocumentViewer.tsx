@@ -39,7 +39,6 @@ export default function DocumentViewer({
   filename,
   url,
   downloadUrl,
-  newTab = true,
   onClose,
 }: {
   title: string;
@@ -49,8 +48,6 @@ export default function DocumentViewer({
   filename?: string | null;
   url: string;
   downloadUrl?: string | null;
-  /** False where the case is not paid for: the file is only shown here. */
-  newTab?: boolean;
   onClose: () => void;
 }) {
   const t = useT();
@@ -109,16 +106,14 @@ export default function DocumentViewer({
             )}
             {/* The escape hatch the old behaviour gave for free: printing,
                 and anything the embedded viewer will not do. */}
-            {newTab && (
-              <a
-                href={url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-sm font-medium text-gray-500 hover:text-gray-700"
-              >
-                {t("viewer.openInNewTab")}
-              </a>
-            )}
+            <a
+              href={url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-sm font-medium text-gray-500 hover:text-gray-700"
+            >
+              {t("viewer.openInNewTab")}
+            </a>
             <button
               ref={closeRef}
               type="button"
