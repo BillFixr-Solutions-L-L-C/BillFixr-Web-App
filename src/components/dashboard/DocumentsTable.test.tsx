@@ -37,6 +37,16 @@ describe("DocumentsTable", () => {
     expect(screen.getByTitle("Appeal Letter")).toHaveAttribute("src", "https://signed/doc");
   });
 
+  it.each([
+    [undefined, 0],
+    [false, 0],
+    [true, 1],
+  ])("links to the file in a new tab only once the case is paid (%s)", (paid, links) => {
+    render(<DocumentsTable rows={[{ ...ROW, paid }]} />);
+    fireEvent.click(screen.getByRole("button", { name: "View" }));
+    expect(screen.queryAllByRole("link", { name: "Open in new tab" })).toHaveLength(links);
+  });
+
   it("still navigates for the analysis row, which is a page and not a file", () => {
     render(<DocumentsTable rows={[{ ...ROW, label: "Analysis Generated", href: "/dashboard/documents/bill-1", previewUrl: null }]} />);
     expect(screen.getByRole("link", { name: "View" })).toHaveAttribute("href", "/dashboard/documents/bill-1");
