@@ -11,11 +11,14 @@ export default function PriceHeldBillPanel({
   caseId,
   patientBalance,
   canPrice,
+  repeat = false,
 }: {
   caseId: string;
   /** What the client owed before the dispute. */
   patientBalance: number;
   canPrice: boolean;
+  /** The engine took it for the old bill sent again. */
+  repeat?: boolean;
 }) {
   const router = useRouter();
   const [amount, setAmount] = useState("");
@@ -54,11 +57,13 @@ export default function PriceHeldBillPanel({
 
   return (
     <div className="rounded-2xl border-2 border-accent-600 bg-white p-5 shadow-sm">
-      <h2 className="font-serif text-lg font-bold text-gray-900">New bill needs an amount</h2>
+      <h2 className="font-serif text-lg font-bold text-gray-900">
+        {repeat ? "The provider sent the old bill again" : "New bill needs an amount"}
+      </h2>
       <p className="mt-1 text-sm text-gray-600">
-        The provider sent a bill and its balance could not be read automatically. The client cannot open it
-        until this is done. Its pages are under Case Documents. The client owed {money(patientBalance)} before
-        the dispute.
+        {repeat
+          ? `It shows the same balance, ${money(patientBalance)}, so the client was told and it was not added to their case. Its pages are under Case Documents. If it is a new bill after all, enter its balance.`
+          : `The provider sent a bill and its balance could not be read automatically. The client cannot open it until this is done. Its pages are under Case Documents. The client owed ${money(patientBalance)} before the dispute.`}
       </p>
 
       <label
@@ -83,7 +88,11 @@ export default function PriceHeldBillPanel({
         <p className="mt-2 text-sm text-gray-600">
           {saving > 0
             ? `Client saves ${money(saving)}. The success fee is a share of that.`
-            : "That is not a reduction, so the client can open the bill without paying a fee."}
+            : saving === 0
+              ? repeat
+                ? "That is the balance already on record."
+                : "That is the old bill again. The client will not be given it, and we will write back to the provider for a corrected one."
+              : "That is more than before, so the client can open the bill without paying a fee."}
         </p>
       )}
 
@@ -91,19 +100,21 @@ export default function PriceHeldBillPanel({
         <button
           type="button"
           onClick={() => submit(entered)}
-          disabled={!canPrice || !valid || busy}
+          disabled={!canPrice || !valid || busy || (repeat && saving === 0)}
           className="rounded-full bg-primary-600 px-6 py-2.5 text-sm font-semibold text-white hover:bg-primary-700 disabled:cursor-not-allowed disabled:opacity-50"
         >
           {busy ? "Working…" : "Confirm balance"}
         </button>
-        <button
-          type="button"
-          onClick={() => submit(null)}
-          disabled={!canPrice || busy}
-          className="rounded-full border border-primary-600 px-6 py-2.5 text-sm font-semibold text-primary-700 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          Read the bill again
-        </button>
+        {!repeat && (
+          <button
+            type="button"
+            onClick={() => submit(null)}
+            disabled={!canPrice || busy}
+            className="rounded-full border border-primary-600 px-6 py-2.5 text-sm font-semibold text-primary-700 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            Read the bill again
+          </button>
+        )}
       </div>
       {!canPrice && (
         <p className="mt-2 text-xs text-gray-500">

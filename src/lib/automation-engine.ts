@@ -638,8 +638,9 @@ export async function fetchReplyAttachmentForStaff(
 
 export type HeldBillResult = {
   // priced: it is the corrected bill now and a fee is due. released: it saves nothing, so it is free.
-  // held: it was read again and still could not be priced.
-  outcome: "priced" | "released" | "held";
+  // held: it was read again and still could not be priced. repeat: it is the old bill again, so the
+  // customer does not get it and the provider has been written to (or a person has been asked to).
+  outcome: "priced" | "released" | "held" | "repeat";
   negotiation: AutomationNegotiation;
 };
 

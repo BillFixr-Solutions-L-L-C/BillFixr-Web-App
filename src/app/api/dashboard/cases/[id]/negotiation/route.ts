@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getNegotiation } from "@/lib/automation-engine";
+import { forCustomer } from "@/lib/negotiationDocuments";
 import { syncCaseFromNegotiation } from "@/lib/caseStatusSync";
 import { startNegotiationForCase, type NegotiationNotStarted } from "@/lib/startNegotiation";
 import { isBackendConfigured } from "@/lib/aiStack";
@@ -80,7 +81,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
       console.error("Could not sync case status for", id, syncError);
     }
 
-    return NextResponse.json(negotiation);
+    return NextResponse.json(forCustomer(negotiation));
   } catch (err) {
     console.error("Could not read negotiation for case", id, err);
     return NextResponse.json({ error: "The negotiation service is unavailable." }, { status: 502 });

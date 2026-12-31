@@ -3,6 +3,8 @@ import {
   engineEvent,
   engineLetterLabel,
   engineLetters,
+  counterTo,
+  forCustomer,
   providerBills,
   providerReplies,
 } from "./negotiationDocuments";
@@ -187,6 +189,42 @@ describe("providerReplies", () => {
     expect(reply.recommendedAction).toBeNull();
   });
 });
+// Asked for 2026-12-31: only a new bill goes on the case.
+describe("the old bill sent again", () => {
+  const repeat = msg({
+    id: "in-1",
+    direction: "INBOUND",
+    created_at: "2026-12-05T00:00:00Z",
+    analysis: { category: "ITEMIZED_BILL_PROVIDED", repeat_bill: true },
+    attachments: [{ index: 0, filename: "old.jpg", media_type: "image/jpeg", size: 9 }],
+    attachments_locked: true,
+  });
+  const letter = (id: string, event: string, day: string) =>
+    msg({ id, direction: "OUTBOUND", status: "SENT", analysis: { event }, created_at: `2026-12-${day}T00:00:00Z` });
+
+  it("is not one of the customer's documents, and is there for staff to check", () => {
+    expect(providerBills(neg([repeat]))).toEqual([]);
+    expect(providerBills(neg([repeat]), { includeRepeats: true })).toMatchObject([{ messageId: "in-1", repeat: true }]);
+  });
+
+  it("stays off the case if it is ever unlocked", () => {
+    expect(providerBills(neg([{ ...repeat, attachments_locked: false }]))).toEqual([]);
+  });
+
+  it("sends the customer the reply without the files", () => {
+    const other = msg({ id: "in-2", direction: "INBOUND", attachments: repeat.attachments });
+    const [seen, untouched] = forCustomer({ messages: [repeat, other] } as unknown as AutomationNegotiation).messages;
+    expect(seen).toMatchObject({ id: "in-1", attachments: [], attachments_locked: false });
+    expect(untouched).toBe(other);
+  });
+
+  it("points at the letter that answered it, not an earlier one", () => {
+    const messages = [letter("before", "COUNTER_OFFER_AUTOPILOT", "01"), repeat, letter("after", "REPEAT_BILL_COUNTERED", "06")];
+    expect(counterTo(neg(messages), repeat)).toMatchObject({ id: "after", label: "Counter Letter" });
+    expect(counterTo(neg(messages.slice(0, 2)), repeat)).toBeNull();
+  });
+});
+
 describe("providerBills", () => {
   function billReply(overrides: Partial<AutomationMessage> = {}): AutomationMessage {
     return msg({

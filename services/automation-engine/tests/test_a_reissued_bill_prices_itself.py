@@ -289,9 +289,11 @@ class TestAnUnpricedBillIsNeverChargedAndIsFlagged:
         messages = _inbound(neg["id"])
         assert [len(m["attachments"]) for m in messages] == [1]
 
-    def test_a_bill_that_saves_nothing_can_be_opened_for_nothing(self):
+    def test_a_bill_that_asks_for_more_can_be_opened_for_nothing(self):
+        # The same balance is the old bill again, and is countered instead:
+        # test_the_old_bill_sent_back_is_countered.py.
         neg = _negotiation()
-        _deliver(neg, "Statement attached.", "Statement. Balance due 2000.00 for account REISSUE-1.")
+        _deliver(neg, "Statement attached.", "Statement. Balance due 2500.00 for account REISSUE-1.")
         message = _inbound(neg["id"])[0]
 
         r = client.get(

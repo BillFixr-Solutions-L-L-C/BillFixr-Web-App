@@ -579,7 +579,7 @@ class NegotiationRepository:
         conn = get_connection()
         cursor = conn.cursor()
         cursor.execute(
-            "SELECT id, content_markdown, attachments_json FROM negotiation_messages "
+            "SELECT id, content_markdown, attachments_json, analysis_json FROM negotiation_messages "
             "WHERE negotiation_id = ? AND attachments_locked = 1 AND attachments_json IS NOT NULL "
             "ORDER BY created_at DESC",
             (negotiation_id,),
@@ -590,6 +590,7 @@ class NegotiationRepository:
             return None
         return {
             "message_id": row["id"],
+            "repeat": bool(json.loads(row["analysis_json"] or "{}").get("repeat_bill")),
             "body": row["content_markdown"] or "",
             "documents": [
                 {
@@ -611,6 +612,27 @@ class NegotiationRepository:
             "WHERE negotiation_id = ? AND attachments_locked = 1",
             (negotiation_id,),
         )
+        conn.commit()
+        conn.close()
+
+    @staticmethod
+    def mark_repeat_bill(message_id: str, repeat: bool = True) -> None:
+        """Records that a reply's bill is the old one again, or takes that back.
+
+        The files stay, locked: staff can check them, and the customer is
+        told rather than handed the bill they already have.
+        """
+        conn = get_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT analysis_json FROM negotiation_messages WHERE id = ?", (message_id,))
+        row = cursor.fetchone()
+        if row:
+            analysis = json.loads(row["analysis_json"] or "{}")
+            analysis["repeat_bill"] = repeat
+            cursor.execute(
+                "UPDATE negotiation_messages SET analysis_json = ?, attachments_locked = 1 WHERE id = ?",
+                (json.dumps(analysis), message_id),
+            )
         conn.commit()
         conn.close()
 

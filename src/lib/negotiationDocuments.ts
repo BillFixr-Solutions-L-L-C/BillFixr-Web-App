@@ -41,6 +41,8 @@ export const ENGINE_LETTERS: Record<string, { label: string; slot: CaseDocumentT
   // carries `type` where every other event carries `event` -- see
   // `engineEvent` below.
   PATIENT_COUNTER_OFFER: { label: "Counter-Offer Letter", slot: null },
+  // The answer to a provider who sent the disputed bill back unchanged.
+  REPEAT_BILL_COUNTERED: { label: "Counter Letter", slot: null },
   REVISED_BILL_CORRECTION_REQUESTED: { label: "Correction Requested", slot: null },
 };
 
@@ -109,6 +111,44 @@ export function engineLetters(
   return letters.sort((a, b) => Date.parse(a.sentAt) - Date.parse(b.sentAt));
 }
 
+/** The provider sent the bill we are already disputing, not a new one. */
+export function isRepeatBill(message: Pick<AutomationMessage, "analysis">): boolean {
+  return (message.analysis as { repeat_bill?: unknown } | null | undefined)?.repeat_bill === true;
+}
+
+/**
+ * The negotiation as its customer may see it. A repeat of the old bill is
+ * not put on the case (2026-12-31), so its files are left out of the
+ * response altogether rather than hidden by the screen.
+ */
+export function forCustomer(negotiation: AutomationNegotiation): AutomationNegotiation {
+  if (!negotiation.messages?.some(isRepeatBill)) return negotiation;
+  return {
+    ...negotiation,
+    messages: negotiation.messages.map((m) =>
+      isRepeatBill(m) ? { ...m, attachments: [], attachments_locked: false } : m,
+    ),
+  };
+}
+
+const REPEAT_BILL_ANSWERS = new Set([
+  "REPEAT_BILL_COUNTERED",
+  "COUNTER_OFFER_AUTOPILOT",
+  "PATIENT_COUNTER_OFFER",
+  "DISPUTE_REBUTTAL",
+]);
+
+/** The letter we answered a repeat of the old bill with, once one has gone. */
+export function counterTo(
+  negotiation: Pick<AutomationNegotiation, "messages"> | null | undefined,
+  reply: Pick<AutomationMessage, "created_at">,
+): EngineLetter | null {
+  const received = Date.parse(reply.created_at);
+  return (
+    engineLetters(negotiation).find((l) => REPEAT_BILL_ANSWERS.has(l.event) && Date.parse(l.sentAt) >= received) ?? null
+  );
+}
+
 export type ProviderReply = {
   id: string;
   from: string | null;
@@ -168,6 +208,8 @@ export type ProviderBill = {
   /** Withheld by the engine until someone has priced it and the fee is
    *  paid. Absent means free. */
   locked?: boolean;
+  /** The old bill sent again. Staff only. */
+  repeat?: boolean;
 };
 
 /**
@@ -207,6 +249,9 @@ export type ProviderBill = {
  * back here `locked`. It is not free until a person has said it saves
  * nothing.
  *
+ * The old bill sent back is left out: it is not a new document. Staff ask
+ * for it with `includeRepeats`, to check that is what it is.
+ *
  * Judged by the engine's classification, not by the file: an attachment
  * on a HIPAA authorisation request or a charity-care pack is a document
  * the customer can already open from the reply itself, and it is not a
@@ -214,6 +259,7 @@ export type ProviderBill = {
  */
 export function providerBills(
   negotiation: Pick<AutomationNegotiation, "messages"> | null | undefined,
+  { includeRepeats = false }: { includeRepeats?: boolean } = {},
 ): ProviderBill[] {
   if (!negotiation?.messages?.length) return [];
   const bills: ProviderBill[] = [];
@@ -221,7 +267,9 @@ export function providerBills(
     if (message.direction !== "INBOUND") continue;
     const analysis = message.analysis as { category?: unknown } | null | undefined;
     const locked = message.attachments_locked === true;
-    if (!locked && analysis?.category !== ITEMISED_BILL_CATEGORY) continue;
+    const repeat = isRepeatBill(message);
+    if (repeat && !includeRepeats) continue;
+    if (!locked && !repeat && analysis?.category !== ITEMISED_BILL_CATEGORY) continue;
     for (const attachment of message.attachments ?? []) {
       bills.push({
         messageId: message.id,
@@ -231,6 +279,7 @@ export function providerBills(
         size: attachment.size ?? null,
         receivedAt: message.created_at,
         ...(locked ? { locked } : {}),
+        ...(repeat ? { repeat } : {}),
       });
     }
   }

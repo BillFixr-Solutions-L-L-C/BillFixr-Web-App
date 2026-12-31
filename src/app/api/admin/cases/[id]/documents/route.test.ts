@@ -7,6 +7,14 @@ const adminMock = createSupabaseMock();
 vi.mock("@/lib/supabase/server", () => ({ createClient: vi.fn(async () => serverMock.client) }));
 vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: vi.fn(() => adminMock.client) }));
 
+const getNegotiation = vi.fn();
+vi.mock("@/lib/aiStack", () => ({ isBackendConfigured: () => true }));
+vi.mock("@/lib/automation-engine", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/automation-engine")>()),
+  getNegotiation: (...a: unknown[]) => getNegotiation(...a),
+}));
+
+const { AutomationEngineError } = await import("@/lib/automation-engine");
 const { POST } = await import("./route");
 
 const params = Promise.resolve({ id: "case-1" });
@@ -76,7 +84,7 @@ describe("POST /api/admin/cases/[id]/documents", () => {
   it("returns 404 when the case doesn't exist", async () => {
     allowAdmin();
     serverMock.queueResult("cases", { data: null, error: null });
-    expect((await POST(makeRequest({ type: "new_bill", file: pdf() }), { params })).status).toBe(404);
+    expect((await POST(makeRequest({ type: "provider_response", file: pdf() }), { params })).status).toBe(404);
   });
 
   it("uploads into the customer's own folder and records the row plus an audit entry", async () => {
@@ -101,9 +109,50 @@ describe("POST /api/admin/cases/[id]/documents", () => {
     adminMock.storageUpload.mockResolvedValue({ data: { path: "p" }, error: null });
     adminMock.queueResult("case_documents", { data: null, error: { message: "insert failed" } });
 
-    const res = await POST(makeRequest({ type: "new_bill", file: pdf() }), { params });
+    const res = await POST(makeRequest({ type: "provider_response", file: pdf() }), { params });
 
     expect(res.status).toBe(500);
     expect(adminMock.storageRemove).toHaveBeenCalled();
+  });
+
+  // Asked for 2026-12-31: "it must be a new bill before it is uploaded".
+  describe("a new bill", () => {
+    async function upload(adjustedTotal?: string) {
+      allowAdmin();
+      serverMock.queueResult("cases", { data: { id: "case-1", user_id: "cust-9", negotiation_id: "neg-1" }, error: null });
+      adminMock.storageUpload.mockResolvedValue({ data: { path: "p" }, error: null });
+      adminMock.queueResult("cases", { data: null, error: null });
+      adminMock.queueResult("case_documents", { data: { id: "doc-1" }, error: null });
+      serverMock.queueResult("profiles", { data: { name: "Admin Jane" }, error: null });
+      return POST(makeRequest({ type: "new_bill", file: pdf(), ...(adjustedTotal === undefined ? {} : { adjustedTotal }) }), { params });
+    }
+
+    beforeEach(() => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      getNegotiation.mockReset().mockResolvedValue({ total_billed: 1818.13, original_balance_due: 428.53 });
+    });
+
+    it.each([undefined, "", "abc", "-1"])("needs its balance (%s)", async (balance) => {
+      expect((await upload(balance)).status).toBe(400);
+      expect(adminMock.storageUpload).not.toHaveBeenCalled();
+    });
+
+    it.each(["428.53", "500"])("is refused at %s, which is not a reduction", async (balance) => {
+      const res = await upload(balance);
+      expect(res.status).toBe(409);
+      expect((await res.json()).error).toContain("$428.53");
+      expect(adminMock.storageUpload).not.toHaveBeenCalled();
+    });
+
+    it("is added when its balance is lower", async () => {
+      expect((await upload("300")).status).toBe(200);
+      expect(adminMock.storageUpload).toHaveBeenCalled();
+    });
+
+    it("waits when the old balance cannot be checked", async () => {
+      getNegotiation.mockRejectedValue(new AutomationEngineError("down", 503, ""));
+      expect((await upload("300")).status).toBe(502);
+      expect(adminMock.storageUpload).not.toHaveBeenCalled();
+    });
   });
 });

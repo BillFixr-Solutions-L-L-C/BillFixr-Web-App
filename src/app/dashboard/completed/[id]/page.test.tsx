@@ -65,28 +65,23 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
-// The widest hole of the watermark set, and the one a fix to the
-// watermarking route would not have touched: a signed storage URL hands
-// over the raw bytes and never passes through the marker at all. This
-// page admits any status isCaseCompleted() accepts, which includes
+// This page admits any status isCaseCompleted() accepts, which includes
 // `resolved` -- reduction agreed, success fee outstanding.
 describe("what the completed case screen releases", () => {
-  it("does not sign storage for a resolved case with the fee outstanding", async () => {
+  it("keeps a resolved case with the fee outstanding locked", async () => {
     const source = await sourceFor("resolved");
-    expect(source.signStored).toBe(false);
     expect(source.completionFeePaid).toBe(false);
   });
 
-  it("signs storage once the fee is paid", async () => {
+  it("releases it once the fee is paid", async () => {
     const source = await sourceFor("paid");
-    expect(source.signStored).toBe(true);
     expect(source.completionFeePaid).toBe(true);
   });
 
-  it("signs storage on an ending that charges no fee", async () => {
+  it("releases it on an ending that charges no fee", async () => {
     for (const status of ["closed", "closed_no_errors"]) {
       const source = await sourceFor(status);
-      expect(source.signStored).toBe(true);
+      expect(source.completionFeePaid).toBe(true);
     }
   });
 
@@ -96,12 +91,18 @@ describe("what the completed case screen releases", () => {
     const source = await sourceFor("resolved", {
       negotiation: { completion_paid: true, messages: [], revised_bill_available: false },
     });
-    expect(source.signStored).toBe(true);
+    expect(source.completionFeePaid).toBe(true);
   });
 
   it("falls back to the payment record when there is no negotiation", async () => {
     const source = await sourceFor("resolved", { feePaid: true });
     expect(isSuccessFeePaid).toHaveBeenCalled();
-    expect(source.signStored).toBe(true);
+    expect(source.completionFeePaid).toBe(true);
+  });
+
+  it("never links a file straight from storage, which refuses customers", async () => {
+    for (const status of ["resolved", "paid", "closed"]) {
+      expect((await sourceFor(status)).signStored).toBe(false);
+    }
   });
 });

@@ -72,6 +72,33 @@ beforeEach(() => {
   getDomainAccess.mockResolvedValue("full");
 });
 
+describe("a bill the engine is holding", () => {
+  const held = (analysis: Record<string, unknown>) => ({
+    id: "neg-1",
+    status: "COUNTER_OFFER_SENT",
+    total_billed: 1818.13,
+    original_balance_due: 428.53,
+    settled_amount: null,
+    messages: [
+      { id: "m1", direction: "INBOUND", status: "RECEIVED", sender: "b@x.test", subject: "Re", content_markdown: "New bill", created_at: "2026-12-05T00:00:00Z", analysis, attachments: [{ index: 0, filename: "p.jpg" }], attachments_locked: true },
+    ],
+  });
+
+  it("asks for the amount when it could not be read", async () => {
+    getNegotiation.mockResolvedValue(held({}));
+    render(await renderPage());
+    expect(screen.getByText("New bill needs an amount")).toBeInTheDocument();
+  });
+
+  it("says so when it is the old bill, and asks for nothing", async () => {
+    getNegotiation.mockResolvedValue(held({ repeat_bill: true }));
+    render(await renderPage());
+    expect(screen.getByText("The provider sent the old bill again")).toBeInTheDocument();
+    expect(screen.queryByText("New bill needs an amount")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Read the bill again" })).not.toBeInTheDocument();
+  });
+});
+
 // Reported 2026-12-21: "All the provider response, the follow up letter on
 // a case is not showing for the admin but showing for the client." The
 // engine was down; the page swallowed the failure and rendered it as a

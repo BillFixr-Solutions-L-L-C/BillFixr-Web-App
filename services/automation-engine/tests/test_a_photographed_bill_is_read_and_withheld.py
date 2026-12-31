@@ -245,9 +245,8 @@ class TestABillWeCannotPriceIsWithheld:
         assert not neg["promise_ack_at"]
         assert not any("under review" in m["content_markdown"] for m in neg["messages"] if m["direction"] == "SYSTEM")
 
-    @pytest.mark.parametrize("due", [428.53, 500.0])
-    def test_a_bill_that_saves_nothing_is_free(self, vision, due):
-        vision.reading = {"patient_due": due}
+    def test_a_bill_that_asks_for_more_is_free(self, vision):
+        vision.reading = {"patient_due": 500.0}
         neg = _deliver(_negotiation(), [_photo(PAGES[0])])
         assert _reply(neg)["attachments_locked"] is False
         assert _fetch(neg).status_code == 200
@@ -288,17 +287,16 @@ class TestAPersonPricesIt:
         assert _fetch(neg).status_code == 402
         assert len(_reply(neg)["attachments"]) == 5
 
-    @pytest.mark.parametrize("balance", [ORIGINAL, 900.0])
-    def test_no_reduction_releases_it_without_a_fee(self, vision, balance):
+    def test_a_higher_balance_releases_it_without_a_fee(self, vision):
         neg = self._held()
-        result = _price(neg, balance).json()
+        result = _price(neg, 900.0).json()
         assert result["outcome"] == "released"
         assert not result["negotiation"]["completion_fee"]
         assert _fetch(neg).status_code == 200
 
     def test_a_released_bill_is_not_locked_again_by_a_restart(self, vision):
         neg = self._held()
-        _price(neg, ORIGINAL)
+        _price(neg, 900.0)
         database.init_db()
         assert _fetch(neg).status_code == 200
 
