@@ -17,7 +17,9 @@ import { stripQuotedTail } from "@/lib/quotedEmail";
 import { COMPLETED_STATUSES } from "@/lib/caseStatus";
 import { agreedSavings, clientNotices, describeNegotiationStatus, patientBalance, providerHasResponded } from "@/lib/negotiationStatus";
 import {
+  counterTo,
   engineLetters,
+  isRepeatBill,
   providerBills as engineProviderBills,
   providerReplies as engineProviderReplies,
 } from "@/lib/negotiationDocuments";
@@ -72,6 +74,35 @@ function BackToCasesButton({ onClick }: { onClick: () => void }) {
     >
       ← Back to cases
     </button>
+  );
+}
+
+// In place of the files, which are the bill they already have.
+function RepeatBillNote({
+  letterId,
+  caseId,
+  t,
+}: {
+  letterId: string | null;
+  caseId: string | null;
+  t: ReturnType<typeof useT>;
+}) {
+  return (
+    <div className="mt-3 rounded-xl border border-gray-100 bg-gray-50 px-3 py-2.5 text-sm text-gray-800">
+      <p>
+        {t("case.repeatBill")} {t(letterId ? "case.repeatBillCountered" : "case.repeatBillWithTeam")}
+      </p>
+      {letterId && caseId && (
+        <a
+          href={`/api/dashboard/cases/${caseId}/engine-letter/${letterId}`}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="mt-1.5 inline-block text-xs font-semibold text-primary-600 hover:underline"
+        >
+          {t("case.readCounter")}
+        </a>
+      )}
+    </div>
   );
 }
 
@@ -1130,6 +1161,13 @@ export default function ActiveCasePage() {
               <p className="mt-2 whitespace-pre-wrap break-words text-sm text-gray-800">
                 {stripQuotedTail(reply.content_markdown ?? "")}
               </p>
+              {isRepeatBill(reply) && (
+                <RepeatBillNote
+                  letterId={counterTo(negotiation, reply)?.id ?? null}
+                  caseId={selectedCaseId}
+                  t={t}
+                />
+              )}
               {/* What they attached. Before this the reply said "the
                   itemised statement is attached" and nothing was: the
                   engine read the file for its revised-bill check and
@@ -1137,7 +1175,7 @@ export default function ActiveCasePage() {
                   that one is stored against the negotiation, behind the
                   completion fee, and is listed in the documents table
                   below. */}
-              {(reply.attachments ?? []).length > 0 && (
+              {!isRepeatBill(reply) && (reply.attachments ?? []).length > 0 && (
                 <div className="mt-3 rounded-xl border border-gray-100 bg-gray-50 px-3 py-2.5">
                   <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">
                     {t("case.replyAttachments")}

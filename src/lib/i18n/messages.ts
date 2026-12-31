@@ -448,6 +448,11 @@ export const MESSAGES = {
     // The files a provider attached to a reply. "Attached" rather than
     // "document", because the point is that it came from them.
     "case.replyAttachments": "Attached by your provider",
+    // The provider sent the disputed bill back unchanged.
+    "case.repeatBill": "This is the same bill as before, not a new one, so we haven't added it to your case.",
+    "case.repeatBillCountered": "We've written back asking for a corrected bill.",
+    "case.repeatBillWithTeam": "Our team is taking it up with your provider.",
+    "case.readCounter": "Read our letter",
     "case.viewAttachment": "View",
     "case.downloadAttachment": "Download",
     "case.originalUnavailable": "Original bill file unavailable",
@@ -1085,6 +1090,10 @@ export const MESSAGES = {
     "case.providerReplyNote":
       "Esto es lo que nos envió su proveedor, tal como lo escribió (normalmente en inglés). Nuestro resumen de lo que significa está más arriba.",
     "case.replyAttachments": "Adjuntado por su proveedor",
+    "case.repeatBill": "Es la misma factura de antes, no una nueva, así que no la hemos añadido a su caso.",
+    "case.repeatBillCountered": "Hemos respondido pidiendo una factura corregida.",
+    "case.repeatBillWithTeam": "Nuestro equipo lo está tratando con su proveedor.",
+    "case.readCounter": "Leer nuestra carta",
     "case.viewAttachment": "Ver",
     "case.downloadAttachment": "Descargar",
     "case.originalUnavailable": "El archivo de la factura original no está disponible",

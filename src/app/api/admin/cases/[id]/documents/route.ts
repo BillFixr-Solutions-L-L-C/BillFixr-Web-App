@@ -2,7 +2,10 @@ import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getDomainAccess, hasFullDomainAccess } from "@/lib/domainAccess";
+import { isBackendConfigured } from "@/lib/aiStack";
+import { AutomationEngineError, getNegotiation } from "@/lib/automation-engine";
 import { isCaseDocumentType } from "@/lib/caseDocuments";
+import { patientBalance } from "@/lib/negotiationStatus";
 
 const MAX_BYTES = 10 * 1024 * 1024;
 const ALLOWED_TYPES = ["application/pdf", "image/png", "image/jpeg"];
@@ -62,9 +65,44 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     return NextResponse.json({ error: "invalid request" }, { status: 400 });
   }
 
-  const { data: caseRow } = await supabase.from("cases").select("id, user_id").eq("id", id).single();
+  // A New Bill puts "Pay to open" in front of the customer, so it has to be
+  // one: a photo of the old bill was filed here on 2026-12-23 and the
+  // customer was asked to pay for the bill they already had.
+  let newBalance: number | null = null;
+  if (type === "new_bill") {
+    newBalance = typeof adjustedTotal === "string" && adjustedTotal.trim() ? Number(adjustedTotal) : NaN;
+    if (!Number.isFinite(newBalance) || newBalance < 0) {
+      return NextResponse.json({ error: "Enter the balance shown on the new bill." }, { status: 400 });
+    }
+  }
+
+  const { data: caseRow } = await supabase.from("cases").select("id, user_id, negotiation_id").eq("id", id).single();
   if (!caseRow) {
     return NextResponse.json({ error: "not found" }, { status: 404 });
+  }
+
+  if (newBalance !== null && caseRow.negotiation_id && isBackendConfigured("automation-engine")) {
+    let owed: number | null = null;
+    try {
+      owed = patientBalance(await getNegotiation(caseRow.negotiation_id));
+    } catch (err) {
+      // No record there is an answer; anything else means we could not ask.
+      if (!(err instanceof AutomationEngineError && err.status === 404)) {
+        console.error("Could not check the new bill against the old one for case", id, err);
+        return NextResponse.json(
+          { error: "We couldn't check this against the old bill just now. Please try again in a minute." },
+          { status: 502 },
+        );
+      }
+    }
+    if (owed !== null && newBalance >= owed) {
+      return NextResponse.json(
+        {
+          error: `This is not a new bill: the client already owes $${owed.toFixed(2)}. Only a bill with a lower balance can be added.`,
+        },
+        { status: 409 },
+      );
+    }
   }
 
   const admin = createAdminClient();
@@ -81,13 +119,10 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   // The corrected total arrives with the provider's new bill, so it is
   // captured here rather than in a separate step — the Active Case
   // comparison screen has nothing to show without it.
-  if (type === "new_bill" && typeof adjustedTotal === "string" && adjustedTotal.trim()) {
-    const amount = Number(adjustedTotal);
-    if (!Number.isFinite(amount) || amount < 0) {
-      return NextResponse.json({ error: "Adjusted total must be a positive amount." }, { status: 400 });
-    }
-    const { error: totalError } = await admin.from("cases").update({ adjusted_total: amount }).eq("id", id);
+  if (newBalance !== null) {
+    const { error: totalError } = await admin.from("cases").update({ adjusted_total: newBalance }).eq("id", id);
     if (totalError) {
+      await admin.storage.from("bills").remove([path]);
       return NextResponse.json({ error: totalError.message }, { status: 500 });
     }
   }

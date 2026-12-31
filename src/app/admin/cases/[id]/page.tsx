@@ -126,6 +126,18 @@ export default async function CaseDetailPage({ params }: { params: Promise<{ id:
     negotiation && !negotiation.revised_bill_available && negotiation.messages.some((m) => m.attachments_locked)
       ? negotiation
       : null;
+  // The newest is the one the engine would price. When that is the old
+  // bill again there is nothing waiting for a figure, so the settlement
+  // panel stays, and this one is only a way to correct the machine.
+  const heldIsRepeat = Boolean(
+    heldBill &&
+      heldBill.messages
+        .filter((m) => m.attachments_locked)
+        .reduce((a, b) => (Date.parse(b.created_at) > Date.parse(a.created_at) ? b : a))
+        .analysis?.repeat_bill,
+  );
+  const showHeldBill =
+    heldBill && !(heldIsRepeat && (heldBill.settled_amount != null || isCaseCompleted(caseRow.status)));
 
   // A case the provider never answered. The rule lives in
   // src/lib/negotiationStatus.ts because the close route enforces the
@@ -229,7 +241,7 @@ export default async function CaseDetailPage({ params }: { params: Promise<{ id:
     // The itemised statement, on its own row and through the admin
     // route. Staff check the provider's line items against the findings,
     // so this is the document the audit is actually done on.
-    providerBills: providerBills(negotiation),
+    providerBills: providerBills(negotiation, { includeRepeats: true }),
     providerBillUrl: (messageId, index) =>
       `/api/admin/cases/${id}/replies/${messageId}/attachments/${index}`,
     // Staff are not the ones being charged. The fee withholds the
@@ -418,11 +430,16 @@ export default async function CaseDetailPage({ params }: { params: Promise<{ id:
             />
           )}
 
-          {heldBill && (
-            <PriceHeldBillPanel caseId={id} patientBalance={patientBalance(heldBill)} canPrice={canOverride} />
+          {showHeldBill && (
+            <PriceHeldBillPanel
+              caseId={id}
+              patientBalance={patientBalance(heldBill)}
+              canPrice={canOverride}
+              repeat={heldIsRepeat}
+            />
           )}
 
-          {acceptable && !heldSettlement && !heldBill && (
+          {acceptable && !heldSettlement && (!heldBill || heldIsRepeat) && (
             <AcceptSettlementPanel
               caseId={id}
               patientBalance={patientBalance(acceptable)}

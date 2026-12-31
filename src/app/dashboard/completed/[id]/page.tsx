@@ -75,17 +75,11 @@ export default async function CompletedCaseDetailPage({ params }: { params: Prom
     // yours to download and keep". It was not. Reported 2026-12-18.
     analysisUrl: bill?.id ? `/dashboard/documents/${bill.id}` : null,
     appealLetterUrl: `/api/dashboard/cases/${id}/appeal-letter`,
-    // Signed storage URLs rather than the watermarking proxy, but only
-    // once the case is actually paid for.
-    //
-    // This was unconditional, which made it the widest hole of the set:
-    // the watermarking route could be fixed and it would change nothing
-    // here, because a signed storage URL hands over the raw bytes and
-    // never passes through the marker at all. On a `resolved` case --
-    // reduction agreed, fee unpaid -- every document on the record was
-    // downloadable, unmarked, from this page. Passing false sends them
-    // back through /api/dashboard/case-documents/[id], which marks them.
-    signStored: settledUp,
+    // Never signed: storage does not let a customer read these files
+    // (20261231000000), because the bill the fee buys is one of them. They
+    // go through /api/dashboard/case-documents/[id], which checks the
+    // payment and stops marking them once it is made.
+    signStored: false,
     // The letters the engine sent on the customer's behalf. On a closed
     // case these are most of the record -- the rebuttal, the follow-ups,
     // the acceptance -- and none of them appeared here at all.

@@ -58,7 +58,7 @@ export default function CaseDocumentsPanel({
           {type === "new_bill" && (
             <div className="mb-3">
               <label htmlFor="case-adjusted-total" className="text-xs text-gray-500">
-                Adjusted total (optional)
+                Balance on the new bill
               </label>
               <input
                 id="case-adjusted-total"
@@ -71,7 +71,7 @@ export default function CaseDocumentsPanel({
                 className="mt-1 w-full rounded-lg border border-gray-200 px-3 py-2 text-sm focus:border-primary-400 focus:outline-none"
               />
               <p className="mt-1 text-xs text-gray-400">
-                The corrected balance. Shown to the customer beside the overcharge.
+                Must be lower than the balance in dispute. If the provider sent the old bill again, do not upload it.
               </p>
             </div>
           )}
@@ -101,7 +101,7 @@ export default function CaseDocumentsPanel({
           <button
             type="button"
             onClick={upload}
-            disabled={!file || uploading}
+            disabled={!file || uploading || (type === "new_bill" && !adjustedTotal.trim())}
             className="w-full rounded-full bg-primary-600 py-2 text-xs font-semibold text-white hover:bg-primary-700 disabled:opacity-60"
           >
             {uploading ? "Uploading…" : "Upload document"}

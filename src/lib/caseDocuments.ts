@@ -338,7 +338,7 @@ export async function buildCaseDocumentRows(
         const url = source.providerBillUrl?.(bill.messageId, bill.index) ?? null;
         rows.push({
           id: `provider-bill-${bill.messageId}-${bill.index}`,
-          label: "Itemised Bill",
+          label: bill.repeat ? "Same Bill Sent Again" : "Itemised Bill",
           sublabel: source.showFilenames ? bill.filename : null,
           status: "Received",
           date: bill.receivedAt,

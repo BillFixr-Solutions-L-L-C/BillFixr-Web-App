@@ -10,6 +10,7 @@ import io
 import json
 import os
 import re
+from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 import pypdf
@@ -45,6 +46,55 @@ CONFLICTING = "conflicting"
 NO_REDUCTION = "no_reduction"
 HIGHER = "higher"
 NO_BASELINE = "no_baseline"
+
+UNCONFIRMED_CENTS = "Unconfirmed figure in cents:"
+STATEMENT_DATE_PATTERN = re.compile(
+    r"statement\s+date\s*[:\-]?\s*([A-Za-z]{3,9}\.?\s+\d{1,2},?\s+\d{4}|\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/\-]\d{1,2}[/\-]\d{2,4})",
+    re.IGNORECASE,
+)
+
+
+def _as_date(value: Any) -> Optional[str]:
+    text = re.sub(r"[.,]", " ", str(value or ""))
+    text = re.sub(r"\s+", " ", text).strip().replace("/", "-")
+    for shape in ("%Y-%m-%d", "%m-%d-%Y", "%m-%d-%y", "%B %d %Y", "%b %d %Y"):
+        try:
+            return datetime.strptime(text, shape).date().isoformat()
+        except ValueError:
+            continue
+    return None
+
+
+def repeats_the_old_bill(
+    text: str,
+    reading: Optional[Dict[str, Any]],
+    original_balance_due: Optional[float],
+    original_statement_date: Optional[str],
+) -> bool:
+    """Did the provider send the bill we are disputing back again?
+
+    Asked for 2026-12-31: only a new bill goes on the case. A bill that
+    clearly shows the same balance is not one. Neither is a bill whose
+    balance we could not settle on, when it carries the original's own
+    statement date AND its balance, and nothing lower. Both are needed: a
+    corrected bill can keep the old date, and it can print the old balance.
+    """
+    reason = (reading or {}).get("reason")
+    if reason == NO_REDUCTION:
+        return True
+    if reason not in (UNREADABLE, CONFLICTING):
+        return False
+    try:
+        baseline = round(float(original_balance_due or 0), 2)
+    except (TypeError, ValueError):
+        return False
+    dates = {_as_date(d) for d in STATEMENT_DATE_PATTERN.findall(text or "")}
+    original_date = _as_date(original_statement_date)
+    if baseline <= 0 or not original_date or dates != {original_date}:
+        return False
+    balances = {round(float(m.replace(",", "")), 2) for m in BALANCE_DUE_PATTERN.findall(text or "")}
+    balances |= {int(c) / 100 for c in re.findall(re.escape(UNCONFIRMED_CENTS) + r" (\d+)", text or "")}
+    return baseline in balances and min(balances) >= baseline
 
 
 def read_unagreed_balance(text: str, original_balance_due: Optional[float]) -> Dict[str, Any]:
@@ -228,6 +278,10 @@ def vision_reading_as_text(extracted: Dict[str, Any]) -> str:
     contradicts = total > 0 and paid > 0 and abs(max(0.0, total - paid) - due) > 0.02
     if due > 0 and not contradicts:
         lines.append(f"Balance due: ${due:,.2f}")
+    elif due > 0:
+        # In cents, so no money pattern takes it for a balance. Only
+        # repeats_the_old_bill reads it.
+        lines.append(f"{UNCONFIRMED_CENTS} {round(due * 100)}")
     return "\n".join(lines)
 
 

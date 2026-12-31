@@ -64,7 +64,13 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   // being active. This used to read isCaseCompleted(), which counts
   // `resolved` -- a case with an agreed reduction and the success fee
   // still outstanding. Every document on such a case came out unmarked.
-  const inProgress = !nothingIsOwed(caseStatus);
+  //
+  // The payment is asked about only when the status has not already
+  // answered, and it can still say yes: a paid fee whose webhook has not
+  // moved the status yet should neither mark a file nor re-lock a bill the
+  // customer has bought.
+  const inProgress =
+    !nothingIsOwed(caseStatus) && !(doc.case_id && (await isSuccessFeePaid(supabase, doc.case_id)));
 
   // The corrected bill is released when nothing is owed on the case:
   // either the fee has been paid, or the case ended in a way that charges
@@ -74,14 +80,8 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   // 402 rather than 404. The document is real and the customer is
   // entitled to know it exists; what is missing is the payment, and
   // saying so is the difference between a paywall and a bug.
-  if (doc.type === "new_bill" && !nothingIsOwed(caseStatus)) {
-    // Asked only when the status has not already answered it, and it can
-    // still say yes: a paid fee whose webhook has not moved the status
-    // yet should not re-lock a bill the customer has bought.
-    const paid = Boolean(doc.case_id) && (await isSuccessFeePaid(supabase, doc.case_id));
-    if (!paid) {
-      return NextResponse.json({ error: "The revised bill unlocks once the fee is paid." }, { status: 402 });
-    }
+  if (doc.type === "new_bill" && inProgress) {
+    return NextResponse.json({ error: "The revised bill unlocks once the fee is paid." }, { status: 402 });
   }
 
   const admin = createAdminClient();

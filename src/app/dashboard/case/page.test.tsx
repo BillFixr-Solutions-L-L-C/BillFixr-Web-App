@@ -736,6 +736,23 @@ describe("from the new bill, to paying, to the bill itself", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
+  it("says the provider sent the old bill again, and links our answer instead of the bill", async () => {
+    const counter = { id: "msg-9", direction: "OUTBOUND", status: "SENT", subject: "Re: Corrected bill needed", content_markdown: "x", created_at: "2026-11-13T20:47:00Z", analysis: { event: "REPEAT_BILL_COUNTERED" } };
+    const old = { ...REPLY, attachments_locked: true, analysis: { category: "ITEMIZED_BILL_PROVIDED", repeat_bill: true }, attachments: [{ index: 0, filename: "old-bill.jpg", size: 1 }] };
+    setup({ stored: false, engine: { status: "COUNTER_OFFER_SENT", revised_bill_available: false, messages: [old, counter] } });
+    const user = userEvent.setup();
+    render(<ActiveCasePage />);
+
+    await user.click(await screen.findByText("bill.pdf"));
+    expect(await screen.findByText(/same bill as before, not a new one.*We've written back/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Read our letter" })).toHaveAttribute(
+      "href",
+      "/api/dashboard/cases/case-1/engine-letter/msg-9",
+    );
+    expect(screen.queryByText(/old-bill\.jpg/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Pay to open" })).not.toBeInTheDocument();
+  });
+
   it("offers no payment for a bill nobody has priced", async () => {
     setup({
       stored: false,

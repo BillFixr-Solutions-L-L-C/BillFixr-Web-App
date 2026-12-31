@@ -140,6 +140,18 @@ describe("GET /api/dashboard/cases/[id]/negotiation", () => {
     expect(getNegotiation).toHaveBeenCalledWith("neg-1");
   });
 
+  it("leaves out the files of a bill that is the old one again", async () => {
+    ownedCase({ ...OWN_CASE, negotiation_id: "neg-1" });
+    isBackendConfigured.mockReturnValue(true);
+    getNegotiation.mockResolvedValue({
+      id: "neg-1",
+      status: "COUNTER_OFFER_SENT",
+      messages: [{ id: "m1", direction: "INBOUND", analysis: { repeat_bill: true }, attachments: [{ index: 0 }] }],
+    });
+    const res = await GET(request(), { params });
+    expect((await res.json()).messages[0].attachments).toEqual([]);
+  });
+
   it("returns 503 when the engine is not configured", async () => {
     ownedCase({ ...OWN_CASE, negotiation_id: "neg-1" });
     isBackendConfigured.mockReturnValue(false);

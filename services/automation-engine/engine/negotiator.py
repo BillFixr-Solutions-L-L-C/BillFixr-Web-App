@@ -29,6 +29,7 @@ from engine.revised_bill import (
     read_attachment,
     read_attachments,
     read_unagreed_balance,
+    repeats_the_old_bill,
     save_pdf,
 )
 from engine.audit_engine import CITATIONS, autopilot_holds_for_review, findings_for_letter
@@ -786,6 +787,139 @@ def send_dispute_rebuttal(neg: Dict[str, Any]) -> Dict[str, Any]:
         "We have answered the hospital's rejection and asked for the itemized bill and the documentation for each disputed item.",
     )
     return receipt
+
+
+# After this many the provider is not going to be moved by another letter,
+# and an automatic reply on their side could keep the two of us going.
+MAX_REPEAT_BILL_COUNTERS = 3
+
+
+def build_repeat_bill_counter_markdown(neg: Dict[str, Any], reply_by: str) -> str:
+    """The answer to a provider who sent the disputed bill again."""
+    balance = float(neg.get("original_balance_due") or neg.get("total_billed") or 0)
+    issues = findings_for_letter((neg.get("audit_summary") or {}).get("issues", []))
+    findings = "\n".join(
+        f"- {i.get('title')}: ${float(i.get('disputed_amount') or 0):,.2f} ({i.get('statute')})" for i in issues
+    )
+    decisions = f"\n\nWe also need your decision on each item in dispute:\n\n{findings}" if findings else ""
+    return f"""# Corrected bill needed - Account #{neg['account_number']}
+
+**Provider:** {neg['provider_name']}
+**Patient:** {neg['patient_name']}
+**Account #:** {neg['account_number']}
+**Tracking Ref:** {neg['tracking_code']}
+
+Thank you for your message. The bill attached to it shows the same balance as before, **${balance:,.2f}**, with no correction. We cannot accept it as a revised bill, and our dispute of this account stands.
+
+Please send a corrected statement that shows:
+
+1. The new balance the patient owes.
+2. Each charge that was changed or removed, with the old and new amounts.{decisions}
+
+If you have decided that no correction is due, please confirm that in writing and give the reason.
+
+Our settlement offer of ${float(neg.get('current_offer') or 0):,.2f} remains open. Please reply by {reply_by}, and keep the account on hold, with no collection activity or credit reporting, until this is settled.
+
+Sincerely,
+**BillFixr Patient Financial Advocacy (Auto-Pilot)**
+"""
+
+
+def send_repeat_bill_counter(neg: Dict[str, Any]) -> Dict[str, Any]:
+    """Tells the provider their bill is the old one, and tells the client we have."""
+    from datetime import datetime, timedelta, timezone
+    from engine.email_dispatcher import email_dispatcher, case_tags
+
+    tracking_code = neg["tracking_code"]
+    target = neg.get("hospital_email") or ""
+    if not target:
+        raise ValueError("Hospital billing email is missing, so the counter cannot be sent.")
+    now = datetime.now(timezone.utc)
+    root_msg_id = neg.get("root_message_id") or f"<{tracking_code}-0@billfixr.com>"
+    last_parent_id = neg.get("last_message_id") or root_msg_id
+    thread_refs = f"{root_msg_id} {last_parent_id}".strip() if root_msg_id != last_parent_id else root_msg_id
+    subject = f"Re: Corrected bill needed [{tracking_code}]"
+    body = build_repeat_bill_counter_markdown(neg, (now + timedelta(days=14)).strftime("%B %d, %Y"))
+
+    receipt = email_dispatcher.dispatch_dispute_packet(
+        recipient_email=target,
+        support_email=neg.get("support_email") or target,
+        subject=subject,
+        letter_markdown=body,
+        tracking_code=tracking_code,
+        patient_email="",
+        sender_email=ADVOCATE_EMAIL,
+        include_legal_attachment=False,
+        in_reply_to=last_parent_id,
+        references=thread_refs,
+        tags=case_tags(neg.get("external_ref")),
+        open_pixel_url=neg.get("open_pixel_url") or "",
+        patient_name=neg.get("patient_name") or "",
+        account_number=neg.get("account_number") or "",
+        provider_name=neg.get("provider_name") or "",
+    )
+    NegotiationRepository.add_message(
+        negotiation_id=neg["id"],
+        direction="OUTBOUND",
+        sender="BillFixr Advocate (Auto-Pilot)",
+        recipient=target,
+        subject=subject,
+        content_markdown=body,
+        analysis={"event": "REPEAT_BILL_COUNTERED", "generated_at": now.isoformat()},
+        proposed_action={"recommended_action": "Waiting for a corrected bill."},
+        status="SENT",
+        message_id_header=receipt.get("message_id"),
+        in_reply_to_header=last_parent_id,
+        references_header=thread_refs,
+    )
+    NegotiationRepository.update_fields(neg["id"], status="COUNTER_OFFER_SENT")
+    add_client_notice(
+        neg["id"],
+        "Your provider sent the same bill again",
+        "The bill your provider sent shows the same balance as before, so we haven't added it to your case. "
+        "We've written back asking for a corrected one, and you can read our letter below. There is nothing to pay.",
+    )
+    return receipt
+
+
+def answer_repeat_bill(neg: Dict[str, Any], by_staff: bool = False) -> bool:
+    """Counters a repeat of the old bill, or hands it to a person. True if a letter went.
+
+    `by_staff` is a person having read the bill, which is what the
+    autopilot switch and the review hold are there to wait for.
+    """
+    from datetime import datetime, timezone
+
+    if neg.get("status") in STOP_FOLLOW_UP_STATUSES:
+        # Settled, finished or already with someone. A letter now would
+        # reopen it.
+        return False
+    already = sum(
+        1 for m in neg.get("messages") or [] if (m.get("analysis") or {}).get("event") == "REPEAT_BILL_COUNTERED"
+    )
+    why = "it was sent back too many times to keep answering automatically"
+    if already < MAX_REPEAT_BILL_COUNTERS:
+        if by_staff or (neg.get("auto_pilot_enabled") and not autopilot_blocked(neg)):
+            try:
+                send_repeat_bill_counter(neg)
+                return True
+            except Exception as exc:
+                print(f"[REPEAT-BILL] {neg.get('tracking_code')}: counter failed ({exc})", flush=True)
+                why = "our letter could not be sent"
+        else:
+            why = "automatic letters are off for this case"
+    NegotiationRepository.update_fields(
+        neg["id"],
+        escalated_at=datetime.now(timezone.utc).isoformat(),
+        escalated_reason=f"The provider sent the old bill again, and {why}.",
+    )
+    add_client_notice(
+        neg["id"],
+        "Your provider sent the same bill again",
+        "The bill your provider sent shows the same balance as before, so we haven't added it to your case. "
+        "A member of our team is taking it up with them. There is nothing to pay.",
+    )
+    return False
 
 
 def request_bill_correction(neg: Dict[str, Any], check: Dict[str, Any]) -> None:
@@ -1611,6 +1745,15 @@ def withholds_unpriced_bill(text: str, category: str, reading: Optional[Dict[str
     return (reading or {}).get("reason") not in (NO_REDUCTION, HIGHER)
 
 
+def _is_old_bill(neg: Dict[str, Any], text: str, reading: Optional[Dict[str, Any]]) -> bool:
+    return repeats_the_old_bill(
+        text,
+        reading,
+        neg.get("original_balance_due") or neg.get("total_billed"),
+        (neg.get("audit_summary") or {}).get("statement_date"),
+    )
+
+
 async def price_held_bill(neg: Dict[str, Any], balance: Optional[float] = None) -> Dict[str, Any]:
     """Settles what a withheld bill is worth: priced, released, or still held.
 
@@ -1634,7 +1777,17 @@ async def price_held_bill(neg: Dict[str, Any], balance: Optional[float] = None) 
     else:
         reading = read_unagreed_balance(f"Balance due: ${float(balance):.2f}", baseline)
 
-    if reading["reason"] in (NO_REDUCTION, HIGHER):
+    # A figure someone typed settles it. A re-reading may recognise the old
+    # bill even where it cannot read the balance.
+    if reading["reason"] == NO_REDUCTION or (balance is None and _is_old_bill(neg, text, reading)):
+        if held["repeat"]:
+            return {"outcome": "repeat", "reading": reading}
+        NegotiationRepository.mark_repeat_bill(held["message_id"])
+        NegotiationRepository.update_fields(neg["id"], escalated_at=None, escalated_reason=None)
+        answer_repeat_bill(NegotiationRepository.get_negotiation(neg["id"]), by_staff=True)
+        return {"outcome": "repeat", "reading": reading}
+    if reading["reason"] == HIGHER:
+        NegotiationRepository.mark_repeat_bill(held["message_id"], False)
         NegotiationRepository.release_held_bills(neg["id"])
         NegotiationRepository.update_fields(neg["id"], escalated_at=None, escalated_reason=None)
         add_client_notice(
@@ -1663,6 +1816,8 @@ async def price_held_bill(neg: Dict[str, Any], balance: Optional[float] = None) 
         pdf_bytes=document["content"],
         media_type=document.get("media_type"),
     )
+    if held["repeat"]:
+        NegotiationRepository.mark_repeat_bill(held["message_id"], False)
     # Last, so a failure above leaves the bill where it was, still held.
     NegotiationRepository.move_bill_off_message(held["message_id"], REVISED_BILL_PLACEHOLDER)
     return {"outcome": "priced", "reading": reading}
@@ -2042,7 +2197,20 @@ Analyze this hospital response according to the JSON schema.
 
         is_revised_bill = bill_is_here and settlement_agreed
         withhold = False
-        if bill_is_here and not is_revised_bill:
+        # Only a new bill goes on the case (2026-12-31). The old one sent
+        # back is kept for staff, out of the customer's sight, and answered
+        # below once the reply itself is recorded.
+        repeat_bill = (
+            bill_is_here
+            and not is_revised_bill
+            and bool(documents)
+            and cat not in _NOT_A_BILL_CATEGORIES
+            and _is_old_bill(neg, f"{hospital_message_text}\n{document_text}", unagreed)
+        )
+        if repeat_bill:
+            withhold = True
+            analysis_data["repeat_bill"] = True
+        elif bill_is_here and not is_revised_bill:
             # The provider sent a bill we cannot price. Nothing is
             # charged and a person decides what the reduction was; until
             # then the file is kept on the reply but withheld, unless we
@@ -2272,6 +2440,13 @@ Analyze this hospital response according to the JSON schema.
                 letter_sent = True
                 analysis_data["auto_pilot_executed"] = True
                 analysis_data["new_status"] = "SETTLEMENT_AGREED"
+
+        # A counter or an acceptance above has already answered them.
+        if repeat_bill and not letter_sent:
+            letter_sent = answer_repeat_bill(NegotiationRepository.get_negotiation(negotiation_id))
+            if letter_sent:
+                analysis_data["auto_pilot_executed"] = True
+                analysis_data["new_status"] = "COUNTER_OFFER_SENT"
 
         # Read back before the acknowledgement rather than after, for two
         # reasons that both show up in the letter: this record carries the
