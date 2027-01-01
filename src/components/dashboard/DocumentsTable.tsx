@@ -16,8 +16,6 @@ export type DocumentRow = {
   date: string | null;
   previewUrl: string | null;
   href: string | null;
-  /** Whether the case this belongs to is paid for. Left out, it is not. */
-  paid?: boolean;
 };
 
 function formatDate(value: string | null) {
@@ -93,7 +91,6 @@ export default function DocumentsTable({ rows }: { rows: DocumentRow[] }) {
         <DocumentViewer
           title={viewing.label}
           url={viewing.previewUrl}
-          newTab={viewing.paid === true}
           onClose={() => setViewing(null)}
         />
       )}

@@ -20,8 +20,9 @@ vi.mock("@/components/dashboard/PaymentForm", () => ({
 }));
 const pollPaymentStatus = vi.fn(async () => ({ status: "pending" }));
 vi.mock("@/lib/pollPaymentStatus", () => ({ pollPaymentStatus: () => pollPaymentStatus() }));
+const originalBill = vi.fn((): unknown => null);
 vi.mock("@/lib/billDocuments", () => ({
-  getBillDocuments: async () => [null],
+  getBillDocuments: async () => [originalBill()],
 }));
 
 const CASE_ROW = {
@@ -719,6 +720,23 @@ describe("from the new bill, to paying, to the bill itself", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Open your new bill" }));
     expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["the provider sent", { status: "AWAITING_COMPLETION_FEE", settled_amount: 500, revised_bill_available: true }, false],
+    ["staff uploaded", null, true],
+  ])("before payment links to their own bill and never to the one %s", async (_who, engine, stored) => {
+    setup({ engine, stored });
+    originalBill.mockReturnValue({ id: "case-1", filename: "bill.pdf", isImage: false, previewUrl: "https://signed/original", downloadUrl: "https://signed/original?download" });
+    const user = userEvent.setup();
+    const { container } = render(<ActiveCasePage />);
+
+    await user.click(await screen.findByText("bill.pdf"));
+    await user.click(await screen.findByRole("button", { name: "Pay to open" }));
+
+    expect(await screen.findByRole("link", { name: "Open bill.pdf in a new tab" })).toHaveAttribute("href", "https://signed/original");
+    expect(container.innerHTML).not.toMatch(/revised-bill|case-documents|adjusted\.pdf/);
+    originalBill.mockReturnValue(null);
   });
 
   it("does not open the bill while the payment is unconfirmed", async () => {

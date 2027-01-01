@@ -145,32 +145,6 @@ describe("DocumentAnalysisClient", () => {
 // to the provider. So the customer's "Proceed" moved them to a page about
 // something that had happened without them, and the Re-scan beside it
 // could never appear.
-describe("viewing the bill from its analysis", () => {
-  const PDF = { id: "b1", filename: "bill.pdf", previewUrl: "https://signed/bill.pdf", downloadUrl: null, isImage: false } as never;
-
-  it("shows a customer the PDF in place, with no link to the file", async () => {
-    const { container } = render(
-      <DocumentAnalysisClient analysis={MOCK_BILL_ANALYSIS} headerInfo={[]} doc={PDF} caseId="case-1" watermark />,
-    );
-    await userEvent.click(screen.getByRole("button", { name: /View/ }));
-    expect(container.querySelector("object")).toHaveAttribute("data", "https://signed/bill.pdf");
-    expect(container.querySelector('a[href="https://signed/bill.pdf"]')).toBeNull();
-  });
-
-  it("still opens it in a new tab for staff", async () => {
-    render(
-      <DocumentAnalysisClient
-        analysis={MOCK_BILL_ANALYSIS}
-        headerInfo={[]}
-        doc={PDF}
-        backTo={{ href: "/admin/cases/case-1", label: "Back" }}
-      />,
-    );
-    await userEvent.click(screen.getByRole("button", { name: /View/ }));
-    expect(screen.getByRole("link", { name: "Open file in new tab" })).toHaveAttribute("href", "https://signed/bill.pdf");
-  });
-});
-
 describe("Proceed", () => {
   function atDecision() {
     return render(

@@ -55,9 +55,11 @@ describe("BillPreview", () => {
     expect(container.querySelector("img")).toBeNull();
   });
 
-  it("says a PDF cannot be shown here, without linking to the file", () => {
+  it("offers a way to open a PDF the browser will not inline", () => {
     render(<BillPreview src="https://example.test/bill.pdf" isImage={false} fileName="bill.pdf" />);
-    expect(screen.getByText("Preview not supported here")).toBeInTheDocument();
-    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Open bill\.pdf/i })).toHaveAttribute(
+      "href",
+      "https://example.test/bill.pdf",
+    );
   });
 });
