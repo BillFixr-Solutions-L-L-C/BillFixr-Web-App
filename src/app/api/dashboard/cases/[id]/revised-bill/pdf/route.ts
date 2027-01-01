@@ -6,6 +6,22 @@ import { repairCompletionUnlock } from "@/lib/completionUnlock";
 import { buildLetterPdf } from "@/lib/letterPdf";
 import { servedBillFile } from "@/lib/revisedBillFile";
 
+// Two tries at the engine, each of up to a minute, and room to answer.
+export const maxDuration = 180;
+
+// The engine sleeps when idle and can be busy, and this is the bill the
+// customer has just paid for: a paid bill said "The negotiation service is
+// unavailable" on 2026-12-31. Only silence is tried again, never an answer.
+async function fetchBill(negotiationId: string): Promise<Response> {
+  let first: Response | null = null;
+  try {
+    first = await fetchRevisedBillPdf(negotiationId);
+  } catch (err) {
+    console.warn("The engine did not answer for a revised bill; trying once more.", err);
+  }
+  return first && first.status < 500 ? first : fetchRevisedBillPdf(negotiationId);
+}
+
 // Streams the hospital's revised bill PDF to the customer who owns the
 // case. The engine holds the file and will not release it until the
 // completion fee is paid, so this route does not re-implement that
@@ -51,14 +67,14 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
 
   let upstream: Response;
   try {
-    upstream = await fetchRevisedBillPdf(caseRow.negotiation_id);
+    upstream = await fetchBill(caseRow.negotiation_id);
     // Paid here, locked there. The webhook tells the engine the moment
     // the payment settles, and that one call can fail against a service
     // that sleeps and redeploys -- after which nothing else would ever
     // unlock the bill. Repaired from our own payment records, never
     // from the case status alone. See @/lib/completionUnlock.
     if (upstream.status === 402 && (await repairCompletionUnlock(id, caseRow.negotiation_id))) {
-      upstream = await fetchRevisedBillPdf(caseRow.negotiation_id);
+      upstream = await fetchBill(caseRow.negotiation_id);
     }
   } catch (err) {
     console.error("Could not reach the engine for the revised bill of case", id, err);

@@ -72,6 +72,28 @@ describe("GET /api/dashboard/cases/[id]/revised-bill/pdf", () => {
     expect(fetchRevisedBillPdf).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["says nothing", () => Promise.reject(new Error("timed out"))],
+    ["is starting up", () => Promise.resolve(new Response("", { status: 503 }))],
+  ])("asks once more when the engine %s", async (_what, first) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    pdfReady();
+    fetchRevisedBillPdf
+      .mockImplementationOnce(first)
+      .mockResolvedValueOnce(new Response("bytes", { status: 200, headers: { "Content-Type": "image/jpeg" } }));
+
+    const res = await GET(request(), { params });
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe("bytes");
+  });
+
+  it("does not ask twice when the engine has answered", async () => {
+    pdfReady();
+    fetchRevisedBillPdf.mockResolvedValue(new Response("", { status: 402 }));
+    expect((await GET(request(), { params })).status).toBe(402);
+    expect(fetchRevisedBillPdf).toHaveBeenCalledTimes(1);
+  });
+
   it("streams the PDF for the owner", async () => {
     pdfReady();
     fetchRevisedBillPdf.mockResolvedValue(

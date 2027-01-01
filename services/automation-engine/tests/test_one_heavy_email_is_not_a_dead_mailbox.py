@@ -53,6 +53,12 @@ class _FakeIMAP:
     def select(self, box):
         self.box = box
 
+    def response(self, code):
+        return code, [_FakeIMAP.uidvalidity]
+
+    def uid(self, command, *args):
+        return self.search(*args) if command == "SEARCH" else self.fetch(*args)
+
     def search(self, charset, criteria):
         return "OK", [b" ".join(self.ids)] if self.ids else [b""]
 
@@ -70,6 +76,7 @@ class _FakeIMAP:
 def _fake_imap(monkeypatch):
     _FakeIMAP.instances = []
     _FakeIMAP.fail_after = None
+    _FakeIMAP.uidvalidity = b"1"
     _FakeIMAP.ids = [str(i).encode() for i in range(1, 11)]
     monkeypatch.setattr("engine.inbound_poller.imaplib.IMAP4_SSL", _FakeIMAP)
     monkeypatch.delenv("IMAP_TIMEOUT_SECONDS", raising=False)

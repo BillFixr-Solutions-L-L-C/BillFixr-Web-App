@@ -14,6 +14,7 @@ import email
 from email.utils import parseaddr
 import asyncio
 import logging
+from itertools import zip_longest
 from typing import List, Dict, Any, Optional
 from engine.env import load_service_env
 
@@ -144,6 +145,15 @@ class InboundEmailPoller:
         self.has_read_inbox = False
         # Set by the fetch when mail was waiting and none of it could be read.
         self._fetch_failure: Optional[str] = None
+        # Mail already dealt with, by its UID in the mailbox, and the UIDs of
+        # the messages the last fetch returned, in the same order. Nothing
+        # here marks mail as seen, so without this every poll downloaded the
+        # latest fifty messages again and loaded a negotiation, scans and
+        # all, for each. That held the service up for over a minute in every
+        # one and a half (2027-01-01).
+        self._handled: set[bytes] = set()
+        self._fetched_uids: List[bytes] = []
+        self._uidvalidity: Any = None
         # Only one sync may run at a time. The background loop and the manual sync button can overlap,
         # and an AI analysis takes seconds, so both would otherwise ingest the same message.
         self._sync_lock = asyncio.Lock()
@@ -188,7 +198,7 @@ class InboundEmailPoller:
         # TESTING keeps every inbox check (background loop and the watch) off the live mailbox.
         return bool(self.user and self.password) and not os.getenv("TESTING")
 
-    def _backfill_attachments(self, recorded, attachments, tracking_code):
+    def _backfill_attachments(self, recorded, attachments, tracking_code) -> bool:
         """Fill in files on a reply recorded before attachments were kept.
 
         This poller re-reads the latest messages in the mailbox on every
@@ -211,23 +221,25 @@ class InboundEmailPoller:
         of its text precisely because the document is withheld until the
         fee is paid; attaching its file here would hand it over through
         a route that checks no fee at all.
+
+        False only when it failed and is worth another try.
         """
         from engine.negotiator import REVISED_BILL_PLACEHOLDER
 
         if not recorded or not attachments:
-            return
+            return True
         # Already has them, so there is nothing to fill and a re-poll
         # must not disturb the positions the web app's links are built
         # from.
         if recorded.get("attachments"):
-            return
+            return True
         if (recorded.get("content_markdown") or "").strip() == REVISED_BILL_PLACEHOLDER:
             print(
                 f"[INBOUND] {tracking_code}: not backfilling the corrected bill's file; "
                 "that document is released by the completion fee.",
                 flush=True,
             )
-            return
+            return True
         try:
             # Not analysed here, so not priced either: a bill filled in
             # this way is withheld until someone has said what it saves.
@@ -239,13 +251,14 @@ class InboundEmailPoller:
             # A backfill is a repair, never a reason to fail a poll that
             # has other mail to get through.
             print(f"[INBOUND] {tracking_code}: attachment backfill failed ({exc})", flush=True)
-            return
+            return False
         if filled:
             print(
                 f"[INBOUND] {tracking_code}: attached {filled} file(s) to a reply recorded before "
                 "attachments were kept.",
                 flush=True,
             )
+        return True
 
     def _clean_body(self, raw_body: str) -> str:
         """Strips quoted reply threads and email footer signatures."""
@@ -339,6 +352,7 @@ class InboundEmailPoller:
         mail = None
         raw_messages: List[bytes] = []
         self._fetch_failure = None
+        self._fetched_uids = []
         timeout = _env_seconds("IMAP_TIMEOUT_SECONDS", 60.0)
         deadline = time.monotonic() + _env_seconds("IMAP_FETCH_BUDGET_SECONDS", 90.0)
         try:
@@ -346,12 +360,18 @@ class InboundEmailPoller:
             mail.login(self.user, self.password)
             mail.select("inbox")
 
-            status, data = mail.search(None, "ALL")
+            # UIDs are only good for as long as the mailbox says they are.
+            uidvalidity = mail.response("UIDVALIDITY")[1]
+            if uidvalidity != self._uidvalidity:
+                self._handled.clear()
+                self._uidvalidity = uidvalidity
+
+            status, data = mail.uid("SEARCH", None, "ALL")
             if status != "OK" or not data[0]:
                 return []
 
             mail_ids = data[0].split()
-            recent_ids = mail_ids[-max_messages:]
+            recent_ids = [uid for uid in mail_ids[-max_messages:] if uid not in self._handled]
             for mid in reversed(recent_ids):
                 if time.monotonic() >= deadline:
                     print(
@@ -361,7 +381,7 @@ class InboundEmailPoller:
                     )
                     break
                 try:
-                    res, msg_data = mail.fetch(mid, "(RFC822)")
+                    res, msg_data = mail.uid("FETCH", mid, "(RFC822)")
                 except Exception as exc:
                     # Keep what we have. Throwing it away is what turned
                     # one heavy message into a dead mailbox.
@@ -375,6 +395,7 @@ class InboundEmailPoller:
                     break
                 if res == "OK" and msg_data and msg_data[0] and isinstance(msg_data[0], tuple):
                     raw_messages.append(msg_data[0][1])
+                    self._fetched_uids.append(mid)
         finally:
             if mail:
                 try:
@@ -382,6 +403,160 @@ class InboundEmailPoller:
                 except Exception:
                     pass
         return raw_messages
+
+    def _read_reply(self, raw_bytes: bytes) -> tuple[Optional[Dict[str, Any]], bool]:
+        """One message from the mailbox: a new reply to act on, or None.
+
+        The second value is whether a message with nothing to act on is done
+        with for good, so the next poll need not download it again.
+        """
+        msg = email.message_from_bytes(raw_bytes)
+        sender = msg.get("From", "")
+        subject = msg.get("Subject", "")
+
+        # Skip all messages sent by our own mailbox (including our Re: follow-ups
+        # and rebuttals) so we never ingest our own outbound emails as hospital replies.
+        sender_addr = parseaddr(sender)[1].strip().lower()
+        if self.user and sender_addr == self.user.lower():
+            return None, True
+
+        # Extract plain text body, falling back to HTML-only bodies (common in hospital portals)
+        body = ""
+        html_body = ""
+        if msg.is_multipart():
+            for part in msg.walk():
+                ctype = part.get_content_type()
+                cdispo = str(part.get("Content-Disposition"))
+                if "attachment" in cdispo:
+                    continue
+                if ctype == "text/plain" and not body:
+                    payload = part.get_payload(decode=True)
+                    if payload:
+                        body = payload.decode("utf-8", errors="ignore")
+                elif ctype == "text/html" and not html_body:
+                    payload = part.get_payload(decode=True)
+                    if payload:
+                        html_body = payload.decode("utf-8", errors="ignore")
+        else:
+            payload = msg.get_payload(decode=True)
+            if payload:
+                decoded = payload.decode("utf-8", errors="ignore")
+                if msg.get_content_type() == "text/html":
+                    html_body = decoded
+                else:
+                    body = decoded
+
+        if not body.strip() and html_body.strip():
+            body = self._html_to_text(html_body)
+
+        attachments, skipped = collect_readable_attachments(msg)
+        if skipped:
+            print(
+                f"[INBOUND] Ignored {len(skipped)} attachment(s) this poller cannot read: "
+                + ", ".join(skipped)
+            )
+
+        # Extract RFC 5322 threading headers before matching so replies
+        # that dropped the tracking tag from the subject can still match
+        # by In-Reply-To / References.
+        inbound_msg_id = (msg.get("Message-ID") or "").strip()
+        inbound_in_reply_to = (msg.get("In-Reply-To") or "").strip()
+        inbound_references = (msg.get("References") or "").strip()
+
+        tracking_code = self._extract_tracking_code(subject, body)
+        neg = self.resolve_negotiation_for_reply(
+            tracking_code,
+            in_reply_to=inbound_in_reply_to,
+            references=inbound_references,
+        )
+        if not neg:
+            if not tracking_code:
+                return None, True
+            # A BFX- code in a reply means this engine sent that
+            # letter, so having no negotiation for it is never
+            # normal: either the store was wiped, or it was
+            # restored from before the letter went out. Nothing can
+            # be attributed without the row -- the case id lived on
+            # it -- so recording it and saying so is the most that
+            # can be done here.
+            #
+            # Said once per message, not once per poll. This loop
+            # re-reads the latest fifteen messages every run and
+            # marks nothing as seen, so a dead reply sitting in the
+            # inbox used to log the same error on every sync --
+            # which at a 30-minute cadence is 48 a day, and trains
+            # everyone to scroll past engine errors.
+            # Already judged and dismissed by a person. The
+            # message stays in the mailbox -- nothing here marks
+            # mail seen -- so without this check the next sync
+            # puts it straight back on the worklist and the
+            # health count climbs off zero again.
+            message_key = (inbound_msg_id or "").strip() or f"{tracking_code}|{sender}"
+            if NegotiationRepository.is_unmatched_reply_resolved(message_key):
+                return None, True
+
+            first_time = NegotiationRepository.record_unmatched_reply(
+                tracking_code=tracking_code,
+                sender=sender,
+                subject=subject or "",
+                message_id=inbound_msg_id,
+            )
+            if first_time:
+                logger.error(
+                    "Reply for tracking code %s from %s matches no negotiation. "
+                    "A letter was sent under this code and its record is gone, so this "
+                    "reply cannot be processed.",
+                    tracking_code,
+                    sender,
+                )
+                print(
+                    f"UNMATCHED REPLY: {tracking_code} from {sender} - no negotiation on record",
+                    flush=True,
+                )
+            else:
+                logger.debug(
+                    "Unmatched reply %s from %s seen again; already on record.",
+                    tracking_code,
+                    sender,
+                )
+            # Looked at again next time: its record may yet be restored.
+            return None, False
+        tracking_code = tracking_code or neg.get("tracking_code") or ""
+
+        # Check if this exact text is already in the negotiation timeline
+        clean_text = self._clean_body(body)
+        already_recorded = False
+        recorded_as = None
+        for m in neg.get("messages", []):
+            if inbound_msg_id and m.get("message_id_header") == inbound_msg_id:
+                already_recorded = True
+                recorded_as = m
+                break
+        if not already_recorded:
+            for existing_msg in neg.get("messages", []):
+                if existing_msg.get("direction") == "INBOUND":
+                    existing_content = existing_msg.get("content_markdown", "")
+                    # Simple substring or length comparison to prevent double ingestion
+                    # Exact match only. Partial matches wrongly skip replies that share a header block.
+                    if clean_text == existing_content.strip():
+                        already_recorded = True
+                        recorded_as = existing_msg
+                        break
+
+        if already_recorded:
+            return None, self._backfill_attachments(recorded_as, attachments, tracking_code)
+
+        return {
+            "neg": neg,
+            "tracking_code": tracking_code,
+            "sender": sender,
+            "subject": subject,
+            "clean_text": clean_text,
+            "message_id": inbound_msg_id,
+            "in_reply_to": inbound_in_reply_to,
+            "references": inbound_references,
+            "attachments": attachments,
+        }, False
 
     async def sync_inbound_emails(self, max_messages: int = 50) -> List[Dict[str, Any]]:
         """
@@ -400,142 +575,18 @@ class InboundEmailPoller:
         try:
             raw_messages = await asyncio.to_thread(self._fetch_recent_raw_messages, max_messages)
 
-            for raw_bytes in raw_messages:
-                msg = email.message_from_bytes(raw_bytes)
-                sender = msg.get("From", "")
-                subject = msg.get("Subject", "")
-
-                # Skip all messages sent by our own mailbox (including our Re: follow-ups
-                # and rebuttals) so we never ingest our own outbound emails as hospital replies.
-                sender_addr = parseaddr(sender)[1].strip().lower()
-                if self.user and sender_addr == self.user.lower():
+            for raw_bytes, uid in zip_longest(raw_messages, self._fetched_uids[: len(raw_messages)]):
+                # Off the event loop: parsing megabytes of scans and loading
+                # the negotiation both block, and the web app is waiting on
+                # the same loop to open a bill.
+                reply, settled = await asyncio.to_thread(self._read_reply, raw_bytes)
+                if reply is None:
+                    if settled and uid:
+                        self._handled.add(uid)
                     continue
-
-                # Extract plain text body, falling back to HTML-only bodies (common in hospital portals)
-                body = ""
-                html_body = ""
-                if msg.is_multipart():
-                    for part in msg.walk():
-                        ctype = part.get_content_type()
-                        cdispo = str(part.get("Content-Disposition"))
-                        if "attachment" in cdispo:
-                            continue
-                        if ctype == "text/plain" and not body:
-                            payload = part.get_payload(decode=True)
-                            if payload:
-                                body = payload.decode("utf-8", errors="ignore")
-                        elif ctype == "text/html" and not html_body:
-                            payload = part.get_payload(decode=True)
-                            if payload:
-                                html_body = payload.decode("utf-8", errors="ignore")
-                else:
-                    payload = msg.get_payload(decode=True)
-                    if payload:
-                        decoded = payload.decode("utf-8", errors="ignore")
-                        if msg.get_content_type() == "text/html":
-                            html_body = decoded
-                        else:
-                            body = decoded
-
-                if not body.strip() and html_body.strip():
-                    body = self._html_to_text(html_body)
-
-                attachments, skipped = collect_readable_attachments(msg)
-                if skipped:
-                    print(
-                        f"[INBOUND] Ignored {len(skipped)} attachment(s) this poller cannot read: "
-                        + ", ".join(skipped)
-                    )
-
-                # Extract RFC 5322 threading headers before matching so replies
-                # that dropped the tracking tag from the subject can still match
-                # by In-Reply-To / References.
-                inbound_msg_id = (msg.get("Message-ID") or "").strip()
-                inbound_in_reply_to = (msg.get("In-Reply-To") or "").strip()
-                inbound_references = (msg.get("References") or "").strip()
-
-                tracking_code = self._extract_tracking_code(subject, body)
-                neg = self.resolve_negotiation_for_reply(
-                    tracking_code,
-                    in_reply_to=inbound_in_reply_to,
-                    references=inbound_references,
-                )
-                if not neg:
-                    if not tracking_code:
-                        continue
-                    # A BFX- code in a reply means this engine sent that
-                    # letter, so having no negotiation for it is never
-                    # normal: either the store was wiped, or it was
-                    # restored from before the letter went out. Nothing can
-                    # be attributed without the row -- the case id lived on
-                    # it -- so recording it and saying so is the most that
-                    # can be done here.
-                    #
-                    # Said once per message, not once per poll. This loop
-                    # re-reads the latest fifteen messages every run and
-                    # marks nothing as seen, so a dead reply sitting in the
-                    # inbox used to log the same error on every sync --
-                    # which at a 30-minute cadence is 48 a day, and trains
-                    # everyone to scroll past engine errors.
-                    # Already judged and dismissed by a person. The
-                    # message stays in the mailbox -- nothing here marks
-                    # mail seen -- so without this check the next sync
-                    # puts it straight back on the worklist and the
-                    # health count climbs off zero again.
-                    message_key = (inbound_msg_id or "").strip() or f"{tracking_code}|{sender}"
-                    if NegotiationRepository.is_unmatched_reply_resolved(message_key):
-                        continue
-
-                    first_time = NegotiationRepository.record_unmatched_reply(
-                        tracking_code=tracking_code,
-                        sender=sender,
-                        subject=subject or "",
-                        message_id=inbound_msg_id,
-                    )
-                    if first_time:
-                        logger.error(
-                            "Reply for tracking code %s from %s matches no negotiation. "
-                            "A letter was sent under this code and its record is gone, so this "
-                            "reply cannot be processed.",
-                            tracking_code,
-                            sender,
-                        )
-                        print(
-                            f"UNMATCHED REPLY: {tracking_code} from {sender} - no negotiation on record",
-                            flush=True,
-                        )
-                    else:
-                        logger.debug(
-                            "Unmatched reply %s from %s seen again; already on record.",
-                            tracking_code,
-                            sender,
-                        )
-                    continue
-                tracking_code = tracking_code or neg.get("tracking_code") or ""
-
-                # Check if this exact text is already in the negotiation timeline
-                clean_text = self._clean_body(body)
-                already_recorded = False
-                recorded_as = None
-                for m in neg.get("messages", []):
-                    if inbound_msg_id and m.get("message_id_header") == inbound_msg_id:
-                        already_recorded = True
-                        recorded_as = m
-                        break
-                if not already_recorded:
-                    for existing_msg in neg.get("messages", []):
-                        if existing_msg.get("direction") == "INBOUND":
-                            existing_content = existing_msg.get("content_markdown", "")
-                            # Simple substring or length comparison to prevent double ingestion
-                            # Exact match only. Partial matches wrongly skip replies that share a header block.
-                            if clean_text == existing_content.strip():
-                                already_recorded = True
-                                recorded_as = existing_msg
-                                break
-
-                if already_recorded:
-                    self._backfill_attachments(recorded_as, attachments, tracking_code)
-                    continue
+                neg, tracking_code = reply["neg"], reply["tracking_code"]
+                sender, subject, clean_text = reply["sender"], reply["subject"], reply["clean_text"]
+                inbound_msg_id = reply["message_id"]
 
                 # Process through AI Negotiator (Auto-Pilot will auto-accept if great deal)
                 logger.info(f"Ingesting inbound email from {sender} for negotiation {neg['id']} ({tracking_code})")
@@ -547,9 +598,9 @@ class InboundEmailPoller:
                     sender_email=sender,
                     subject=subject,
                     inbound_message_id=inbound_msg_id,
-                    inbound_in_reply_to=inbound_in_reply_to,
-                    inbound_references=inbound_references,
-                    attachments=attachments
+                    inbound_in_reply_to=reply["in_reply_to"],
+                    inbound_references=reply["references"],
+                    attachments=reply["attachments"],
                 )
 
                 processed.append({

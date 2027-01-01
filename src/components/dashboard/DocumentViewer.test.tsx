@@ -26,6 +26,21 @@ describe("while a document is on its way", () => {
     expect(photo.style.maxWidth).toBe(maxWidth);
   });
 
+  it("says a file could not be opened, and tries again when asked", () => {
+    render(<DocumentViewer title="New Bill" url="/bill" onClose={vi.fn()} />);
+    const frame = screen.getByTitle("New Bill");
+    Object.defineProperty(frame, "contentDocument", { value: { contentType: "application/json" } });
+    fireEvent.load(frame);
+
+    expect(screen.getByRole("alert")).toHaveTextContent("It is safe with us");
+    expect(screen.queryByTitle("New Bill")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toBeInTheDocument();
+    expect(screen.getByTitle("New Bill")).toHaveAttribute("src", "/bill");
+  });
+
   it.each(["load", "error"] as const)("stops saying so for an image on %s", (event) => {
     render(<DocumentViewer title="Photo" filename="page.jpg" url="/page" onClose={vi.fn()} />);
     expect(screen.getByRole("status")).toBeInTheDocument();

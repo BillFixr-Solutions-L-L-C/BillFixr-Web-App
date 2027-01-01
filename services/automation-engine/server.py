@@ -216,8 +216,11 @@ async def autopilot_pass() -> None:
     routing can be tested: which of the two chases a case is owed, or
     neither, is the decision this service gets wrong most expensively, and
     while it lived inside `while True` nothing could exercise it."""
+    # Every read here is off the event loop: a negotiation is loaded with its
+    # scans, and a sweep of them all held the web app's requests up for ten
+    # seconds in every minute (2027-01-01).
     try:
-        items = NegotiationRepository.list_negotiations()
+        items = await asyncio.to_thread(NegotiationRepository.list_negotiations)
     except Exception as e:
         print(f"[AUTO-PILOT LOOP] could not list negotiations: {e}", flush=True)
         items = []
@@ -242,11 +245,11 @@ async def autopilot_pass() -> None:
                 # alone by this loop forever.
                 if item["status"] not in PROMISE_CHASE_STATUSES:
                     continue
-                neg = NegotiationRepository.get_negotiation(item["id"])
+                neg = await asyncio.to_thread(NegotiationRepository.get_negotiation, item["id"])
                 if neg and _promise_chase_due(neg):
                     await promise_chase_tick(neg["id"])
                 continue
-            neg = NegotiationRepository.get_negotiation(item["id"])
+            neg = await asyncio.to_thread(NegotiationRepository.get_negotiation, item["id"])
             if neg and _cadence_due(neg):
                 await cadence_tick(neg["id"])
         except Exception as e:
@@ -1351,14 +1354,15 @@ async def edit_case_field(negotiation_id: str, payload: EditProfileRequest):
     return {"status": "success", "edit": entry, "negotiation": NegotiationRepository.get_negotiation(negotiation_id)}
 
 @app.get("/api/negotiations/{negotiation_id}")
-async def get_negotiation_detail(negotiation_id: str):
+def get_negotiation_detail(negotiation_id: str):
+    # Not async, like the bill routes: the read blocks.
     neg = NegotiationRepository.get_negotiation(negotiation_id)
     if not neg:
         raise HTTPException(status_code=404, detail="Negotiation session not found.")
     return neg
 
 @app.get("/api/negotiations")
-async def list_negotiations():
+def list_negotiations():
     return {"negotiations": NegotiationRepository.list_negotiations()}
 
 @app.post("/api/negotiations/{negotiation_id}/inbound")
