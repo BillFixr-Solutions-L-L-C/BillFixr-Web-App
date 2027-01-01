@@ -107,6 +107,12 @@ def test_mail_waiting_that_cannot_be_read_is_a_failure(monkeypatch):
         def select(self, _box):
             pass
 
+        def response(self, code):
+            return code, [b"1"]
+
+        def uid(self, command, *_a):
+            return self.search() if command == "SEARCH" else self.fetch()
+
         def search(self, *_a):
             return "OK", [b"1 2"]
 

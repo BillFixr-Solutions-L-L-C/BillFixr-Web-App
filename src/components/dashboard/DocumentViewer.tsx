@@ -34,6 +34,17 @@ function fitPhoto(frame: HTMLIFrameElement) {
   }
 }
 
+// A file route answers in JSON only to say it could not serve the file, and
+// the frame would show that as code. A file on another origin cannot be
+// looked into, and is shown as it is.
+function isRefusal(frame: HTMLIFrameElement) {
+  try {
+    return frame.contentDocument?.contentType === "application/json";
+  } catch {
+    return false;
+  }
+}
+
 export default function DocumentViewer({
   title,
   filename,
@@ -55,6 +66,8 @@ export default function DocumentViewer({
   // A bill comes from the engine and can take many seconds. A blank window
   // right after paying looks like a broken one.
   const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     // Escape closes, and the page behind does not scroll while this is open.
@@ -138,7 +151,22 @@ export default function DocumentViewer({
               <p className="text-sm text-gray-500">{t("viewer.loading")}</p>
             </div>
           )}
-          {isImage ? (
+          {failed ? (
+            <div role="alert" className="flex h-full flex-col items-center justify-center gap-4 px-6 text-center">
+              <p className="max-w-sm text-sm text-gray-600">{t("viewer.failed")}</p>
+              <button
+                type="button"
+                onClick={() => {
+                  setFailed(false);
+                  setLoading(true);
+                  setAttempt((n) => n + 1);
+                }}
+                className="rounded-full bg-primary-600 px-5 py-2 text-sm font-semibold text-white hover:bg-primary-700"
+              >
+                {t("dash.tryAgain")}
+              </button>
+            </div>
+          ) : isImage ? (
             // The URL is a signed, short-lived link to private storage,
             // which the image optimizer cannot fetch and should not cache.
             // eslint-disable-next-line @next/next/no-img-element
@@ -151,6 +179,7 @@ export default function DocumentViewer({
             />
           ) : (
             <iframe
+              key={attempt}
               src={url}
               title={title}
               className="relative h-full w-full border-0"
@@ -160,6 +189,7 @@ export default function DocumentViewer({
               // not always win — see the note on the key listener above.
               onLoad={(e) => {
                 setLoading(false);
+                setFailed(isRefusal(e.currentTarget));
                 fitPhoto(e.currentTarget);
                 closeRef.current?.focus();
               }}
